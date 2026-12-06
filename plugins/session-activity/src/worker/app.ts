@@ -156,7 +156,8 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     await Promise.all(
       ids.map(async (id) => {
         try {
-          trackers.set(id, { epic: await tmFor(runs.get(id)?.environment ?? stored[id]?.environment).epic(id), at: iso() })
+          const env = runs.get(id)?.environment ?? stored[id]?.environment
+          trackers.set(id, { epic: await (env ? within(READ_MS, tmFor(env).epic(id)) : tm.epic(id)), at: iso() })
           ghErrors.delete(id)
         } catch (e) {
           rateLimited ||= e instanceof CliError && e.code === 'rate_limited'
@@ -343,13 +344,25 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
   })
 
   async function startEpic(parsed: { id: string; url: string }, notes: string | undefined): Out<'epic.start'> {
-    const focus = await focused().catch(() => null)
-    const env = focus && !onThisComputer(focus) ? ((await where(focus.workspaceId).catch(() => null))?.environment ?? null) : null
+    let ws: Awaited<ReturnType<typeof focused>> = null
+    try {
+      ws = await focused()
+    } catch {}
+    if (!ws) return { error: 'no_workspace', reason: 'Open a workspace of the epic’s repo first.' }
+    let env: string | null = null
+    if (!onThisComputer(ws)) {
+      // Without its environment, the read would use this computer's gh and GitHub login.
+      try {
+        env = (await where(ws.workspaceId)).environment
+      } catch (e) {
+        return { error: 'no_workspace', reason: message(e) }
+      }
+    }
     let epic: TrackerEpic
     try {
       epic = await tmFor(env).epic(parsed.id)
     } catch (e) {
-      return { error: 'invalid_epic', reason: message(e) }
+      return { error: e instanceof CliError && e.code === 'rate_limited' ? 'rate_limited' : 'invalid_epic', reason: message(e) }
     }
     if (!epic.tickets.length) return { error: 'invalid_epic', reason: `${parsed.id} has no sub-issues.` }
     if (model.epics.some((e) => e.id === parsed.id && isRunning(e))) return { error: 'already_running', reason: `${parsed.id} already has an orchestrator.` }
@@ -357,11 +370,6 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     const run = runs.get(parsed.id)
     if (mine?.startedAt && now() - Date.parse(mine.startedAt) < START_GRACE_MS && !(run && run.run.createdAt >= mine.startedAt))
       return { error: 'already_running', reason: `${parsed.id} was started a moment ago.` }
-    let ws: Awaited<ReturnType<typeof focused>> = null
-    try {
-      ws = await focused()
-    } catch {}
-    if (!ws) return { error: 'no_workspace', reason: 'Open a workspace of the epic’s repo first.' }
     const repo = parsed.id.slice(0, parsed.id.lastIndexOf('#'))
     let here: string | null = null
     try {

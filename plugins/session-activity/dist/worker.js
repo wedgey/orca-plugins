@@ -197,7 +197,7 @@ var run = (file, args, cwd) => new Promise(
   (resolve) => execFile(file, args, { cwd, maxBuffer: 16 << 20, timeout: 3e4 }, (err, stdout, stderr) => {
     if (!err) return resolve({ ok: true, stdout });
     const enoent = err.code === "ENOENT";
-    resolve({ ok: false, enoent, message: String(stderr || stdout || err.message).trim() });
+    resolve({ ok: false, enoent, message: err.killed ? `${file} timed out` : String(stderr || stdout || err.message).trim() });
   })
 );
 var RATE_LIMIT = /rate limit/i;
@@ -232,45 +232,54 @@ function sshAlias(name, config) {
   const hosts = [];
   for (const raw of config.split(/\r?\n/)) {
     const [key, ...rest] = raw.replace(/#.*$/, "").trim().split(/\s+/);
-    if (/^host$/i.test(key)) {
+    if (/^match$/i.test(key)) current = [];
+    else if (/^host$/i.test(key)) {
       current = rest.filter((a) => a && !/[*?![\]]/.test(a));
-      hosts.push(...current.map((alias) => ({ alias })));
+      hosts.push(...current.map((alias2) => ({ alias: alias2 })));
     } else if (/^hostname$/i.test(key) && rest[0]) for (const h of hosts.filter((h2) => current.includes(h2.alias))) h.hostName ??= rest[0];
   }
   const hit = hosts.find((h) => h.alias.toLowerCase() === lower) ?? hosts.find((h) => h.hostName?.toLowerCase() === lower);
-  return hit?.alias ?? (/\s/.test(name) || !name ? null : name);
+  const alias = hit?.alias ?? name;
+  return /^[\w.@:%+=,~-]+$/.test(alias) && !alias.startsWith("-") ? alias : null;
 }
-var aliases = /* @__PURE__ */ new Map();
-var aliasOf = (environment) => {
-  if (!aliases.has(environment)) {
-    const found = (async () => {
-      const listed = await runJson(candidates("orca"), ["environment", "list", "--json"]);
-      const name = listed?.result?.environments?.find((e) => e.id === environment)?.name;
-      if (!name) throw new CliError("failed", `Orca has no saved environment ${environment}`);
-      let config = "";
-      try {
-        config = readFileSync(join(homedir(), ".ssh", "config"), "utf8");
-      } catch {
-      }
-      const alias = sshAlias(name, config);
-      if (!alias) throw new CliError("failed", `No SSH host for the Orca environment "${name}"`);
-      return alias;
-    })();
-    aliases.set(environment, found);
-    found.catch(() => aliases.delete(environment));
-  }
-  return aliases.get(environment);
-};
-async function overSsh(environment, argv, cwd) {
-  const alias = await aliasOf(environment);
+var readSshConfig = () => {
   try {
-    return await runJson(["ssh"], ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15", alias, remoteCommand(argv, cwd)]);
-  } catch (e) {
-    if (!(e instanceof CliError)) throw e;
-    throw new CliError(e.code === "rate_limited" ? "rate_limited" : "failed", e.code === "not_found" ? "ssh is not installed on this computer" : `${alias}: ${e.message}`);
+    return readFileSync(join(homedir(), ".ssh", "config"), "utf8");
+  } catch {
+    return "";
   }
+};
+var SSH_OPTIONS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "LogLevel=ERROR"];
+function createCli({ run: run2 = runJson, sshConfig = readSshConfig } = {}) {
+  const aliases = /* @__PURE__ */ new Map();
+  const aliasOf = (environment) => {
+    if (!aliases.has(environment)) {
+      const found = (async () => {
+        const listed = await run2(candidates("orca"), ["environment", "list", "--json"]);
+        const name = listed?.result?.environments?.find((e) => e.id === environment)?.name;
+        if (!name) throw new CliError("failed", `Orca has no saved environment ${environment}`);
+        const alias = sshAlias(name, sshConfig());
+        if (!alias) throw new CliError("failed", `No SSH host for the Orca environment "${name}"`);
+        return alias;
+      })();
+      aliases.set(environment, found);
+      found.catch(() => aliases.delete(environment));
+    }
+    return aliases.get(environment);
+  };
+  async function overSsh(environment, argv, cwd) {
+    let alias = environment;
+    try {
+      alias = await aliasOf(environment);
+      return await run2(["ssh"], [...SSH_OPTIONS, "--", alias, remoteCommand(argv, cwd)]);
+    } catch (e) {
+      if (!(e instanceof CliError)) throw e;
+      throw new CliError(e.code === "rate_limited" ? "rate_limited" : "failed", e.code === "not_found" ? `${e.message} (needed to reach ${alias})` : `${alias}: ${e.message}`);
+    }
+  }
+  return (tool, args, options) => tool === "gh" && options?.environment ? overSsh(options.environment, [tool, ...args], options.cwd) : run2(candidates(tool), args, options?.cwd);
 }
-var nodeCli = (tool, args, options) => tool === "gh" && options?.environment ? overSsh(options.environment, [tool, ...args], options.cwd) : runJson(candidates(tool), args, options?.cwd);
+var nodeCli = createCli();
 
 // src/worker/contract-copy.ts
 var CONTRACT = "# Epic contract\n\nYou are the orchestrator of one epic. The Session Activity panel reads Orca and the task manager to show the owner where every ticket stands, so follow these rules exactly: the panel only sees what they produce.\n\n## Run and tasks\n\n1. Read the epic and its sub-issues. Each sub-issue is one ticket. Read each ticket's \"Blocked by\" links.\n2. Create one run for the epic: `orca orchestration run-create --objective \"<epic link> <epic title>\" --json`. The epic link comes first. One run per epic; never start a second run for the same epic.\n3. Create one task per ticket: `orca orchestration task-create --run <run> --task-title \"#<n> <ticket title>\" --deps '<json array of the task ids it waits on>' --spec-file - --json`. The title starts with `#<n>`, the ticket number. The spec's first line is the planned profile, `profile: <agent> \xB7 <model> \xB7 <effort>`, then the ticket link and what the lane must do.\n4. Pick the profile from the tier table below. Start at most the owner's lane cap of lanes at once (3 unless the owner says otherwise).\n\n| Ticket | Profile |\n|---|---|\n| Mechanical: a rename, a copy change, a config value | `claude \xB7 haiku \xB7 low` |\n| Ordinary: a feature or fix with a clear spec | `claude \xB7 sonnet \xB7 medium` |\n| Hard: design choices left open, many files, a spike | `claude \xB7 opus \xB7 high` |\n\n## Lanes\n\n5. Start each lane when its deps are merged: `orca orchestration worker-start --run <run> --task <task> --agent <agent> --model <model> --effort <effort> --worktree new-top-level --json`, with the profile from its spec line.\n6. Tell every lane to:\n   - work only on its ticket, in its own worktree and branch;\n   - open one PR whose body contains `Closes #<n>` for its ticket, and link it in Orca with `orca worktree set --worktree current --issue <n> --pr <pr number> --json`;\n   - ask with `orca orchestration ask --question \"<question>\" --json` only for a real unknown it cannot settle from the ticket, the code or the repo's rules, then end its turn and wait for the answer;\n   - mark its task done with `orca orchestration task-update` when its PR is merge-ready or merged, or failed with the reason when it cannot finish.\n7. Answer a lane's question yourself when the ticket or the repo settles it. Otherwise leave it for the owner, who answers from the panel.\n\n## Retry and stuck\n\n8. A lane that fails gets one retry, one tier higher: `orca orchestration worker-start --task <task> --retry-of <dispatch id> --agent <agent> --model <model> --effort <effort> --json`. A second failure ends the ticket as failed; do not retry again.\n9. A lane with no activity for 30 minutes is stuck. Read it with `orca orchestration worker-read`; if it waits on something the owner must do, ask the owner, otherwise stop it and retry it as a failure.\n\n## Review and merge\n\n10. Every PR gets a fresh reviewer, a new agent that did not write it. The reviewer posts one PR comment whose first line is `Reviewer: <reviewing|changes requested|approved> \xB7 <N> findings`, and a new comment in that form for every round. The lane fixes the findings and asks for the next round.\n11. A PR is merge-ready when the reviewer approved it and its checks pass. Merge it the way the repo's own rules say (its AGENTS.md, CONTRIBUTING.md or the owner's notes). When they do not allow you to merge, stop at merge-ready and tell the owner which PRs are ready.\n12. The epic is done when every ticket is merged. Close the epic issue only then.\n";
@@ -705,7 +714,8 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
     await Promise.all(
       ids.map(async (id) => {
         try {
-          trackers.set(id, { epic: await tmFor(runs.get(id)?.environment ?? stored[id]?.environment).epic(id), at: iso() });
+          const env = runs.get(id)?.environment ?? stored[id]?.environment;
+          trackers.set(id, { epic: await (env ? within(READ_MS, tmFor(env).epic(id)) : tm.epic(id)), at: iso() });
           ghErrors.delete(id);
         } catch (e) {
           rateLimited ||= e instanceof CliError && e.code === "rate_limited";
@@ -867,13 +877,25 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
     }
   });
   async function startEpic(parsed, notes) {
-    const focus = await focused().catch(() => null);
-    const env = focus && !onThisComputer(focus) ? (await where(focus.workspaceId).catch(() => null))?.environment ?? null : null;
+    let ws = null;
+    try {
+      ws = await focused();
+    } catch {
+    }
+    if (!ws) return { error: "no_workspace", reason: "Open a workspace of the epic\u2019s repo first." };
+    let env = null;
+    if (!onThisComputer(ws)) {
+      try {
+        env = (await where(ws.workspaceId)).environment;
+      } catch (e) {
+        return { error: "no_workspace", reason: message(e) };
+      }
+    }
     let epic;
     try {
       epic = await tmFor(env).epic(parsed.id);
     } catch (e) {
-      return { error: "invalid_epic", reason: message(e) };
+      return { error: e instanceof CliError && e.code === "rate_limited" ? "rate_limited" : "invalid_epic", reason: message(e) };
     }
     if (!epic.tickets.length) return { error: "invalid_epic", reason: `${parsed.id} has no sub-issues.` };
     if (model.epics.some((e) => e.id === parsed.id && isRunning(e))) return { error: "already_running", reason: `${parsed.id} already has an orchestrator.` };
@@ -881,12 +903,6 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
     const run2 = runs.get(parsed.id);
     if (mine?.startedAt && now() - Date.parse(mine.startedAt) < START_GRACE_MS && !(run2 && run2.run.createdAt >= mine.startedAt))
       return { error: "already_running", reason: `${parsed.id} was started a moment ago.` };
-    let ws = null;
-    try {
-      ws = await focused();
-    } catch {
-    }
-    if (!ws) return { error: "no_workspace", reason: "Open a workspace of the epic\u2019s repo first." };
     const repo = parsed.id.slice(0, parsed.id.lastIndexOf("#"));
     let here = null;
     try {

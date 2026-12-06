@@ -27,7 +27,7 @@ const run = (file: string, args: string[], cwd?: string): Promise<Ran> =>
     execFile(file, args, { cwd, maxBuffer: 16 << 20, timeout: 30_000 }, (err, stdout, stderr) => {
       if (!err) return resolve({ ok: true, stdout })
       const enoent = (err as NodeJS.ErrnoException).code === 'ENOENT'
-      resolve({ ok: false, enoent, message: String(stderr || stdout || err.message).trim() })
+      resolve({ ok: false, enoent, message: err.killed ? `${file} timed out` : String(stderr || stdout || err.message).trim() })
     })
   )
 
@@ -72,47 +72,63 @@ export function sshAlias(name: string, config: string): string | null {
   const hosts: { alias: string; hostName?: string }[] = []
   for (const raw of config.split(/\r?\n/)) {
     const [key, ...rest] = raw.replace(/#.*$/, '').trim().split(/\s+/)
-    if (/^host$/i.test(key)) {
+    if (/^match$/i.test(key)) current = []
+    else if (/^host$/i.test(key)) {
       current = rest.filter((a) => a && !/[*?![\]]/.test(a))
       hosts.push(...current.map((alias) => ({ alias })))
     } else if (/^hostname$/i.test(key) && rest[0]) for (const h of hosts.filter((h) => current.includes(h.alias))) h.hostName ??= rest[0]
   }
   const hit = hosts.find((h) => h.alias.toLowerCase() === lower) ?? hosts.find((h) => h.hostName?.toLowerCase() === lower)
-  return hit?.alias ?? (/\s/.test(name) || !name ? null : name)
+  const alias = hit?.alias ?? name
+  // ssh would read an alias that starts with "-" as an option, such as -oProxyCommand=…, and run it here.
+  return /^[\w.@:%+=,~-]+$/.test(alias) && !alias.startsWith('-') ? alias : null
 }
 
-const aliases = new Map<string, Promise<string>>()
-const aliasOf = (environment: string): Promise<string> => {
-  if (!aliases.has(environment)) {
-    const found = (async () => {
-      const listed = (await runJson(candidates('orca'), ['environment', 'list', '--json'])) as { result?: { environments?: { id: string; name: string }[] } }
-      const name = listed?.result?.environments?.find((e) => e.id === environment)?.name
-      if (!name) throw new CliError('failed', `Orca has no saved environment ${environment}`)
-      let config = ''
-      try {
-        config = readFileSync(join(homedir(), '.ssh', 'config'), 'utf8')
-      } catch {}
-      const alias = sshAlias(name, config)
-      if (!alias) throw new CliError('failed', `No SSH host for the Orca environment "${name}"`)
-      return alias
-    })()
-    aliases.set(environment, found)
-    found.catch(() => aliases.delete(environment))
-  }
-  return aliases.get(environment)!
-}
-
-/** gh runs on the environment's computer, with its install and its GitHub login. */
-async function overSsh(environment: string, argv: string[], cwd?: string): Promise<unknown> {
-  const alias = await aliasOf(environment)
+const readSshConfig = (): string => {
   try {
-    return await runJson(['ssh'], ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', alias, remoteCommand(argv, cwd)])
-  } catch (e) {
-    if (!(e instanceof CliError)) throw e
-    // not_found would tell the panel to install gh on this computer.
-    throw new CliError(e.code === 'rate_limited' ? 'rate_limited' : 'failed', e.code === 'not_found' ? 'ssh is not installed on this computer' : `${alias}: ${e.message}`)
+    return readFileSync(join(homedir(), '.ssh', 'config'), 'utf8')
+  } catch {
+    return ''
   }
 }
 
-export const nodeCli: Cli = (tool, args, options) =>
-  tool === 'gh' && options?.environment ? overSsh(options.environment, [tool, ...args], options.cwd) : runJson(candidates(tool), args, options?.cwd)
+// shortcut: one new connection per read; ControlPersist could reuse one, but an older ssh keeps the caller's stderr open until it ends. Add it once tested on a Mac.
+const SSH_OPTIONS = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', '-o', 'LogLevel=ERROR']
+
+/** The CLI the worker uses. `run` and `sshConfig` are injected so tests cover the SSH path without ssh. */
+export function createCli({ run = runJson, sshConfig = readSshConfig }: { run?: typeof runJson; sshConfig?: () => string } = {}): Cli {
+  const aliases = new Map<string, Promise<string>>()
+  const aliasOf = (environment: string): Promise<string> => {
+    if (!aliases.has(environment)) {
+      const found = (async () => {
+        const listed = (await run(candidates('orca'), ['environment', 'list', '--json'])) as { result?: { environments?: { id: string; name: string }[] } }
+        const name = listed?.result?.environments?.find((e) => e.id === environment)?.name
+        if (!name) throw new CliError('failed', `Orca has no saved environment ${environment}`)
+        const alias = sshAlias(name, sshConfig())
+        if (!alias) throw new CliError('failed', `No SSH host for the Orca environment "${name}"`)
+        return alias
+      })()
+      aliases.set(environment, found)
+      found.catch(() => aliases.delete(environment))
+    }
+    return aliases.get(environment)!
+  }
+
+  /** gh runs on the environment's computer, with its install and its GitHub login. */
+  async function overSsh(environment: string, argv: string[], cwd?: string): Promise<unknown> {
+    let alias = environment
+    try {
+      alias = await aliasOf(environment)
+      return await run(['ssh'], [...SSH_OPTIONS, '--', alias, remoteCommand(argv, cwd)])
+    } catch (e) {
+      if (!(e instanceof CliError)) throw e
+      // not_found would tell the panel to install gh on this computer.
+      throw new CliError(e.code === 'rate_limited' ? 'rate_limited' : 'failed', e.code === 'not_found' ? `${e.message} (needed to reach ${alias})` : `${alias}: ${e.message}`)
+    }
+  }
+
+  return (tool, args, options) =>
+    tool === 'gh' && options?.environment ? overSsh(options.environment, [tool, ...args], options.cwd) : run(candidates(tool), args, options?.cwd)
+}
+
+export const nodeCli = createCli()
