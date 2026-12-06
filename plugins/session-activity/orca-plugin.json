@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "session-activity",
   "name": "Session Activity",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Watches the agent sessions of an epic and shows which need you.",
   "screenshots": [
     {
