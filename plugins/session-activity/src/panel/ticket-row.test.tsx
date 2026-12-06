@@ -86,3 +86,17 @@ test('rows draw from the real model dump', async () => {
   assert.ok(view.find({ type: 'Badge', text: 'Blocked' }))
   await view.unmount()
 })
+
+test('a long title shrinks beside the Badge: the title Box has no content width', async () => {
+  const view = await one('merged', false)
+  const box = view.find({ type: 'Box', text: /#1104 Order list page/ })
+  assert.deepEqual([box?.props.grow, box?.props.width, box?.props.minWidth], [true, '0%', 180])
+  await view.unmount()
+})
+
+test('#1103 counts 9 tickets in every row scenario, drawn or not', async () => {
+  assert.deepEqual([epicWith([rows['needs-you']]).counts.total, epicWith(Object.values(rows)).counts.total], [9, 13])
+  const view = await one('needs-you', true)
+  assert.equal(view.find({ type: 'Progress' })?.props.label, '0 of 9 merged')
+  await view.unmount()
+})

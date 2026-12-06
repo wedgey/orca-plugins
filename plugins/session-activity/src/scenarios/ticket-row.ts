@@ -31,7 +31,11 @@ export const rows: Record<string, Ticket> = {
   stuck: row(1106, 'Order totals chart', 'Stuck', { hasSession: true, startedAt: mins(52), lastActivityAt: mins(34), branch: 'wedgey/1106-order-totals' })
 }
 
-export const epicWith = (tickets: Ticket[]): Epic => epic(1103, 'Order history: list and detail', tickets, { counts: countEpic(tickets, 3) })
+/** #1103 has 9 tickets in every scenario: the rows a scenario draws, and Queued tickets it does not draw. */
+const EPIC_SIZE = 9
+const unseen = (n: number) => Array.from({ length: Math.max(0, EPIC_SIZE - n) }, () => ({ state: 'Queued' as LaneState, holdsLane: false }))
+export const epicWith = (tickets: Ticket[]): Epic =>
+  epic(1103, 'Order history: list and detail', tickets, { counts: countEpic([...tickets, ...unseen(tickets.length)], 3) })
 
 const serve = (tickets: Ticket[], open: boolean): CheckScenario => ({
   requests: { 'epics.get': { epics: [epicWith(tickets)], activity: [] } },

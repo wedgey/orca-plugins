@@ -1,4 +1,4 @@
-import { Link, Stack, Text, atom, plugin, read, update } from 'orca'
+import { Link, Row, Stack, Text, atom, plugin, read, update } from 'orca'
 
 /** The reason the last "Open lane session" press failed, by placement and ticket id; not persisted. */
 const laneErrorAtom = atom<Record<string, string>>({})
@@ -24,7 +24,7 @@ export function LaneLink({ ticketId, place }: { ticketId: string; place: string 
   const error = read(laneErrorAtom)[key]
   return (
     <Stack gap="xs">
-      <Link onPress={() => void open(key, ticketId)}>Open lane session</Link>
+      <Row><Link onPress={() => void open(key, ticketId)}>Open lane session</Link></Row>
       {error && <Text size="xs" tone="warning">{error}</Text>}
     </Stack>
   )

@@ -193,7 +193,9 @@ var rows = {
   failed: row(1112, "Seed data for e2e", "Failed", { hasSession: true, branch: "wedgey/1112-seed-data", error: "Seed script times out after 120 s on the CI runner.", retry: { count: 1, max: 1, firstProfile: sonnet, firstError: null }, prs: [pr2(1117, "Draft", { done: 3, total: 5, failing: 2, running: false })] }),
   stuck: row(1106, "Order totals chart", "Stuck", { hasSession: true, startedAt: mins(52), lastActivityAt: mins(34), branch: "wedgey/1106-order-totals" })
 };
-var epicWith2 = (tickets) => epic(1103, "Order history: list and detail", tickets, { counts: countEpic(tickets, 3) });
+var EPIC_SIZE = 9;
+var unseen = (n) => Array.from({ length: Math.max(0, EPIC_SIZE - n) }, () => ({ state: "Queued", holdsLane: false }));
+var epicWith2 = (tickets) => epic(1103, "Order history: list and detail", tickets, { counts: countEpic([...tickets, ...unseen(tickets.length)], 3) });
 var serve3 = (tickets, open4) => ({
   requests: { "epics.get": { epics: [epicWith2(tickets)], activity: [] } },
   persisted: { plugin: { "open-tickets": Object.fromEntries(tickets.map((t) => [t.id, open4])) } }

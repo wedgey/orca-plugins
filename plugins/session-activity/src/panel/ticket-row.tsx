@@ -10,6 +10,8 @@ import { detailItems, foldedLine, hiddenWhenOpen, issueUrl, prFacts } from './ti
 
 /** Beside the description a Badge needs this much room; under it the Row wraps and the Badge drops below. */
 const TITLE_MIN_WIDTH = 180
+// width 0% keeps a long title from sizing the Box: without it the title's full length decides the wrap and the Badge drops at any width.
+const TITLE_BASIS = '0%'
 
 function PrLines({ ticket }: { ticket: Ticket }) {
   return (
@@ -68,7 +70,7 @@ export function TicketRow({ ticket, epic, open, onOpenChange, now }: TicketRowPr
   const description = open && hiddenWhenOpen(ticket) ? undefined : line ?? undefined
   return (
     <Row gap="sm" align="start" wrap>
-      <Box grow minWidth={TITLE_MIN_WIDTH}>
+      <Box grow width={TITLE_BASIS} minWidth={TITLE_MIN_WIDTH}>
         <Collapsible title={`#${ticket.number} ${ticket.title}`} description={description} open={open} onChange={onOpenChange}>
           <Detail ticket={ticket} epic={epic} now={now} />
         </Collapsible>
