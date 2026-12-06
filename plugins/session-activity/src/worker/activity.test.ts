@@ -13,7 +13,7 @@ const epic = (...tickets: Ticket[]): Epic => ({
   id: 'acme/app#9', title: 'Epic', url: '', source: { kind: 'github' },
   counts: { merged: 0, total: 0, mergeReady: 0, needsYou: 0, stuck: 0, failed: 0, activeLanes: 0, cap: 3 },
   startedAt: T0, startedBy: 'prompt', hasOrchestrator: true, end: 'running', mergeReadyPrs: [], failed: null,
-  removed: false, lastReadAt: null, readError: null, tickets
+  lastReadAt: null, readError: null, tickets
 })
 const pr = { number: 10, url: '', state: 'Open' as const, checks: { done: 0, total: 0, failing: 0, running: false }, review: null }
 

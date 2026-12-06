@@ -25,7 +25,7 @@ export const EPIC_QUERY = `query($owner: String!, $repo: String!, $n: Int!) {
         nodes {
           number title url state
           blockedBy(first: 20) { nodes { number url state } }
-          closedByPullRequestsReferences(first: 10, includeClosedPrs: true) {
+          closedByPullRequestsReferences(first: 5, includeClosedPrs: true) {
             nodes {
               number url state isDraft createdAt headRefName reviewDecision
               reviews(last: 20) { nodes { body submittedAt } }

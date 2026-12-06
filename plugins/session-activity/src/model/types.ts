@@ -84,7 +84,6 @@ export type Epic = {
   end: EndState
   mergeReadyPrs: { number: number; url: string; ticketId: string }[]
   failed: { ticketId: string } | null
-  removed: boolean
   lastReadAt: string | null
   readError: ReadError | null
   tickets: Ticket[]

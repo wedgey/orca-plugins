@@ -13,7 +13,8 @@ export const MAX_RETRIES = 1
 export const lastActivity = (run: OrcaRunState, worker: OrcaWorker): number | null =>
   (worker.terminal && run.terminals[worker.terminal]) || null
 
-export type StoredEpic = { startedAt: string; startedBy: 'start-epic' | 'prompt'; removed?: boolean }
+/** `removed` is when the person removed the epic (ISO); a run created before it stays hidden. */
+export type StoredEpic = { startedAt: string; startedBy: 'start-epic' | 'prompt'; removed?: string }
 
 const TICKET_IN_TITLE = /#(\d+)/
 const PROFILE_LINE = /^profile:\s*(\S+)\s*·\s*(\S+)\s*·\s*(\S+)/m
@@ -67,14 +68,20 @@ function questionOf(run: OrcaRunState, dispatchIds: Set<string>, worker: OrcaWor
   return null
 }
 
+/** A ticket's task in the run, its tries oldest first, and the current try. */
+export function laneOf(run: OrcaRunState, n: number): { task: OrcaTask | null; tries: OrcaWorker[]; worker: OrcaWorker | null } {
+  const task = run.tasks.find((x) => Number(TICKET_IN_TITLE.exec(x.title)?.[1]) === n) ?? null
+  const at = (w: OrcaWorker) => run.dispatches[w.dispatchId]?.dispatchedAt ?? ''
+  const tries = task ? run.workers.filter((w) => w.taskId === task.id).sort((a, b) => at(a).localeCompare(at(b))) : []
+  const worker = tries.find((w) => w.dispatchId === task?.dispatchId) ?? tries.at(-1) ?? null
+  return { task, tries, worker }
+}
+
 function buildTicket(t: TrackerTicket, run: OrcaRunState | null, now: number): Ticket {
-  const task = run?.tasks.find((x) => Number(TICKET_IN_TITLE.exec(x.title)?.[1]) === t.number) ?? null
-  const workers = (task && run?.workers.filter((w) => w.taskId === task.id)) || []
+  const { task, tries, worker } = run ? laneOf(run, t.number) : { task: null, tries: [], worker: null }
   const at = (w: OrcaWorker) => run?.dispatches[w.dispatchId]?.dispatchedAt ?? ''
-  const tries = [...workers].sort((a, b) => at(a).localeCompare(at(b)))
-  const worker = tries.find((w) => w.dispatchId === task?.dispatchId) ?? tries.at(-1)
   const dispatch = worker && run?.dispatches[worker.dispatchId]
-  const question = run && task ? questionOf(run, new Set(tries.map((w) => w.dispatchId)), worker) : null
+  const question = run && task ? questionOf(run, new Set(tries.map((w) => w.dispatchId)), worker ?? undefined) : null
   const lastOut = run && worker ? lastActivity(run, worker) : null
   const planned = task ? plannedProfile(task.spec) : null
   const state = laneState({ ticket: t, task, live: !!worker?.live, needsYou: !!question, idleMs: lastOut === null ? null : now - lastOut })
@@ -146,7 +153,6 @@ export function buildEpic({ tracker, run, stored, now, cap, lastReadAt, readErro
       return pr ? [{ number: pr.number, url: pr.url, ticketId: t.id }] : []
     }),
     failed: failed ? { ticketId: failed.id } : null,
-    removed: !!stored?.removed,
     lastReadAt,
     readError,
     tickets

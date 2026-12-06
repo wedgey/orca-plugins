@@ -1,0 +1,285 @@
+{
+  "epics": [
+    {
+      "id": "wedgey/orca-plugins#11",
+      "title": "Session Activity panel: one epic's tickets in Orca's right sidebar",
+      "url": "https://github.com/wedgey/orca-plugins/issues/11",
+      "source": {
+        "kind": "github"
+      },
+      "counts": {
+        "merged": 2,
+        "total": 9,
+        "mergeReady": 0,
+        "needsYou": 0,
+        "stuck": 0,
+        "failed": 0,
+        "activeLanes": 0,
+        "cap": 3
+      },
+      "startedAt": "2026-12-06T03:37:52.326Z",
+      "startedBy": "prompt",
+      "hasOrchestrator": false,
+      "end": "running",
+      "mergeReadyPrs": [],
+      "failed": null,
+      "lastReadAt": "2026-12-06T03:37:53.402Z",
+      "readError": null,
+      "tickets": [
+        {
+          "id": "wedgey/orca-plugins#12",
+          "number": 12,
+          "title": "Panel shell, tabs and epic groups",
+          "url": "https://github.com/wedgey/orca-plugins/issues/12",
+          "state": "Blocked",
+          "profile": null,
+          "planned": false,
+          "retry": {
+            "count": 0,
+            "max": 1,
+            "firstProfile": null
+          },
+          "prs": [],
+          "verdict": null,
+          "blockers": [
+            "wedgey/orca-plugins#20"
+          ],
+          "branch": null,
+          "startedAt": null,
+          "lastActivityAt": null,
+          "error": null,
+          "hasSession": false,
+          "question": null
+        },
+        {
+          "id": "wedgey/orca-plugins#13",
+          "number": 13,
+          "title": "Ticket row and every state",
+          "url": "https://github.com/wedgey/orca-plugins/issues/13",
+          "state": "Blocked",
+          "profile": null,
+          "planned": false,
+          "retry": {
+            "count": 0,
+            "max": 1,
+            "firstProfile": null
+          },
+          "prs": [],
+          "verdict": null,
+          "blockers": [
+            "wedgey/orca-plugins#12"
+          ],
+          "branch": null,
+          "startedAt": null,
+          "lastActivityAt": null,
+          "error": null,
+          "hasSession": false,
+          "question": null
+        },
+        {
+          "id": "wedgey/orca-plugins#14",
+          "number": 14,
+          "title": "Needs-you reply in the ticket row",
+          "url": "https://github.com/wedgey/orca-plugins/issues/14",
+          "state": "Blocked",
+          "profile": null,
+          "planned": false,
+          "retry": {
+            "count": 0,
+            "max": 1,
+            "firstProfile": null
+          },
+          "prs": [],
+          "verdict": null,
+          "blockers": [
+            "wedgey/orca-plugins#13"
+          ],
+          "branch": null,
+          "startedAt": null,
+          "lastActivityAt": null,
+          "error": null,
+          "hasSession": false,
+          "question": null
+        },
+        {
+          "id": "wedgey/orca-plugins#15",
+          "number": 15,
+          "title": "Start epic form",
+          "url": "https://github.com/wedgey/orca-plugins/issues/15",
+          "state": "Blocked",
+          "profile": null,
+          "planned": false,
+          "retry": {
+            "count": 0,
+            "max": 1,
+            "firstProfile": null
+          },
+          "prs": [],
+          "verdict": null,
+          "blockers": [
+            "wedgey/orca-plugins#12"
+          ],
+          "branch": null,
+          "startedAt": null,
+          "lastActivityAt": null,
+          "error": null,
+          "hasSession": false,
+          "question": null
+        },
+        {
+          "id": "wedgey/orca-plugins#16",
+          "number": 16,
+          "title": "Status bar and notifications",
+          "url": "https://github.com/wedgey/orca-plugins/issues/16",
+          "state": "Blocked",
+          "profile": null,
+          "planned": false,
+          "retry": {
+            "count": 0,
+            "max": 1,
+            "firstProfile": null
+          },
+          "prs": [],
+          "verdict": null,
+          "blockers": [
+            "wedgey/orca-plugins#12"
+          ],
+          "branch": null,
+          "startedAt": null,
+          "lastActivityAt": null,
+          "error": null,
+          "hasSession": false,
+          "question": null
+        },
+        {
+          "id": "wedgey/orca-plugins#17",
+          "number": 17,
+          "title": "Epic end and read errors",
+          "url": "https://github.com/wedgey/orca-plugins/issues/17",
+          "state": "Blocked",
+          "profile": null,
+          "planned": false,
+          "retry": {
+            "count": 0,
+            "max": 1,
+            "firstProfile": null
+          },
+          "prs": [],
+          "verdict": null,
+          "blockers": [
+            "wedgey/orca-plugins#13"
+          ],
+          "branch": null,
+          "startedAt": null,
+          "lastActivityAt": null,
+          "error": null,
+          "hasSession": false,
+          "question": null
+        },
+        {
+          "id": "wedgey/orca-plugins#18",
+          "number": 18,
+          "title": "Spike: can the worker run gh and orca, and where does the lane profile live",
+          "url": "https://github.com/wedgey/orca-plugins/issues/18",
+          "state": "Merged",
+          "profile": null,
+          "planned": false,
+          "retry": {
+            "count": 0,
+            "max": 1,
+            "firstProfile": null
+          },
+          "prs": [
+            {
+              "number": 22,
+              "url": "https://github.com/wedgey/orca-plugins/pull/22",
+              "state": "Merged",
+              "checks": {
+                "done": 0,
+                "total": 0,
+                "failing": 0,
+                "running": false
+              },
+              "review": null
+            }
+          ],
+          "verdict": null,
+          "blockers": [],
+          "branch": "spike/18-worker-cli-profile",
+          "startedAt": null,
+          "lastActivityAt": null,
+          "error": null,
+          "hasSession": false,
+          "question": null
+        },
+        {
+          "id": "wedgey/orca-plugins#19",
+          "number": 19,
+          "title": "Repo scaffold: orca-plugins monorepo with the session-activity plugin",
+          "url": "https://github.com/wedgey/orca-plugins/issues/19",
+          "state": "Merged",
+          "profile": null,
+          "planned": false,
+          "retry": {
+            "count": 0,
+            "max": 1,
+            "firstProfile": null
+          },
+          "prs": [
+            {
+              "number": 21,
+              "url": "https://github.com/wedgey/orca-plugins/pull/21",
+              "state": "Merged",
+              "checks": {
+                "done": 0,
+                "total": 0,
+                "failing": 0,
+                "running": false
+              },
+              "review": null
+            }
+          ],
+          "verdict": null,
+          "blockers": [],
+          "branch": "feat/19-repo-scaffold",
+          "startedAt": null,
+          "lastActivityAt": null,
+          "error": null,
+          "hasSession": false,
+          "question": null
+        },
+        {
+          "id": "wedgey/orca-plugins#20",
+          "number": 20,
+          "title": "Worker data path: epic state, requests and pushes for the panel and status bar",
+          "url": "https://github.com/wedgey/orca-plugins/issues/20",
+          "state": "Queued",
+          "profile": null,
+          "planned": false,
+          "retry": {
+            "count": 0,
+            "max": 1,
+            "firstProfile": null
+          },
+          "prs": [],
+          "verdict": null,
+          "blockers": [],
+          "branch": null,
+          "startedAt": null,
+          "lastActivityAt": null,
+          "error": null,
+          "hasSession": false,
+          "question": null
+        }
+      ]
+    }
+  ],
+  "activity": [
+    {
+      "type": "Epic started",
+      "epicId": "wedgey/orca-plugins#11",
+      "ticketId": null,
+      "at": "2026-12-06T03:37:52.326Z"
+    }
+  ]
+}

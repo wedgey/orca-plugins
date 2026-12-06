@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "session-activity",
   "name": "Session Activity",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Watches the agent sessions of an epic and shows which need you.",
   "engines": { "orca": ">=1.4.248" },
   "execution": "trusted-worker",
@@ -21,13 +21,32 @@
     "commands": [{ "id": "start-epic", "title": "Start epic" }],
     "statusBarItems": [
       { "id": "session-activity", "text": "Sessions", "icon": "activity" }
+    ],
+    "events": [{ "on": "agent.status.changed" }],
+    "settings": [
+      {
+        "key": "laneCap",
+        "title": "Lane cap",
+        "description": "How many lanes an epic runs at once.",
+        "type": "integer",
+        "default": 3,
+        "minimum": 1,
+        "maximum": 10
+      },
+      {
+        "key": "orchestratorSkill",
+        "title": "Orchestrator skill",
+        "description": "A skill the orchestrator loads before the epic contract. Empty loads none.",
+        "type": "string",
+        "default": ""
+      }
     ]
   },
   "capabilities": [
-    { "kind": "terminal:send" },
-    { "kind": "terminal:read" },
     { "kind": "agent:read" },
-    { "kind": "notifications:show" },
-    { "kind": "storage:own" }
+    { "kind": "agent:launch" },
+    { "kind": "workspace:read" },
+    { "kind": "storage:own" },
+    { "kind": "settings:own" }
   ]
 }

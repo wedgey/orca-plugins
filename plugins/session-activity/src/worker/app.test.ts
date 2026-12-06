@@ -1,0 +1,251 @@
+import { assert, hostError, mockHost, mountWorker, test } from 'orca/testing'
+import type { Model } from '../model/types'
+import { GITHUB_MS, MAX_POLL_MS, nextDelay, promptFor, start } from './app'
+import { CliError } from './cli'
+import { CONTRACT } from './contract-copy'
+import { fakeCli, fixture } from './fixtures'
+
+const EPIC_URL = 'https://github.com/acme/app/issues/99'
+const EPIC = 'acme/app#99'
+const TICKET = 'acme/app#1'
+const LANE = 'term_dde4f306-6374-44b0-b9cb-364188d9ae9d'
+const COORDINATOR = 'term_3ffa7f47-a901-41d4-b024-931b3e2b03af'
+const PANE = '9af2319b-237c-4ee8-a2f0-c76aa4f05283:c351512b-95f2-4eaf-97a9-4c9c2cfd2efc'
+const NOW = 1796521135408 + 60_000
+const OPEN_EPICS = 'gh api graphql -f query=query($owner: String!, $repo: String!) {'
+
+/** The spike's recorded run, retitled as contract.md says: the epic link first, the task titled `#<n>`. */
+function recorded(linked = true): Record<string, unknown> {
+  const runs = fixture('orca-run-list-full.json')
+  if (linked) runs.result.runs[0].objective = `${EPIC_URL} Handwritten epic`
+  const tasks = fixture('orca-task-list-full.json')
+  tasks.result.tasks[0].task_title = '#1 First ticket'
+  return {
+    'orca orchestration run-list': runs,
+    'orca terminal list': fixture('orca-terminal-list.json'),
+    'orca orchestration task-list': tasks,
+    'orca orchestration worker-list': fixture('orca-worker-list-asking.json'),
+    'orca orchestration inbox': fixture('orca-inbox.json'),
+    'orca orchestration worker-show': fixture('orca-worker-show-full.json'),
+    'orca orchestration reply': fixture('orca-reply.json'),
+    'orca terminal switch': { ok: true, result: {} },
+    [OPEN_EPICS]: { data: { repository: { issues: { nodes: [
+      { number: 99, title: 'Handwritten epic', url: EPIC_URL, subIssuesSummary: { total: 4 } },
+      { number: 5, title: 'A plain issue', url: 'https://github.com/acme/app/issues/5', subIssuesSummary: { total: 0 } }
+    ] } } } },
+    'gh repo view': { nameWithOwner: 'acme/app' },
+    'gh api graphql': fixture('gh-epic-handwritten.json')
+  }
+}
+
+const throws = (e: Error) => () => {
+  throw e
+}
+
+async function mount(answers: Record<string, unknown> = recorded(), host: Parameters<typeof mockHost>[0] = {}) {
+  const cli = fakeCli(answers)
+  let app: { stop(): void } | undefined
+  const module = {
+    default: (orca: Parameters<typeof start>[0]) => {
+      app = start(orca, { cli, now: () => NOW })
+    },
+    deactivate: () => app?.stop()
+  }
+  const w = await mountWorker(module as never, { host: mockHost(host), events: ['agent.status.changed'] })
+  return { w, cli, model: (await w.request('epics.get', {})) as Model }
+}
+
+const ticketOf = (m: Model, id = TICKET) => m.epics.find((e) => e.id === EPIC)!.tickets.find((t) => t.id === id)!
+
+test('the poll backs off to 8 min while GitHub rate-limits, and returns to 60 s after', () => {
+  assert.equal(nextDelay(GITHUB_MS, true), 120_000)
+  assert.equal(nextDelay(MAX_POLL_MS, true), MAX_POLL_MS)
+  assert.equal(nextDelay(MAX_POLL_MS, false), GITHUB_MS)
+})
+
+test('the prompt is the skill, the contract, the epic, the cap and the notes, in that order', () => {
+  const p = promptFor(EPIC_URL, { skill: 'run-epic', cap: 2, notes: ' Merge #3 last. ' })
+  assert.equal(p, `Load skill run-epic first.\n\n${CONTRACT.trim()}\n\nEpic: ${EPIC_URL}\n\nLane cap: 2\n\nNotes:\nMerge #3 last.`)
+  assert.ok(!promptFor(EPIC_URL, { skill: null, cap: 3 }).includes('Load skill'))
+})
+
+test('epics.get: a run linked to the epic shows its asking lane as Needs you, and posts the model', async () => {
+  const { w, model } = await mount()
+  const epic = model.epics.find((e) => e.id === EPIC)!
+  assert.equal(epic.startedBy, 'prompt')
+  assert.equal(epic.hasOrchestrator, true)
+  assert.equal(epic.readError, null)
+  const t = ticketOf(model)
+  assert.equal(t.state, 'Needs you')
+  assert.equal(t.question?.replySupported, true)
+  assert.deepEqual(t.profile, { agent: 'claude', model: 'claude-haiku-4-5', effort: 'low' })
+  assert.equal(epic.counts.needsYou, 1)
+  assert.equal(epic.counts.cap, 3)
+  assert.deepEqual(w.posts.at(-1), { event: 'epics.changed', payload: model })
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+test('epics.get: a GitHub error shows on the epic as a read error', async () => {
+  const { w, model } = await mount({ ...recorded(), 'gh api graphql': throws(new CliError('rate_limited', 'API rate limit exceeded')) })
+  assert.deepEqual(model.epics[0].readError, { source: 'github', message: 'API rate limit exceeded' })
+  assert.deepEqual(model.epics[0].tickets, [])
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+test('epics.get: an Orca error shows on a stored epic, with GitHub still read', async () => {
+  const epics = { [EPIC]: { startedAt: '2026-12-06T01:00:00.000Z', startedBy: 'start-epic' } }
+  const { w, model } = await mount({ ...recorded(), 'orca orchestration run-list': fixture('orca-reply-no-from.json') }, { storage: { epics } })
+  const epic = model.epics[0]
+  assert.equal(epic.id, EPIC)
+  assert.equal(epic.readError?.source, 'orca')
+  assert.equal(epic.tickets.length, 4)
+  assert.equal(epic.startedBy, 'start-epic')
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+test('epics.get: a host storage error is logged and the worker still serves', async () => {
+  const { w, model } = await mount(recorded(), { results: { 'storage.get': throws(hostError('storage_failed', 'disk')) } })
+  assert.equal(model.epics.length, 1)
+  assert.ok(w.logs.some((l) => l.includes('disk')))
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+test('epics.refresh reads GitHub again before its 60 s are up', async () => {
+  const { w, cli } = await mount()
+  const reads = () => cli.calls.filter((c) => c[2] === 'graphql').length
+  const before = reads()
+  await w.request('epics.refresh', {})
+  assert.equal(reads(), before + 1)
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+const workspace = {
+  'workspace.readContext': { workspaceId: 'wt_1', branch: 'main', displayName: 'app', terminals: [] },
+  'workspace.list': { workspaces: [{ id: 'wt_1', kind: 'worktree', name: 'app', path: '/repo/app', branch: 'main', hostId: 'local' }], truncated: false }
+}
+
+test('epics.open lists the open issues with sub-issues in the focused repo, and which run', async () => {
+  const { w, cli } = await mount(recorded(), { results: workspace })
+  assert.deepEqual(await w.request('epics.open', {}), { epics: [{ id: EPIC, title: 'Handwritten epic', ticketCount: 4 }], running: [EPIC] })
+  assert.ok(cli.calls.some((c) => c[1] === 'repo'))
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+test('epics.open answers each source error', async () => {
+  const none = await mount(recorded(), { results: { 'workspace.readContext': null } })
+  assert.equal(((await none.w.request('epics.open', {})) as { error: string }).error, 'no_workspace')
+  const host = await mount(recorded(), { results: { ...workspace, 'workspace.list': throws(hostError('unavailable', 'host down')) } })
+  assert.deepEqual(await host.w.request('epics.open', {}), { error: 'failed', reason: 'host down' })
+  const gh = await mount({ ...recorded(), 'gh repo view': throws(new CliError('not_found', 'CLI not found: gh')) }, { results: workspace })
+  assert.deepEqual(await gh.w.request('epics.open', {}), { error: 'not_found', reason: 'CLI not found: gh' })
+  for (const m of [none, host, gh]) {
+    assert.deepEqual(m.w.refusals, [])
+    await m.w.deactivate()
+  }
+})
+
+test('epic.start launches Claude with the contract prompt in the focused workspace and records the epic', async () => {
+  const settings = { laneCap: 2, orchestratorSkill: 'run-epic' }
+  const { w } = await mount(recorded(false), { results: { ...workspace, 'agent.launch': { terminalId: 'term_new' } }, settings })
+  assert.deepEqual(await w.request('epic.start', { epicId: EPIC_URL, notes: 'Merge #3 last.' }), { started: true })
+  const launch = w.host.calls.find((c) => c.method === 'agent.launch')
+  assert.deepEqual(launch?.params, { workspaceId: 'wt_1', agent: 'claude', prompt: promptFor(EPIC_URL, { skill: 'run-epic', cap: 2, notes: 'Merge #3 last.' }) })
+  const stored = (w.host.data().storage as { epics: Record<string, { startedBy: string }> }).epics
+  assert.equal(stored[EPIC].startedBy, 'start-epic')
+  const model = (await w.request('epics.get', {})) as Model
+  assert.equal(model.epics[0].id, EPIC)
+  assert.equal(model.epics[0].counts.cap, 2)
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+test('epic.start answers each refusal and source error', async () => {
+  const cases: [string, Record<string, unknown>, Record<string, unknown>, string][] = [
+    ['nope', recorded(false), workspace, 'invalid_epic'],
+    [EPIC_URL, { ...recorded(false), 'gh api graphql': throws(new CliError('failed', 'Could not resolve to an Issue')) }, workspace, 'invalid_epic'],
+    [EPIC_URL, recorded(true), workspace, 'already_running'],
+    [EPIC_URL, recorded(false), { 'workspace.readContext': null }, 'no_workspace'],
+    [EPIC_URL, recorded(false), { ...workspace, 'agent.launch': throws(hostError('launch_failed', 'no agent')) }, 'launch_failed']
+  ]
+  for (const [epicId, answers, results, error] of cases) {
+    const { w } = await mount(answers, { results })
+    const out = (await w.request('epic.start', { epicId })) as { error: string; reason: string }
+    assert.equal(out.error, error, epicId)
+    assert.ok(out.reason)
+    assert.deepEqual(w.refusals, [])
+    await w.deactivate()
+  }
+})
+
+test('epic.remove hides the epic until a newer run starts', async () => {
+  const { w } = await mount()
+  assert.deepEqual(await w.request('epic.remove', { epicId: EPIC }), { removed: true })
+  assert.deepEqual(((await w.request('epics.get', {})) as Model).epics, [])
+  const stored = (w.host.data().storage as { epics: Record<string, { removed?: string }> }).epics
+  assert.equal(stored[EPIC].removed, new Date(NOW).toISOString())
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+test('reply.send answers the lane question as the coordinator', async () => {
+  const { w, cli } = await mount()
+  assert.deepEqual(await w.request('reply.send', { ticketId: TICKET, text: 'yes' }), { sent: true })
+  assert.deepEqual(cli.calls.find((c) => c[2] === 'reply'), ['orca', 'orchestration', 'reply', '--id', 'msg_9f6afae3772d', '--body', 'yes', '--from', COORDINATOR, '--json'])
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+test('reply.send refuses an empty reply or no question, and answers an Orca error', async () => {
+  const { w } = await mount({ ...recorded(), 'orca orchestration reply': fixture('orca-reply-no-from.json') })
+  assert.equal(((await w.request('reply.send', { ticketId: TICKET, text: '  ' })) as { sent: boolean }).sent, false)
+  assert.equal(((await w.request('reply.send', { ticketId: 'acme/app#2', text: 'yes' })) as { sent: boolean }).sent, false)
+  const out = (await w.request('reply.send', { ticketId: TICKET, text: 'yes' })) as { sent: false; reason: string }
+  assert.equal(out.sent, false)
+  assert.ok(out.reason.length > 0)
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+test('session.open switches to the lane or the orchestrator terminal', async () => {
+  const { w, cli } = await mount()
+  assert.deepEqual(await w.request('session.open', { kind: 'lane', ticketId: TICKET }), { opened: true })
+  assert.deepEqual(await w.request('session.open', { kind: 'orchestrator', epicId: EPIC }), { opened: true })
+  const switched = cli.calls.filter((c) => c[2] === 'switch').map((c) => c[4])
+  assert.deepEqual(switched, [LANE, COORDINATOR])
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+test('session.open resumes the lane by its session when the switch fails, and answers a host error', async () => {
+  const failed = { ...recorded(), 'orca terminal switch': { ok: false, error: { message: 'terminal gone' } } }
+  const { w } = await mount(failed, { results: { 'agent.resume': { terminalId: 'term_r', started: true } } })
+  assert.deepEqual(await w.request('session.open', { kind: 'lane', ticketId: TICKET }), { opened: false, reason: 'terminal gone' })
+  await w.emit('agent.status.changed', { workspaceId: 'ws::/repo', workspaceListId: 'wt_1', paneKey: PANE, state: 'waiting', receivedAt: NOW, sessionId: 'sess_1' })
+  assert.deepEqual(await w.request('session.open', { kind: 'lane', ticketId: TICKET }), { opened: true })
+  assert.deepEqual(w.host.calls.find((c) => c.method === 'agent.resume')?.params, { workspaceId: 'wt_1', agent: 'claude', sessionId: 'sess_1' })
+  assert.deepEqual(await w.request('session.open', { kind: 'orchestrator', epicId: 'acme/app#7' }), { opened: false, reason: 'This epic has no orchestrator session.' })
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+
+  const broken = await mount(failed, { results: { 'agent.resume': throws(hostError('not_found', 'no such session')) }, storage: { sessions: { [PANE]: { sessionId: 'sess_1', workspaceId: 'wt_1' } } } })
+  assert.deepEqual(await broken.w.request('session.open', { kind: 'lane', ticketId: TICKET }), { opened: false, reason: 'no such session' })
+  assert.deepEqual(broken.w.refusals, [])
+  await broken.w.deactivate()
+})
+
+test('settings.skill is the orchestrator skill setting, or null when blank', async () => {
+  const set = await mount(recorded(), { settings: { orchestratorSkill: 'run-epic' } })
+  assert.deepEqual(await set.w.request('settings.skill', {}), { skill: 'run-epic' })
+  const blank = await mount(recorded(), { settings: { orchestratorSkill: '' } })
+  assert.deepEqual(await blank.w.request('settings.skill', {}), { skill: null })
+  for (const m of [set, blank]) {
+    assert.deepEqual(m.w.refusals, [])
+    await m.w.deactivate()
+  }
+})
