@@ -1,13 +1,14 @@
 import { plugin, set } from 'orca'
 import type { PanelContext } from 'orca'
 import type { Model } from './model/types'
+import { pruneReplies } from './panel/reply-box'
 import { Shell } from './panel/shell'
 import { modelAtom } from './panel/shell-state'
 
 export function setup(ctx: PanelContext): void {
-  ctx.subscriptions.push(plugin.on('epics.changed', (model: Model) => set(modelAtom, model)))
+  ctx.subscriptions.push(plugin.on('epics.changed', (model: Model) => { set(modelAtom, model); pruneReplies(model) }))
   plugin.request('epics.get', {}).then(
-    (model) => ctx.signal.aborted || set(modelAtom, model),
+    (model) => { if (!ctx.signal.aborted) { set(modelAtom, model); pruneReplies(model) } },
     // shortcut: a failed first read shows no epics; the read-error states are #17's.
     () => ctx.signal.aborted || set(modelAtom, { epics: [], activity: [] })
   )

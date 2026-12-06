@@ -151,6 +151,84 @@ var epicEnd = {
 // src/scenarios/empty.ts
 var empty = { empty: {} };
 
+// src/scenarios/ticket-row.ts
+var mins = (m) => new Date(Date.now() - m * 6e4).toISOString();
+var profile = (model, effort) => ({ agent: "claude", model: `${model} 5.5`, effort });
+var sonnet = profile("sonnet", "medium");
+var opus = profile("opus", "high");
+var haiku = profile("haiku", "low");
+var ok = (n) => ({ done: n, total: n, failing: 0, running: false });
+var pr2 = (number, state, checks, review = null) => ({ number, url: `https://github.com/wedgey/orca-plugins/pull/${number}`, state, checks, review });
+var idOf = (n) => `wedgey/orca-plugins#${n}`;
+var row = (n, title, state, extra) => ticket(11, n, title, state, { profile: opus, ...extra });
+var rows = {
+  queued: row(1109, "Copy and message keys", "Queued", { profile: haiku, planned: true }),
+  blocked: row(1108, "Returns editor", "Blocked", { profile: null, blockers: [idOf(1105), idOf(1106)] }),
+  running: row(1106, "Order totals chart", "Running", { startedAt: mins(18), lastActivityAt: mins(1), branch: "wedgey/1106-order-totals" }),
+  "retry-running": row(1112, "Seed data for e2e", "Running", { startedAt: mins(0), lastActivityAt: mins(0), branch: "wedgey/1112-seed-data", retry: { count: 1, max: 1, firstProfile: sonnet, firstError: "Seed script times out after 120 s on the CI runner." } }),
+  "needs-you": row(1107, "Empty and error states", "Needs you", { profile: sonnet, question: { text: "Which empty state?", askedAt: mins(6), replySupported: true } }),
+  "pr-open": row(1114, "Route and nav entry", "PR open", { profile: haiku, prs: [pr2(1115, "Open", { done: 0, total: 8, failing: 0, running: true })] }),
+  "in-review-two-prs": row(1105, "Order details", "In review", { profile: sonnet, branch: "wedgey/1105-order-detail", verdict: { state: "changes requested", findings: 2 }, prs: [pr2(1118, "Merged", ok(6), "Approved"), pr2(1111, "Open", ok(12), "Changes requested")] }),
+  "checks-failing": row(1105, "Order details", "PR open", { profile: sonnet, branch: "wedgey/1105-order-detail", prs: [pr2(1111, "Open", { done: 9, total: 12, failing: 1, running: true })] }),
+  "review-required": row(1114, "Route and nav entry", "In review", { profile: haiku, verdict: { state: "reviewing", findings: null }, prs: [pr2(1115, "Open", ok(8), "Review required")] }),
+  "merge-ready": row(1114, "Route and nav entry", "Merge-ready", { profile: haiku, verdict: { state: "approved", findings: null }, prs: [pr2(1115, "Open", ok(8), "Approved")] }),
+  merged: row(1104, "Order list page", "Merged", { profile: sonnet, lastActivityAt: mins(41), prs: [pr2(1110, "Merged", ok(14), "Approved")] }),
+  failed: row(1112, "Seed data for e2e", "Failed", { hasSession: true, branch: "wedgey/1112-seed-data", error: "Seed script times out after 120 s on the CI runner.", retry: { count: 1, max: 1, firstProfile: sonnet, firstError: null }, prs: [pr2(1117, "Draft", { done: 3, total: 5, failing: 2, running: false })] }),
+  stuck: row(1106, "Order totals chart", "Stuck", { hasSession: true, startedAt: mins(52), lastActivityAt: mins(34), branch: "wedgey/1106-order-totals" })
+};
+var epicWith2 = (tickets) => epic(11, "Order history: list and detail", tickets, { counts: countEpic(tickets, 3) });
+var serve3 = (tickets, open3) => ({
+  requests: { "epics.get": { epics: [epicWith2(tickets)], activity: [] } },
+  persisted: { plugin: { "open-tickets": Object.fromEntries(tickets.map((t) => [t.id, open3])) } }
+});
+var endToEnd = row(1113, "End-to-end spec", "Blocked", { profile: null, blockers: [idOf(1107), idOf(1108)] });
+var strip = [rows.merged, rows["in-review-two-prs"], rows.running, rows["needs-you"], rows.blocked, rows.queued, rows.failed, endToEnd, { ...rows["merge-ready"], holdsLane: false }];
+var ticketRow = {
+  ...Object.fromEntries(Object.entries(rows).flatMap(([name, t]) => [[`row-${name}`, serve3([t], true)], [`row-${name}-folded`, serve3([t], false)]])),
+  "row-folded-350": serve3(strip, false),
+  "row-folded-220": serve3(strip, false)
+};
+
+// src/scenarios/reply.ts
+var mins2 = (m) => new Date(Date.now() - m * 6e4).toISOString();
+var QUESTION = "The spec shows two empty states for a user with no orders. Use the catalog's existing empty state, or draw a new one with a 'Browse products' button?";
+var TEXT = "Use the catalog's existing empty state.";
+var asking = (extra = {}) => ticket(11, 1107, "Empty and error states", "Needs you", { question: { text: QUESTION, askedAt: mins2(6), replySupported: true, ...extra } });
+var open2 = (t, replies = {}) => ({
+  persisted: { plugin: { "open-tickets": { [t.id]: true }, replies } }
+});
+var rec = (t, status, text) => ({
+  [t.id]: { status, text, at: Date.now(), askedAt: t.question?.askedAt ?? "" }
+});
+var serve4 = (t, status, text = "") => ({
+  requests: { "epics.get": { epics: [epicWith2([t])], activity: [] } },
+  ...open2(t, status ? rec(t, status, text) : {})
+});
+var sentTicket = () => {
+  const t = asking();
+  return { ...t, state: "Running", question: null, branch: "wedgey/1107-empty-states" };
+};
+var other = () => {
+  const mine = asking();
+  const theirs = ticket(1140, 1146, "Undo history list", "Needs you", { question: { text: "Show the undo history newest first, or oldest first?", askedAt: mins2(2), replySupported: true } });
+  const failed = ticket(1103, 1112, "Export to CSV", "Failed", { error: "check failed twice" });
+  const a = epic(11, "Order history: list and detail", [mine, failed], { counts: countEpic([mine, failed], 3) });
+  const b = epic(1140, "Cart undo changes", [theirs], { startedAt: epicB().startedAt, counts: countEpic([theirs], 3) });
+  return {
+    requests: { "epics.get": { epics: [b, a], activity: [] } },
+    persisted: { plugin: { "open-epics": { [a.id]: true, [b.id]: true }, "open-tickets": { [theirs.id]: true } } }
+  };
+};
+var reply = {
+  "reply-rest": serve4(asking()),
+  "reply-sending": serve4(asking(), "sending", TEXT),
+  "reply-not-sent": serve4(asking(), "failed", TEXT),
+  "reply-sent": serve4(sentTicket(), "sent", TEXT),
+  "reply-empty": serve4(asking(), "empty", ""),
+  "reply-fallback": serve4(asking({ replySupported: false })),
+  "reply-other-epic": other()
+};
+
 // test/model-dump-epic-11.json
 var model_dump_epic_11_default = {
   epics: [
@@ -470,60 +548,22 @@ var model_dump_epic_11_default = {
 };
 
 // src/scenarios/shell.ts
-var serve3 = (model) => ({ requests: { "epics.get": model } });
+var serve5 = (model) => ({ requests: { "epics.get": model } });
 var shell = {
-  "shell-two-epics": serve3(twoEpics()),
-  "shell-second-epic-open": { ...serve3(twoEpics()), persisted: { plugin: { "open-epics": { "wedgey/orca-plugins#1103": false, "wedgey/orca-plugins#1140": true } } } },
+  "shell-two-epics": serve5(twoEpics()),
+  "shell-second-epic-open": { ...serve5(twoEpics()), persisted: { plugin: { "open-epics": { "wedgey/orca-plugins#1103": false, "wedgey/orca-plugins#1140": true } } } },
   // shortcut: a check frame has no act, so keyboard focus is not drawn; the ring is host-drawn on the same frame, shot on the Mac.
-  "shell-focus-epic-row": { ...serve3(twoEpics()), persisted: { plugin: { "open-epics": { "wedgey/orca-plugins#1103": false, "wedgey/orca-plugins#1140": true } } } },
-  "shell-first-load": serve3({ epics: [loadingEpic()], activity: [] }),
-  "shell-one-epic": serve3(oneEpic()),
-  "shell-narrow": serve3(twoEpics()),
-  "lanes-tab": { ...serve3(twoEpics()), persisted: { plugin: { tab: "lanes" } } },
-  "activity-tab": { ...serve3(twoEpics()), persisted: { plugin: { tab: "activity" } } },
-  "shell-real-model": serve3(model_dump_epic_11_default)
-};
-
-// src/scenarios/ticket-row.ts
-var mins = (m) => new Date(Date.now() - m * 6e4).toISOString();
-var profile = (model, effort) => ({ agent: "claude", model: `${model} 5.5`, effort });
-var sonnet = profile("sonnet", "medium");
-var opus = profile("opus", "high");
-var haiku = profile("haiku", "low");
-var ok = (n) => ({ done: n, total: n, failing: 0, running: false });
-var pr2 = (number, state, checks, review = null) => ({ number, url: `https://github.com/wedgey/orca-plugins/pull/${number}`, state, checks, review });
-var idOf = (n) => `wedgey/orca-plugins#${n}`;
-var row = (n, title, state, extra) => ticket(11, n, title, state, { profile: opus, ...extra });
-var rows = {
-  queued: row(1109, "Copy and message keys", "Queued", { profile: haiku, planned: true }),
-  blocked: row(1108, "Returns editor", "Blocked", { profile: null, blockers: [idOf(1105), idOf(1106)] }),
-  running: row(1106, "Order totals chart", "Running", { startedAt: mins(18), lastActivityAt: mins(1), branch: "wedgey/1106-order-totals" }),
-  "retry-running": row(1112, "Seed data for e2e", "Running", { startedAt: mins(0), lastActivityAt: mins(0), branch: "wedgey/1112-seed-data", retry: { count: 1, max: 1, firstProfile: sonnet, firstError: "Seed script times out after 120 s on the CI runner." } }),
-  "needs-you": row(1107, "Empty and error states", "Needs you", { profile: sonnet, question: { text: "Which empty state?", askedAt: mins(6), replySupported: true } }),
-  "pr-open": row(1114, "Route and nav entry", "PR open", { profile: haiku, prs: [pr2(1115, "Open", { done: 0, total: 8, failing: 0, running: true })] }),
-  "in-review-two-prs": row(1105, "Order details", "In review", { profile: sonnet, branch: "wedgey/1105-order-detail", verdict: { state: "changes requested", findings: 2 }, prs: [pr2(1118, "Merged", ok(6), "Approved"), pr2(1111, "Open", ok(12), "Changes requested")] }),
-  "checks-failing": row(1105, "Order details", "PR open", { profile: sonnet, branch: "wedgey/1105-order-detail", prs: [pr2(1111, "Open", { done: 9, total: 12, failing: 1, running: true })] }),
-  "review-required": row(1114, "Route and nav entry", "In review", { profile: haiku, verdict: { state: "reviewing", findings: null }, prs: [pr2(1115, "Open", ok(8), "Review required")] }),
-  "merge-ready": row(1114, "Route and nav entry", "Merge-ready", { profile: haiku, verdict: { state: "approved", findings: null }, prs: [pr2(1115, "Open", ok(8), "Approved")] }),
-  merged: row(1104, "Order list page", "Merged", { profile: sonnet, lastActivityAt: mins(41), prs: [pr2(1110, "Merged", ok(14), "Approved")] }),
-  failed: row(1112, "Seed data for e2e", "Failed", { hasSession: true, branch: "wedgey/1112-seed-data", error: "Seed script times out after 120 s on the CI runner.", retry: { count: 1, max: 1, firstProfile: sonnet, firstError: null }, prs: [pr2(1117, "Draft", { done: 3, total: 5, failing: 2, running: false })] }),
-  stuck: row(1106, "Order totals chart", "Stuck", { hasSession: true, startedAt: mins(52), lastActivityAt: mins(34), branch: "wedgey/1106-order-totals" })
-};
-var epicWith2 = (tickets) => epic(11, "Order history: list and detail", tickets, { counts: countEpic(tickets, 3) });
-var serve4 = (tickets, open2) => ({
-  requests: { "epics.get": { epics: [epicWith2(tickets)], activity: [] } },
-  persisted: { plugin: { "open-tickets": Object.fromEntries(tickets.map((t) => [t.id, open2])) } }
-});
-var endToEnd = row(1113, "End-to-end spec", "Blocked", { profile: null, blockers: [idOf(1107), idOf(1108)] });
-var strip = [rows.merged, rows["in-review-two-prs"], rows.running, rows["needs-you"], rows.blocked, rows.queued, rows.failed, endToEnd, { ...rows["merge-ready"], holdsLane: false }];
-var ticketRow = {
-  ...Object.fromEntries(Object.entries(rows).flatMap(([name, t]) => [[`row-${name}`, serve4([t], true)], [`row-${name}-folded`, serve4([t], false)]])),
-  "row-folded-350": serve4(strip, false),
-  "row-folded-220": serve4(strip, false)
+  "shell-focus-epic-row": { ...serve5(twoEpics()), persisted: { plugin: { "open-epics": { "wedgey/orca-plugins#1103": false, "wedgey/orca-plugins#1140": true } } } },
+  "shell-first-load": serve5({ epics: [loadingEpic()], activity: [] }),
+  "shell-one-epic": serve5(oneEpic()),
+  "shell-narrow": serve5(twoEpics()),
+  "lanes-tab": { ...serve5(twoEpics()), persisted: { plugin: { tab: "lanes" } } },
+  "activity-tab": { ...serve5(twoEpics()), persisted: { plugin: { tab: "activity" } } },
+  "shell-real-model": serve5(model_dump_epic_11_default)
 };
 
 // src/panel.check.ts
-var panel_check_default = defineCheck({ ...empty, ...epicEnd, ...shell, ...statusBar, ...ticketRow });
+var panel_check_default = defineCheck({ ...empty, ...epicEnd, ...reply, ...shell, ...statusBar, ...ticketRow });
 export {
   panel_check_default as default
 };
