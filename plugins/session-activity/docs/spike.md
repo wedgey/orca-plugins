@@ -3,11 +3,11 @@
 Every answer carries one of two labels:
 
 - **ran here**: run on the Linux dev box against the headless Orca CLI 1.4.291, on 2026-12-06.
-- **read from source**: taken from the Orca 1.4.214 plugin docs and typings.
-  - `ref-host-api`, `ref-events`, `ref-manifest` and `ref-recipes` with a line number are the plugin-authoring references in the design folder (`design/orca-session-activity/facts/`). They are generated from Orca's [plugin-authoring guide](https://github.com/stablyai/orca/blob/main/docs/reference/plugin-authoring.md), so the method or field name is the stable cite and the line number is only where it sits in that copy.
+- **read from source**: taken from the Orca plugin docs and typings.
+  - `ref-host-api`, `ref-events`, `ref-manifest` and `ref-recipes` with a line number are the plugin-authoring references in the design folder (`design/orca-session-activity/facts/`). They were printed by `orca skills get orca-plugin-authoring --reference` on CLI 1.4.291, from Orca's [plugin-authoring guide](https://github.com/stablyai/orca/blob/main/docs/reference/plugin-authoring.md), so the method or field name is the stable cite and the line number is only where it sits in that copy.
   - `resources/plugins/types/orca-worker.d.ts` is the typings file shipped with the 1.4.214 resources.
 
-The docs are 1.4.214 and the installed CLI is 1.4.291. Nothing run here contradicted them.
+The references come from CLI 1.4.291; only the typings file is from the 1.4.214 resources. Nothing run here contradicted either.
 
 Orca on this box is headless. `orca plugin list --json` answers "Plugin service is not available on this runtime", and `orca plugin shot` and `orca plugin dev load` fail. So no plugin worker ran inside the desktop app. What did run is the same worker code under `orca plugin test` through `mountWorker`.
 
@@ -43,7 +43,8 @@ Both decisions have a fallback, and its cost is named below. Neither fallback is
 ```
 $ cd spike/probe-plugin && SPIKE_RUN=<run> orca plugin test . --json
 ✔ cli.probe: execFile runs gh and orca and their stdout parses as JSON
-ℹ tests 2  pass 2  fail 0
+✔ runJson: a missing binary resolves ok:false with code ENOENT
+ℹ tests 4  pass 4  fail 0
 {"ok":true,"result":{"runner":"node","code":0,"node":"system",...}}
 ```
 
@@ -75,11 +76,10 @@ The runtime and grants (ran here):
 - `process.versions.electron` is null.
 - `orca plugin test` runs the worker on the first `node` it finds on `PATH`.
   - With the shell's `PATH`, that is the system Node 24.16.0 (`"node":"system"`).
-  - Under `env -i HOME=$HOME PATH=/usr/bin:/bin`, it is Orca's own Node 24.22.3 (`"node":"orca"`).
+  - Under `env -i HOME=$HOME PATH=/usr/bin:/bin ~/.orca/cli/bin/orca plugin test .`, it is Orca's own Node 24.22.3 (`"node":"orca"`).
 - Nothing gated `child_process` under `orca plugin test`.
 - `orca plugin check` passes and lists only the install-time grant (`needsApproval: true`), with `execution: trusted-worker` and the capabilities `storage:own`, `agent:read`, `workspace:read`, `terminal:send`, `terminal:read` and `agent:launch`.
   - The grant wording is "Runs its own code in a separate Node.js process on the Orca host, with your user account's access to that machine."
-  - The terminal capabilities need `engines.orca >=1.4.248`.
 
 The test runner inherits the shell's environment (ran here):
 
@@ -89,15 +89,15 @@ The test runner inherits the shell's environment (ran here):
 ### What a missing PATH looks like (ran here)
 
 ```
-$ env -i HOME=$HOME PATH=/usr/bin:/bin orca plugin test .
+$ env -i HOME=$HOME PATH=/usr/bin:/bin ~/.orca/cli/bin/orca plugin test .
 gh api …/sub_issues                              594 ms  ok
 orca orchestration task-list --json                8 ms  error "spawn orca ENOENT"  code "ENOENT"
 orca orchestration worker-list --json              7 ms  error "spawn orca ENOENT"  code "ENOENT"
 orca orchestration gate-list --json                5 ms  error "spawn orca ENOENT"  code "ENOENT"
 orca agent list --json                             3 ms  error "spawn orca ENOENT"  code "ENOENT"
 fallback ~/.orca/cli/bin/orca agent list --json  171 ms  ok
-fallback /opt/homebrew/bin/gh api rate_limit       4 ms  error  code "ENOENT"
-fallback /usr/local/bin/gh api rate_limit          2 ms  error  code "ENOENT"
+fallback /opt/homebrew/bin/gh api rate_limit       4 ms  error "spawn /opt/homebrew/bin/gh ENOENT"  code "ENOENT"
+fallback /usr/local/bin/gh api rate_limit          2 ms  error "spawn /usr/local/bin/gh ENOENT"  code "ENOENT"
 ```
 
 - `gh` lives at `/usr/bin/gh` here. `orca` lives at `~/.orca/cli/bin/orca`, which the login shell adds to `PATH`.
@@ -112,7 +112,7 @@ fallback /usr/local/bin/gh api rate_limit          2 ms  error  code "ENOENT"
 
 Four things this box cannot show:
 
-1. **PATH.** An app started from the macOS Dock or Finder gets launchd's `PATH` (`/usr/bin:/bin:/usr/sbin:/sbin`), unless Orca rebuilds it from the login shell. Without that rebuild, `orca` and Homebrew's `gh` fail with `ENOENT`, as above. Whether Orca's worker inherits a rebuilt `PATH` is not in the 1.4.214 docs.
+1. **PATH.** An app started from the macOS Dock or Finder gets launchd's `PATH` (`/usr/bin:/bin:/usr/sbin:/sbin`), unless Orca rebuilds it from the login shell. Without that rebuild, `orca` and Homebrew's `gh` fail with `ENOENT`, as above. Whether Orca's worker inherits a rebuilt `PATH` is not in the plugin references.
 2. **The macOS CLI location.** That the Mac CLI also lives at `~/.orca/cli/bin/orca` is not confirmed.
 3. **Prompts.** Whether the desktop app asks for anything beyond the install grant when a worker spawns a process.
 4. **Electron.** Whether `execFile` behaves the same inside the Electron-hosted worker process (`process.versions.electron` set) as under plain Node.
@@ -130,22 +130,25 @@ Four things this box cannot show:
 5. Read the `fallbacks` lines, which run every absolute path the decision names:
    - `~/.orca/cli/bin/orca agent list --json`: if this fails, run `ls ~/.orca/cli/bin` and `which orca` in Terminal, and record where the Mac CLI lives.
    - `/opt/homebrew/bin/gh` and `/usr/local/bin/gh`: one of them should succeed when `gh` is installed with Homebrew.
-6. Uninstall with `orca plugin uninstall <plugin key>`. Here `orca plugin check` reports the key as `local.spike18-probe`; take the key from `orca plugin list` on the Mac.
+6. Check last activity for Stuck. Leave a lane agent idle at a prompt for 30 minutes without touching its terminal, then compare:
+   - `orca terminal list --json` → that terminal's `lastOutputAt`: does it stay put, or does a repaint move it?
+   - a worker calling `agent.listSessions` (`history:read`, host API 1.9) → that session's `updatedAt`: does it track the agent's last message?
+7. Uninstall with `orca plugin uninstall <plugin key>`. Here `orca plugin check` reports the key as `local.spike18-probe`; take the key from `orca plugin list` on the Mac.
 
 ### Fallback: a hidden terminal (ran here, as a CLI stand-in)
 
 `terminal.create` and `terminal.read` are host-API calls, which only a real worker can make. So the fallback was timed with the CLI calls that back them:
 
 1. `orca terminal create` makes the terminal.
-2. `orca terminal send --text '<cmd>' --enter` runs the command. The command used was `orca orchestration gate-list --run … --json | tr -d '\n'; echo; echo SPIKE18_DONE`.
-3. `orca terminal read --cursor <n> --json` is polled until the `SPIKE18_DONE` line appears.
+2. `orca terminal send --text '<cmd>' --enter` runs the command. The timed command was `orca orchestration worker-list --run … --json | tr -d '\n'; echo; echo SPIKE18_END<n>`.
+3. `orca terminal read --cursor <n> --json` is polled until the `SPIKE18_END<n>` line appears.
 
 What it costs:
 
 | cost | measured |
 |---|---|
-| Speed | Three round trips for `gate-list` took 1786, 1084 and 998 ms (two reads each), against 164–496 ms for `execFile`. So the fallback is 2 to 10 times slower. |
-| Data loss | `gh api …/sub_issues \| jq -c .; echo SPIKE18_BIG` printed the 168 KB issue list on one line. The read returned only that line's last 4333 characters, with `truncated: false`: a silent loss (`orca-terminal-read-truncated.json`). Pretty-printed JSON lost its indentation. The fallback needs one compact record per line (`--jq '.[] \| @json'`, or `jq -c '.[]'`) and a sentinel line. |
+| Speed | Three round trips for `worker-list` took 1786, 1084 and 998 ms, two reads each. The timings were read off the console; the reads are not kept as fixtures. `execFile` ran `worker-list` in 137–629 ms, so the fallback is about 2 to 13 times slower. |
+| Data loss | `gh api …/sub_issues \| jq -c .; echo SPIKE18_BIG` printed the 169 KB issue list on one line. The read returned only that line's last 4333 characters (4331 after scrubbing), with `truncated: false`: a silent loss (`orca-terminal-read-truncated.json`). Pretty-printed JSON lost its indentation. The fallback needs one compact record per line (`--jq '.[] \| @json'`, or `jq -c '.[]'`) and a sentinel line. |
 | Grants | `terminal:send` and `terminal:read`, whose grant text is "type and run commands in your terminals" and "Read the output of your terminals". |
 | Visibility | The send result warns "input was accepted, but this provider cannot report delivery". A terminal the plugin opens is a real terminal in a workspace, so it is not truly hidden. |
 
@@ -274,13 +277,16 @@ The host API (read from source):
   - It covers the focused workspace, or the one `workspaceId` names. Seeing every lane means calling `workspace.list` (`workspace:read`) and then `agents.list` per workspace.
 - `agent.status.changed` needs `agent:read` (`ref-events:13`).
   - It gives `{workspaceId, workspaceListId?, paneKey, terminalId?, title?, state, receivedAt, mainAgent?: {state, outcome?, stateStartedAt}, sessionId?}`.
-- The host API has no per-agent last-activity field.
+- Neither `agents.list` nor `agent.status.changed` has a per-agent last-activity field.
   - `stateStartedAt` is when the agent entered its current state, not when it last did anything.
   - The only activity time is per workspace: `workspace.list({includeStatus: true})` → `status.lastActivityAt` (`ref-host-api:117`).
+  - `agent.listSessions` (`history:read`, host API 1.9, `ref-host-api:154`) gives each session an `updatedAt`. What moves it is not documented, and it was not run here.
 
-Last activity for Stuck, 30 minutes idle (ran here):
+Last activity for Stuck, 30 minutes idle (ran here, not settled):
 
-- Use `lastOutputAt` (ms) from `orca terminal list --json`, matched to the lane by its `term_…` handle. It moves on any terminal output (`orca-terminal-list.json`).
+- The candidate is `lastOutputAt` (ms) from `orca terminal list --json`, matched to the lane by its `term_…` handle (`orca-terminal-list.json`).
+- It is unproven for Stuck. The scratch worker sat `waiting` at its permission prompt from 01:36:04, with nothing answered, yet `lastOutputAt` advanced four times between 01:36:17 and 01:41:05. A TUI repaint or terminal input may move it, so a stuck agent might never look idle.
+- A 30-minute idle capture would settle it, together with `agent.listSessions` `updatedAt` (step 6 of the Mac steps).
 - `orca agent list`'s `updatedAt` is a state-entry time, not activity. In the fixtures it equals the `since` of the worker's wait state (`orca-agent-list.json` and `orca-worker-show-full.json`).
 
 ## Not possible here
@@ -312,13 +318,13 @@ Each file in `test/fixtures/` is one command's `--json` output. The files are sc
 | `orca-worker-start.json` | `orca orchestration worker-start --task <t> --agent claude --model claude-haiku-4-5 --effort low --json` |
 | `orca-worker-list.json`, `-full`, `-asking`, `-stopped` | `orca orchestration worker-list --run <run> --json [--full]`, at each point in the worker's life; `-full` is after the note, at the permission prompt |
 | `orca-worker-list-unbound.json` | `env -u ORCA_TERMINAL_HANDLE orca orchestration worker-list --json` |
-| `orca-worker-show-full.json`, `-with-note`, `-stopped` | `orca orchestration worker-show --dispatch <id> --json --full` |
+| `orca-worker-show-full.json`, `orca-worker-show-full-with-note.json`, `orca-worker-show-stopped.json` | `orca orchestration worker-show --dispatch <id> --json --full` |
 | `orca-gate-list.json` | `orca orchestration gate-list --run <run> --json` |
 | `orca-run-create.json`, `orca-run-list-full.json`, `orca-run-show-full.json` | `orchestration run-create`, `run-list --full`, `run-show --id <run> --full` |
 | `orca-ask.json`, `orca-inbox.json`, `orca-reply.json`, `orca-reply-no-from.json`, `orca-inbox-dispatch-after-reply.json` | the question round trip in #20 item 1 |
 | `orca-agent-list.json` | `orca agent list --json` |
 | `orca-terminal-list.json`, `orca-terminal-create.json`, `orca-terminal-send.json`, `orca-terminal-read.json` | `orca terminal list`, `create`, `send` and `read --cursor` |
-| `orca-terminal-read-truncated.json` | `orca terminal read --cursor <n> --json` after the 168 KB one-line `gh` output |
+| `orca-terminal-read-truncated.json` | `orca terminal read --cursor <n> --json` after the 169 KB one-line `gh` output |
 | `orca-plugin-check.json` | `orca plugin check spike/probe-plugin --json`, with the grant wording |
 
 To re-record:

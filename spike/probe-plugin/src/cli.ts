@@ -9,7 +9,7 @@ export function runJson(file: string, args: string[]): Promise<CliResult> {
   return new Promise((resolve) => {
     execFile(file, args, { maxBuffer: 16 << 20, timeout: 30_000 }, (err, stdout) => {
       const ms = Date.now() - t0
-      if (err) return resolve({ cmd, ms, ok: false, bytes: 0, topKeys: [], code: (err as NodeJS.ErrnoException).code ?? undefined, error: String(err.message).slice(0, 200) })
+      if (err) return resolve({ cmd, ms, ok: false, bytes: 0, topKeys: [], code: (err as NodeJS.ErrnoException).code, error: String(err.message).slice(0, 200) })
       const bytes = Buffer.byteLength(stdout)
       try {
         const json = JSON.parse(stdout)

@@ -14,6 +14,6 @@ test('shows each probe result after Run probe', async () => {
   const view = await mount(panel, { host })
   await view.press({ text: 'Run probe' })
   assert.ok(view.find({ text: 'ok 5 ms 2 B: gh api x' }))
-  assert.ok(view.find({ text: 'FAIL 1 ms 0 B: /opt/homebrew/bin/gh api rate_limit (spawn ENOENT)' }))
+  assert.ok(view.find({ text: 'fallback FAIL 1 ms 0 B: /opt/homebrew/bin/gh api rate_limit code ENOENT (spawn ENOENT)' }))
   assert.deepEqual(view.errors, [])
 })

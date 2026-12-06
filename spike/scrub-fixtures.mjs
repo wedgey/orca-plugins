@@ -42,7 +42,7 @@ const trim = (s, n = 160) => (s.length > n ? `${s.slice(0, n)}…` : s);
 
 function scrubString(s) {
   return s
-    .replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, 'redacted-email')
+    .replace(/(?<![\w.+-])(?!git@)[\w.+-]+@[\w-]+\.[\w.-]+/g, 'redacted-email')
     .replace(/gh[pousr]_[A-Za-z0-9]+|github_pat_\w+/g, 'gh_redacted')
     .replace(/\/(?:Users|home)\/[^/\s"']+/g, '~')
     .replace(/wedgey/gi, 'owner')
