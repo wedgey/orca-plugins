@@ -3,7 +3,7 @@
   "manifestVersion": 2,
   "id": "command-queue",
   "name": "Command Queue",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Queue heavy tests, builds and e2e runs from parallel agents across your machine, SSH hosts and devcontainers, with live progress, stall warnings, priority reordering and stop controls.",
   "author": {
     "name": "Desmond Poon",
