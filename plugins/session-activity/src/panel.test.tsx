@@ -68,10 +68,17 @@ test('a first load shows the heading, the GitHub link and a spinner, no tabs', a
   await view.unmount()
 })
 
-test('with no epic the Start epic form is the whole panel', async () => {
+test('with no epic the panel is the empty Activity view with a Start epic button that opens the form', async () => {
   const view = await mount(panel, { host: served({ epics: [], activity: [] }) })
-  assert.ok(view.find({ type: 'Heading', text: 'Start epic' }))
+  assert.ok(view.find({ type: 'Heading', text: 'Activity' }))
+  assert.ok(view.find({ type: 'Text', text: /No activity yet/ }))
   assert.equal(view.find({ type: 'Tabs' }), null)
+  assert.equal(view.find({ type: 'Card', text: /Start epic/ }), null)
+  await view.press({ type: 'Button', text: 'Start epic' })
+  assert.ok(view.find({ type: 'Card', text: /Start epic/ }))
+  await view.press({ type: 'Button', text: 'Cancel' })
+  assert.equal(view.find({ type: 'Card', text: /Start epic/ }), null)
+  assert.ok(view.find({ type: 'Button', text: 'Start epic' }))
   await view.unmount()
 })
 

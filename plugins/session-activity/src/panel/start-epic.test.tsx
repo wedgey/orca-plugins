@@ -11,7 +11,7 @@ const host = (requests: Record<string, unknown>, model: unknown = { epics: [], a
   mockHost({ requests: { 'epics.get': model, 'settings.skill': { skill: 'run-epic' }, ...requests } as never })
 
 test('the form lists the open epics, skill line and an always-enabled Start epic', async () => {
-  const view = await mount(panel, { host: host({ 'epics.open': open() }) })
+  const view = await mount(panel, { host: host({ 'epics.open': open() }), persisted: form() })
   assert.deepEqual(view.errors, [])
   assert.ok(view.find({ type: 'Select' }))
   assert.ok(view.find({ type: 'Textarea' }))
@@ -21,7 +21,7 @@ test('the form lists the open epics, skill line and an always-enabled Start epic
 })
 
 test('no skill set says so', async () => {
-  const view = await mount(panel, { host: host({ 'epics.open': open(), 'settings.skill': { skill: null } }) })
+  const view = await mount(panel, { host: host({ 'epics.open': open(), 'settings.skill': { skill: null } }), persisted: form() })
   assert.ok(view.find({ type: 'Text', text: /Skill: none/ }))
   await view.unmount()
 })
@@ -62,13 +62,13 @@ test('no open epics says so, with Cancel and an Open GitHub link', async () => {
 })
 
 test('a missing GitHub CLI says to install it', async () => {
-  const view = await mount(panel, { host: host({ 'epics.open': { error: 'not_found', reason: 'x' } }) })
+  const view = await mount(panel, { host: host({ 'epics.open': { error: 'not_found', reason: 'x' } }), persisted: form() })
   assert.ok(view.find({ type: 'Text', text: 'Install the GitHub CLI (gh) on this computer to run an epic.' }))
   await view.unmount()
 })
 
 test('a load failure offers Try again', async () => {
-  const view = await mount(panel, { host: host({ 'epics.open': { error: 'failed', reason: 'boom' } }) })
+  const view = await mount(panel, { host: host({ 'epics.open': { error: 'failed', reason: 'boom' } }), persisted: form() })
   assert.ok(view.find({ type: 'Callout', text: /Couldn't load open epics/ }))
   assert.ok(view.find({ type: 'Button', text: 'Try again' }))
   await view.unmount()
@@ -109,7 +109,7 @@ test('a failed start shows the reason and Try again returns Start epic', async (
 test('a starting form shows the spinner and the epic it started', async () => {
   const view = await mount(panel, { host: host({ 'epics.open': open() }), persisted: form({ epicId: `${repo}#1999`, phase: 'starting' }) })
   assert.equal(view.find({ type: 'Spinner' })?.props.label, 'Starting epic #1999…')
-  assert.ok(view.find({ type: 'Button', text: /Start over|Cancel/ }))
+  assert.ok(view.find({ type: 'Button', text: 'Cancel' }))
   assert.ok(view.find({ text: /Opening the orchestrator session/ }))
   await view.unmount()
 })
@@ -169,15 +169,9 @@ test('a model post clears a start only when the epic runs under an orchestrator'
   await view.unmount()
 })
 
-test('a panel-placed starting form offers Start over', async () => {
-  const view = await mount(panel, { host: host({ 'epics.open': open() }), persisted: form({ epicId: `${repo}#1150`, phase: 'starting' }) })
-  assert.ok(view.find({ type: 'Button', text: 'Start over' }))
-  await view.unmount()
-})
-
 test('Cancel on a starting form resets it', async () => {
   const view = await mount(panel, { host: host({ 'epics.open': open([]) }, twoEpics()), persisted: form({ epicId: `${repo}#1150`, phase: 'starting', since: Date.now(), notes: 'n' }) })
-  await view.press({ type: 'Button', text: /Cancel|Start over/ })
+  await view.press({ type: 'Button', text: 'Cancel' })
   assert.equal(phaseOf(view), 'idle')
   await view.unmount()
 })

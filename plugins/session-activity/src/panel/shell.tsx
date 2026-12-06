@@ -4,6 +4,7 @@ import type { StartEpicProps } from './seams'
 import { EpicEnd, ReadError } from './epic-end'
 import { LaneLink } from './lane-link'
 import { StartEpic } from './start-epic'
+import { formAtom } from './start-epic/state'
 import { TicketRow } from './ticket-row'
 import { askedLine, callouts, clamp, epicTitle, eventLine, finishedLast, foldedTitle, lanesOf, laneStateLine, numberOf, profileLine, stateTone, totals } from './shell-derive'
 import { modelAtom, openEpicsAtom, openTicketsAtom, startOpenAtom, tabAtom } from './shell-state'
@@ -198,13 +199,27 @@ function Header({ epics }: { epics: Epic[] }) {
   )
 }
 
+/** No epic runs: the empty Activity view. The toggle hides while the form is open, so its Cancel closes it. */
+function Empty({ start }: { start: Omit<StartEpicProps, 'placement'> }) {
+  return (
+    <Stack gap="md">
+      <Row gap="sm" align="center" wrap>
+        <Heading level={3}>Activity</Heading>
+        {!start.open && !read(formAtom).open && <StartEpic {...start} placement="button" />}
+      </Row>
+      <StartEpic {...start} placement="form" />
+      <Text muted>No activity yet. Start an epic to see its tickets here.</Text>
+    </Stack>
+  )
+}
+
 export function Shell() {
   const model = read(modelAtom)
   const tab = read(tabAtom)
   const start = useStart(model?.epics ?? [])
   const now = Date.now()
   if (!model) return <Spinner label="Loading" labelHidden />
-  if (model.epics.length === 0) return <StartEpic {...start} placement="panel" />
+  if (model.epics.length === 0) return <Empty start={start} />
   // The worker lists the newest start first; groups and failures read in start order.
   const epics = finishedLast([...model.epics].sort((a, b) => (a.startedAt ?? '').localeCompare(b.startedAt ?? '')))
   if (epics.length === 1 && isFirstLoad(epics[0])) {
