@@ -175,6 +175,13 @@ test('a panel-placed starting form offers Start over', async () => {
   await view.unmount()
 })
 
+test('Cancel on a starting form resets it', async () => {
+  const view = await mount(panel, { host: host({ 'epics.open': open([]) }, twoEpics()), persisted: form({ epicId: `${repo}#1150`, phase: 'starting', since: Date.now(), notes: 'n' }) })
+  await view.press({ type: 'Button', text: /Cancel|Start over/ })
+  assert.equal(phaseOf(view), 'idle')
+  await view.unmount()
+})
+
 test('Cancel closes and resets the card', async () => {
   const view = await mount(panel, { host: host({ 'epics.open': open([]) }, twoEpics()), persisted: form({ notes: 'x' }) })
   await view.press({ type: 'Button', text: 'Cancel' })
