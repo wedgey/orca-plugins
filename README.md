@@ -36,11 +36,14 @@ orca plugin dev watch plugins/session-activity # load the plugin in the Orca des
 `plugins/session-activity/scripts/capture-screenshots.sh` shoots every scenario in `src/panel.check.ts` from mock
 data, at 350 and 220 px, dark and light, into `plugins/session-activity/.orca/shots/proof/` with an `index.html` to
 look through them. It also writes the catalog listing screenshots to `plugins/session-activity/assets/screenshots/`.
-Run `npm run build` first, because the scenario list comes from `dist/`. Pass a regex to shoot some scenarios only:
+It needs only the `orca` CLI and macOS, not Node or git: copy the `plugins/session-activity` folder to the Mac
+(without `node_modules`) and run it from there. `dist/` is committed, so rebuild only after you change `src/`.
+Pass a `grep -E` regex to shoot some scenarios only:
 
 ```sh
-plugins/session-activity/scripts/capture-screenshots.sh            # all scenarios, then listing shots
-plugins/session-activity/scripts/capture-screenshots.sh 'start-'   # Start epic scenarios only
+cd session-activity
+scripts/capture-screenshots.sh            # all scenarios, then listing shots
+scripts/capture-screenshots.sh 'start-'   # Start epic scenarios only
 ```
 
 It hides Orca while it shoots. macOS may ask once to let your terminal control System Events.
