@@ -1,0 +1,217 @@
+{
+  "ok": true,
+  "result": {
+    "path": "/var/tmp/spike18/probe-plugin",
+    "file": "/var/tmp/spike18/probe-plugin/orca-plugin.json",
+    "kind": "plugin",
+    "valid": true,
+    "errors": [],
+    "plugin": {
+      "pluginKey": "local.spike18-probe",
+      "name": "Spike 18 probe",
+      "version": "0.1.0",
+      "needsApproval": true,
+      "grants": {
+        "execution": "trusted-worker",
+        "executionDescription": "Runs its own code in a separate Node.js process on the Orca host, with your user account’s access to that machine.",
+        "capabilities": [
+          {
+            "kind": "storage:own",
+            "description": "Store data in the plugin's own storage folder"
+          },
+          {
+            "kind": "agent:read",
+            "description": "Get notified when agent status changes"
+          },
+          {
+            "kind": "workspace:read",
+            "description": "Read your projects and workspaces (names, branches, paths and agent status) and the terminals in them, and get notified when they change"
+          },
+          {
+            "kind": "terminal:send",
+            "description": "Open terminals, close the ones it opened or that are in your focused workspace, and type and run commands in your terminals, local and SSH"
+          },
+          {
+            "kind": "terminal:read",
+            "description": "Read the output of your terminals, local and SSH"
+          },
+          {
+            "kind": "agent:launch",
+            "description": "Start and resume agents in your workspaces, local and SSH"
+          }
+        ],
+        "contributions": [
+          {
+            "kind": "panels",
+            "name": "Spike 18 probe"
+          }
+        ]
+      }
+    },
+    "panels": [
+      {
+        "panel": "spike18-probe",
+        "entry": "src/panel.tsx",
+        "scenario": "fresh",
+        "elements": 5,
+        "summary": [
+          "Heading \"Counter\""
+        ],
+        "tree": {
+          "type": "Stack",
+          "props": {
+            "gap": "md"
+          },
+          "children": [
+            {
+              "type": "Row",
+              "props": {
+                "justify": "between"
+              },
+              "children": [
+                {
+                  "type": "Heading",
+                  "children": [
+                    "Counter"
+                  ]
+                },
+                {
+                  "type": "Badge",
+                  "props": {
+                    "tone": "accent"
+                  },
+                  "children": [
+                    "0"
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "Row",
+              "props": {
+                "gap": "xs"
+              },
+              "children": [
+                {
+                  "type": "Button",
+                  "props": {
+                    "onPress": "[handler]"
+                  },
+                  "children": [
+                    "Add ",
+                    "1"
+                  ]
+                },
+                {
+                  "type": "Button",
+                  "props": {
+                    "variant": "ghost",
+                    "onPress": "[handler]"
+                  },
+                  "children": [
+                    "Step ",
+                    "10"
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "Text",
+              "props": {
+                "muted": true,
+                "size": "xs"
+              },
+              "children": [
+                "src/worker.ts keeps the total in storage. Edit either file and save: Orca reloads it."
+              ]
+            }
+          ]
+        },
+        "issues": [],
+        "warnings": []
+      },
+      {
+        "panel": "spike18-probe",
+        "entry": "src/panel.tsx",
+        "scenario": "counted",
+        "elements": 5,
+        "summary": [
+          "Heading \"Counter\""
+        ],
+        "tree": {
+          "type": "Stack",
+          "props": {
+            "gap": "md"
+          },
+          "children": [
+            {
+              "type": "Row",
+              "props": {
+                "justify": "between"
+              },
+              "children": [
+                {
+                  "type": "Heading",
+                  "children": [
+                    "Counter"
+                  ]
+                },
+                {
+                  "type": "Badge",
+                  "props": {
+                    "tone": "accent"
+                  },
+                  "children": [
+                    "41"
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "Row",
+              "props": {
+                "gap": "xs"
+              },
+              "children": [
+                {
+                  "type": "Button",
+                  "props": {
+                    "onPress": "[handler]"
+                  },
+                  "children": [
+                    "Add ",
+                    "1"
+                  ]
+                },
+                {
+                  "type": "Button",
+                  "props": {
+                    "variant": "ghost",
+                    "onPress": "[handler]"
+                  },
+                  "children": [
+                    "Step ",
+                    "10"
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "Text",
+              "props": {
+                "muted": true,
+                "size": "xs"
+              },
+              "children": [
+                "src/worker.ts keeps the total in storage. Edit either file and save: Orca reloads it."
+              ]
+            }
+          ]
+        },
+        "issues": [],
+        "warnings": []
+      }
+    ],
+    "editors": []
+  }
+}

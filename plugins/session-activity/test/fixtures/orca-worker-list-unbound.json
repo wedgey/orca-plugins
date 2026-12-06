@@ -1,0 +1,20 @@
+{
+  "ok": true,
+  "result": {
+    "workers": [
+      {
+        "dispatchId": "ctx_580a51d77160",
+        "taskId": "task_ab83ece1aa90",
+        "state": "stopped",
+        "liveness": "exited",
+        "terminal": "term_dde4f306-6374-44b0-b9cb-364188d9ae9d",
+        "terminalState": "released",
+        "workspace": "6e653439-2257-4ece-80f9-93371d69f690::/var/tmp/spike18/repo",
+        "host": "local"
+      }
+    ],
+    "scope": {
+      "source": "all"
+    }
+  }
+}

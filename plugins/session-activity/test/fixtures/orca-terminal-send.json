@@ -1,0 +1,32 @@
+{
+  "id": "c012a3eb-4e21-4ca0-9895-6ed83b1a643f",
+  "ok": true,
+  "result": {
+    "send": {
+      "handle": "term_3ffa7f47-a901-41d4-b024-931b3e2b03af",
+      "accepted": true,
+      "bytesWritten": 97,
+      "prompt": {
+        "requestId": "6b6693f4-5bda-432e-88ac-d52d4759335b",
+        "stages": [
+          "input_accepted"
+        ],
+        "provider": "unsupported",
+        "observation": "unsupported",
+        "processIncarnation": "94f65fcc-4a9c-4aee-99ce-6b8bdb87cb84",
+        "generation": 13,
+        "baselineWorkingSequence": 0
+      }
+    },
+    "mutation": {
+      "requestId": "6b6693f4-5bda-432e-88ac-d52d4759335b",
+      "replayed": false
+    },
+    "warnings": [
+      "input was accepted, but this provider cannot report delivery. Inspect the terminal before retrying."
+    ]
+  },
+  "_meta": {
+    "runtimeId": "3e6bcc66-617d-45f6-97b3-528a82d8fe20"
+  }
+}

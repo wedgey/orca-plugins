@@ -1,0 +1,23 @@
+{
+  "ok": true,
+  "result": {
+    "workers": [
+      {
+        "dispatchId": "ctx_580a51d77160",
+        "taskId": "task_ab83ece1aa90",
+        "state": "ready",
+        "outcome": "in_progress",
+        "liveness": "live",
+        "agent": "claude/claude-haiku-4-5",
+        "terminal": "term_dde4f306-6374-44b0-b9cb-364188d9ae9d",
+        "terminalState": "active",
+        "workspace": "6e653439-2257-4ece-80f9-93371d69f690::/var/tmp/spike18/repo",
+        "host": "local"
+      }
+    ],
+    "scope": {
+      "run": "run_a270521eb439",
+      "source": "flag"
+    }
+  }
+}

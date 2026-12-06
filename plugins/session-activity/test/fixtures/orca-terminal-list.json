@@ -1,0 +1,57 @@
+{
+  "id": "f432a854-485b-4d21-8f22-23f2d1442ca7",
+  "ok": true,
+  "result": {
+    "terminals": [
+      {
+        "handle": "term_3ffa7f47-a901-41d4-b024-931b3e2b03af",
+        "ptyId": "6e653439-2257-4ece-80f9-93371d69f690::/var/tmp/spike18/repo@@2ea92abb",
+        "incarnationId": "94f65fcc-4a9c-4aee-99ce-6b8bdb87cb84",
+        "orphaned": false,
+        "worktreeId": "6e653439-2257-4ece-80f9-93371d69f690::/var/tmp/spike18/repo",
+        "worktreePath": "/var/tmp/spike18/repo",
+        "branch": "refs/heads/main",
+        "tabId": "53ee323e-e752-4572-b684-933c87076ba2",
+        "leafId": "fc0a8f81-0a73-42ea-a00f-0591ade81aa0",
+        "title": "spike18-coordinator",
+        "connected": true,
+        "writable": true,
+        "lastOutputAt": 1796520942838,
+        "preview": "node ➜ /var/tmp/spike18/repo (main) $",
+        "executionHostId": "local"
+      },
+      {
+        "handle": "term_dde4f306-6374-44b0-b9cb-364188d9ae9d",
+        "ptyId": "6e653439-2257-4ece-80f9-93371d69f690::/var/tmp/spike18/repo@@d357a718",
+        "incarnationId": "7b29da89-792f-4472-a78d-6f0f809771d1",
+        "orphaned": false,
+        "worktreeId": "6e653439-2257-4ece-80f9-93371d69f690::/var/tmp/spike18/repo",
+        "worktreePath": "/var/tmp/spike18/repo",
+        "branch": "refs/heads/main",
+        "tabId": "9af2319b-237c-4ee8-a2f0-c76aa4f05283",
+        "leafId": "c351512b-95f2-4eaf-97a9-4c9c2cfd2efc",
+        "title": "worker-task_ab83ece1aa90",
+        "connected": true,
+        "writable": true,
+        "lastOutputAt": 1796521135408,
+        "preview": "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌\nDo you want to proceed?\n❯ 1. Yes\n2. Yes…",
+        "executionHostId": "local",
+        "agentIdentity": "claude"
+      }
+    ],
+    "hostScope": {
+      "hostIds": [
+        "local"
+      ],
+      "omittedHostIds": []
+    },
+    "topologyRevisions": {
+      "6e653439-2257-4ece-80f9-93371d69f690::/var/tmp/spike18/repo": 2
+    },
+    "totalCount": 7,
+    "truncated": false
+  },
+  "_meta": {
+    "runtimeId": "3e6bcc66-617d-45f6-97b3-528a82d8fe20"
+  }
+}

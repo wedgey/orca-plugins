@@ -1,0 +1,224 @@
+{
+  "id": "9f7ae4eb-20e9-487c-8dc1-9d8b6496cbad",
+  "ok": true,
+  "result": {
+    "dispatch": {
+      "id": "ctx_580a51d77160",
+      "runId": "run_a270521eb439",
+      "taskId": "task_ab83ece1aa90",
+      "task_id": "task_ab83ece1aa90",
+      "contractVersion": 1,
+      "assigneeHandle": "term_dde4f306-6374-44b0-b9cb-364188d9ae9d",
+      "assigneePaneKey": "9af2319b-237c-4ee8-a2f0-c76aa4f05283:c351512b-95f2-4eaf-97a9-4c9c2cfd2efc",
+      "processIncarnation": "6e653439-2257-4ece-80f9-93371d69f690::/var/tmp/spike18/repo@@d357a718:7b29da89-792f-4472-a78d-6f0f809771d1",
+      "capabilityRevokedAt": null,
+      "retryOfDispatchId": null,
+      "creatorDispatchId": null,
+      "followUpOf": null,
+      "hostScope": {
+        "kind": "local",
+        "hostId": "local"
+      },
+      "status": "dispatched",
+      "failureCount": 0,
+      "lastFailure": null,
+      "terminationReason": null,
+      "depth": 1,
+      "dispatchedAt": "2026-12-06 01:35:54",
+      "completedAt": null,
+      "createdAt": "2026-12-06 01:35:54",
+      "lastHeartbeatAt": null,
+      "progressNote": "profile: claude · claude-haiku-4-5 · low",
+      "progressUpdatedAt": "2026-12-06T01:37:02.918Z"
+    },
+    "worker": {
+      "dispatchId": "ctx_580a51d77160",
+      "runtimeEpoch": "3e6bcc66-617d-45f6-97b3-528a82d8fe20",
+      "state": "ready",
+      "stage": "input_accepted",
+      "worktreeId": "6e653439-2257-4ece-80f9-93371d69f690::/var/tmp/spike18/repo",
+      "agentTerminalHandle": "term_dde4f306-6374-44b0-b9cb-364188d9ae9d",
+      "setupState": "not_applicable",
+      "effects": [
+        {
+          "kind": "worktree",
+          "action": "reused",
+          "id": "6e653439-2257-4ece-80f9-93371d69f690::/var/tmp/spike18/repo"
+        },
+        {
+          "kind": "setup",
+          "action": "not_applicable",
+          "state": "not_applicable"
+        },
+        {
+          "kind": "terminal",
+          "role": "agent",
+          "action": "created",
+          "id": "term_dde4f306-6374-44b0-b9cb-364188d9ae9d",
+          "surface": "background"
+        },
+        {
+          "kind": "dispatch_input",
+          "role": "agent",
+          "id": "term_dde4f306-6374-44b0-b9cb-364188d9ae9d",
+          "state": "accepted"
+        }
+      ],
+      "residualResources": [
+        {
+          "kind": "terminal",
+          "role": "agent",
+          "action": "created",
+          "id": "term_dde4f306-6374-44b0-b9cb-364188d9ae9d",
+          "surface": "background"
+        }
+      ],
+      "startOptions": {
+        "worktree": "path:/var/tmp/spike18/repo",
+        "mode": {
+          "mode": "terminal",
+          "preferred": "terminal",
+          "reason": "user_default",
+          "detail": "Started a terminal agent worker, the default for new agent tabs in your settings."
+        },
+        "resolvedWorktreeId": "6e653439-2257-4ece-80f9-93371d69f690::/var/tmp/spike18/repo",
+        "name": null,
+        "repo": null,
+        "baseBranch": null,
+        "terminal": null,
+        "agent": "claude",
+        "launch": {
+          "requested": {
+            "agent": "claude",
+            "model": "claude-haiku-4-5",
+            "effort": "low"
+          },
+          "effective": {
+            "agent": "claude",
+            "model": "claude-haiku-4-5",
+            "effort": "low"
+          }
+        },
+        "timeoutMs": 60000,
+        "setup": "not_applicable",
+        "setupSource": "existing_worktree"
+      },
+      "lastError": null,
+      "createdAt": "2026-12-06 01:35:54",
+      "updatedAt": "2026-12-06T01:35:57.495Z"
+    },
+    "projection": {
+      "id": "ctx_580a51d77160",
+      "dispatchId": "ctx_580a51d77160",
+      "taskId": "task_ab83ece1aa90",
+      "runId": "run_a270521eb439",
+      "role": "worker",
+      "parent": null,
+      "provider": {
+        "id": "claude",
+        "model": "claude-haiku-4-5"
+      },
+      "host": {
+        "kind": "local",
+        "id": "local"
+      },
+      "workspace": {
+        "id": "6e653439-2257-4ece-80f9-93371d69f690::/var/tmp/spike18/repo",
+        "kind": "folder_or_worktree"
+      },
+      "stage": {
+        "worker": "ready",
+        "dispatch": "dispatched",
+        "detail": "input_accepted",
+        "activity": "waiting"
+      },
+      "outcome": "in_progress",
+      "liveness": {
+        "verdict": "live",
+        "observedAt": 1796520964531,
+        "source": "agent_status"
+      },
+      "evidence": {
+        "durable": true,
+        "liveStatus": "fresh",
+        "lastObservedAt": 1796520964531
+      },
+      "resource": {
+        "state": "owned",
+        "id": "wtr_2ac7dc4139bb",
+        "ownerDispatchId": "ctx_580a51d77160",
+        "releaseState": "not_requested",
+        "terminalState": "active"
+      },
+      "nextAction": {
+        "kind": "none",
+        "argv": []
+      },
+      "attention": {
+        "categories": [],
+        "requiresAction": false
+      }
+    },
+    "handedOnTo": null,
+    "terminalResource": {
+      "id": "wtr_2ac7dc4139bb",
+      "ownershipState": "owned",
+      "releaseState": "not_requested",
+      "retainedReason": null,
+      "terminalHandle": "term_dde4f306-6374-44b0-b9cb-364188d9ae9d",
+      "worktreeId": "6e653439-2257-4ece-80f9-93371d69f690::/var/tmp/spike18/repo",
+      "endpointId": "3e6bcc66-617d-45f6-97b3-528a82d8fe20",
+      "endpointIncarnation": "6e653439-2257-4ece-80f9-93371d69f690::/var/tmp/spike18/repo@@d357a718:7b29da89-792f-4472-a78d-6f0f809771d1",
+      "originDispatchId": "ctx_580a51d77160",
+      "ownerDispatchId": "ctx_580a51d77160",
+      "priorOwnerDispatchIds": [],
+      "releaseRequestedAt": null,
+      "releaseCompletedAt": null,
+      "releaseError": null,
+      "recoveryAttemptCount": 0,
+      "lastRecoveryAt": null,
+      "autoReleaseAt": null,
+      "archive": {
+        "source": null,
+        "status": null
+      }
+    },
+    "terminal": {
+      "handle": "term_dde4f306-6374-44b0-b9cb-364188d9ae9d",
+      "ptyId": "6e653439-2257-4ece-80f9-93371d69f690::/var/tmp/spike18/repo@@d357a718",
+      "incarnationId": "7b29da89-792f-4472-a78d-6f0f809771d1",
+      "orphaned": false,
+      "worktreeId": "6e653439-2257-4ece-80f9-93371d69f690::/var/tmp/spike18/repo",
+      "worktreePath": "/var/tmp/spike18/repo",
+      "branch": "refs/heads/main",
+      "tabId": "9af2319b-237c-4ee8-a2f0-c76aa4f05283",
+      "leafId": "c351512b-95f2-4eaf-97a9-4c9c2cfd2efc",
+      "title": "worker-task_ab83ece1aa90",
+      "connected": true,
+      "writable": true,
+      "lastOutputAt": 1796521265522,
+      "preview": "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌\nDo you want to proceed?\n❯ 1. Yes\n2. Yes…",
+      "executionHostId": "local",
+      "agentIdentity": "claude",
+      "paneRuntimeId": -1,
+      "rendererGraphEpoch": 0,
+      "agentWait": {
+        "source": "hook",
+        "since": 1796520964531
+      }
+    },
+    "observation": {
+      "status": "live",
+      "exactWorker": true,
+      "agentWait": {
+        "source": "hook",
+        "since": 1796520964531
+      }
+    },
+    "autoReleaseAt": null,
+    "coordinatedFrom": null
+  },
+  "_meta": {
+    "runtimeId": "3e6bcc66-617d-45f6-97b3-528a82d8fe20"
+  }
+}
