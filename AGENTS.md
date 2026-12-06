@@ -23,4 +23,5 @@ Orca plugins in an npm-workspaces monorepo. One plugin so far: `plugins/session-
 - `orca plugin check` reads scenarios from `<entry>.check.ts` beside the entry. Because the entry is `dist/panel.js`, the build also emits `dist/panel.check.js`.
 - `orca plugin shot` and `orca plugin dev watch` need the Orca desktop app; the headless CLI cannot run them.
 - Commits are Conventional Commits. The repo has no CI: "green" means `npm run check` passes locally.
-- `orca-catalog.json` pins each release to a commit and content hash. A release is `orca plugin release-entry plugins/<id>` run on the committed HEAD, pasted in; ticket #20 or the release step does that, ordinary tickets leave the catalog alone.
+- `orca-catalog.json` pins each release to a commit and content hash. A release is `orca plugin release-entry plugins/<id>` run on the committed HEAD, pasted in; ticket #20 or the release step does that, ordinary tickets leave the catalog alone. A published version is never re-pinned: bump `version` for a new release. The pin is a commit SHA, so merge release PRs with a merge commit (not squash or rebase), or refresh the pin right after.
+- The capabilities in the manifest are provisional until #20 adjusts them after the spike #18.

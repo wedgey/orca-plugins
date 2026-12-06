@@ -14,7 +14,7 @@ needed on your machine. Release tags are plain (`v0.1.0`).
 
 ## Install the orchestrator skill
 
-The `skill/` folder (ported from the epic playbook; its content is ticket #20's contract work)
+The `skill/` folder (added by #20; ported from the epic playbook; its content is ticket #20's contract work)
 is the skill that drives the plugin's worker. Copy it into your agent's skills folder:
 
 ```sh
@@ -22,6 +22,8 @@ cp -r skill ~/.claude/skills/session-activity
 ```
 
 ## Develop
+
+Needs the `orca` CLI on your PATH.
 
 ```sh
 npm install

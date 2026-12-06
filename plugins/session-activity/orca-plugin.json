@@ -1,7 +1,6 @@
 {
   "manifestVersion": 2,
   "id": "session-activity",
-  "publisher": "wedgey",
   "name": "Session Activity",
   "version": "0.1.0",
   "description": "Watches the agent sessions of an epic and shows which need you.",
@@ -21,7 +20,7 @@
     ],
     "commands": [{ "id": "start-epic", "title": "Start epic" }],
     "statusBarItems": [
-      { "id": "session-activity", "text": "Sessions", "icon": "activity", "command": "start-epic" }
+      { "id": "session-activity", "text": "Sessions", "icon": "activity" }
     ]
   },
   "capabilities": [
