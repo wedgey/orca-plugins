@@ -1,6 +1,6 @@
 {
   "name": "@wedgey/session-activity",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -11,6 +11,7 @@
     "check": "npm run typecheck && npm run check:dist && npm test && orca plugin check ."
   },
   "devDependencies": {
+    "@types/node": "^20.19.43",
     "esbuild": "^0.28.2",
     "typescript": "^5.9.0"
   }

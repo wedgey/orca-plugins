@@ -1,0 +1,176 @@
+import { countEpic } from '../model/count'
+import type { Epic, LaneState, Profile, Question, ReadError, Ticket } from '../model/types'
+import type { TrackerEpic, TrackerPr, TrackerTicket } from './github'
+import type { OrcaRunState, OrcaTask, OrcaWorker } from './orca'
+
+export const STUCK_MS = 30 * 60_000
+export const MAX_RETRIES = 1
+
+/**
+ * The Stuck signal: when a lane's terminal last printed (`orca terminal list` lastOutputAt, ms).
+ * shortcut: unproven against a real 30-min idle; the Mac step compares it with `agent.listSessions` updatedAt and switches here.
+ */
+export const lastActivity = (run: OrcaRunState, worker: OrcaWorker): number | null =>
+  (worker.terminal && run.terminals[worker.terminal]) || null
+
+/** `removed` is when the person removed the epic (ISO); a run created before it stays hidden. */
+export type StoredEpic = { startedAt?: string; startedBy?: 'start-epic' | 'prompt'; removed?: string }
+
+const TICKET_IN_TITLE = /#(\d+)/
+const PROFILE_LINE = /^profile:\s*(\S+)\s*·\s*(\S+)\s*·\s*(\S+)/m
+
+export const plannedProfile = (spec: string): Profile | null => {
+  const m = PROFILE_LINE.exec(spec)
+  return m ? { agent: m[1], model: m[2], effort: m[3] } : null
+}
+
+export type LaneInput = {
+  ticket: Pick<TrackerTicket, 'open' | 'prs' | 'blockers'>
+  task: Pick<OrcaTask, 'status'> | null
+  /** Dispatches of the task so far; a failed task is Failed only once its retry is spent. */
+  tries: number
+  live: boolean
+  needsYou: boolean
+  idleMs: number | null
+}
+
+/** The one lifecycle precedence: the first rule that holds wins. */
+export function laneState({ ticket, task, tries, live, needsYou, idleMs }: LaneInput): LaneState {
+  if (!ticket.open || ticket.prs.some((p) => p.state === 'Merged')) return 'Merged'
+  if (task?.status === 'failed' && tries > MAX_RETRIES) return 'Failed'
+  if (needsYou) return 'Needs you'
+  if (live && idleMs !== null && idleMs > STUCK_MS) return 'Stuck'
+  const pr = ticket.prs.find((p) => p.state === 'Open' || p.state === 'Draft')
+  if (pr?.state === 'Open') return reviewState(pr)
+  if (live) return 'Running'
+  if (pr) return 'PR open'
+  return ticket.blockers.length ? 'Blocked' : 'Queued'
+}
+
+/** The fresh reviewer's verdict wins over GitHub's review decision; a PR with no checks counts as passing. */
+function reviewState(pr: TrackerPr): LaneState {
+  const approved = pr.verdict ? pr.verdict.state === 'approved' : pr.review === 'Approved'
+  const green = pr.checks.failing === 0 && !pr.checks.running
+  if (approved && green) return 'Merge-ready'
+  const inReview = pr.verdict ? pr.verdict.state !== 'approved' : pr.review === 'Changes requested'
+  return inReview ? 'In review' : 'PR open'
+}
+
+/** The current try's asks, newest first: an earlier try's question was asked of a lane that is gone. */
+export const currentAsks = (run: OrcaRunState, worker: OrcaWorker) =>
+  run.asks.filter((a) => a.dispatchId === worker.dispatchId).sort((a, b) => b.at.localeCompare(a.at))
+
+function questionOf(run: OrcaRunState, worker: OrcaWorker): Question | null {
+  const mine = currentAsks(run, worker)
+  if (worker.attention.includes('input')) {
+    const q = mine.find((a) => a.kind === 'question')
+    if (q) return { text: q.text, askedAt: q.at, replySupported: run.run.coordinator !== null }
+  }
+  const seen = new Set<string>()
+  for (const a of mine) {
+    if (a.kind !== 'approval' || seen.has(a.approvalId)) continue
+    seen.add(a.approvalId)
+    if (a.open) return { text: a.text, askedAt: a.at, replySupported: false }
+  }
+  return null
+}
+
+/** A ticket's task in the run, its tries oldest first, and the current try. */
+export function laneOf(run: OrcaRunState, n: number): { task: OrcaTask | null; tries: OrcaWorker[]; worker: OrcaWorker | null } {
+  const task = run.tasks.find((x) => Number(TICKET_IN_TITLE.exec(x.title)?.[1]) === n) ?? null
+  const at = (w: OrcaWorker) => run.dispatches[w.dispatchId]?.dispatchedAt ?? ''
+  const tries = task ? run.workers.filter((w) => w.taskId === task.id).sort((a, b) => at(a).localeCompare(at(b))) : []
+  const worker = tries.find((w) => w.dispatchId === task?.dispatchId) ?? tries.at(-1) ?? null
+  return { task, tries, worker }
+}
+
+function buildTicket(t: TrackerTicket, run: OrcaRunState | null, sessions: ReadonlySet<string>, now: number): Ticket {
+  const { task, tries, worker } = run ? laneOf(run, t.number) : { task: null, tries: [], worker: null }
+  const at = (w: OrcaWorker) => run?.dispatches[w.dispatchId]?.dispatchedAt ?? ''
+  const dispatch = worker && run?.dispatches[worker.dispatchId]
+  const question = run && worker ? questionOf(run, worker) : null
+  const lastOut = run && worker ? lastActivity(run, worker) : null
+  const planned = task ? plannedProfile(task.spec) : null
+  const state = laneState({ ticket: t, task, tries: tries.length, live: !!worker?.live, needsYou: !!question, idleMs: lastOut === null ? null : now - lastOut })
+  const firstFailure = tries.length ? run?.dispatches[tries[0].dispatchId]?.failure ?? null : null
+  // A single try failed when its task did, or when it stopped with a failure before reporting.
+  const stoppedEarly = task?.status === 'dispatched' && !tries[0]?.live && !!firstFailure
+  const firstFailed = tries.length > 1 || (tries.length === 1 && (task?.status === 'failed' || stoppedEarly))
+  const firstError = !firstFailed ? null : tries.length === 1 && task?.status === 'failed' ? (task.result ?? firstFailure ?? 'Failed') : (firstFailure ?? 'Failed')
+  return {
+    id: t.id,
+    number: t.number,
+    title: t.title,
+    url: t.url,
+    state,
+    profile: dispatch?.profile ?? planned,
+    planned: !dispatch?.profile && !!planned,
+    retry: {
+      count: Math.max(0, tries.length - 1),
+      max: MAX_RETRIES,
+      firstProfile: tries.length > 1 ? (run?.dispatches[tries[0].dispatchId]?.profile ?? null) : null,
+      firstError
+    },
+    prs: t.prs.map(({ number, url, state, checks, review }) => ({ number, url, state, checks, review })),
+    verdict: t.prs.find((p) => p.verdict)?.verdict ?? null,
+    blockers: t.blockers,
+    branch: t.prs[0]?.branch ?? null,
+    startedAt: tries[0] ? at(tries[0]) || null : null,
+    lastActivityAt: lastOut ? new Date(lastOut).toISOString() : null,
+    error: state === 'Failed' ? task?.result || 'Failed' : null,
+    hasSession: !!worker && ((!!worker.terminal && worker.terminal in run!.terminals) || (!!dispatch?.paneKey && sessions.has(dispatch.paneKey))),
+    holdsLane: !!worker?.live,
+    question
+  }
+}
+
+export type BuildInput = {
+  tracker: TrackerEpic
+  run: OrcaRunState | null
+  stored: StoredEpic | undefined
+  /** Pane keys with a stored agent session, which `session.open` can resume. */
+  sessions: ReadonlySet<string>
+  now: number
+  cap: number
+  lastReadAt: string | null
+  readError: ReadError | null
+}
+
+/** Pure: one epic of the model from the task manager's read and the Orca run (null when no run exists yet). */
+export function buildEpic({ tracker, run, stored, sessions, now, cap, lastReadAt, readError }: BuildInput): Epic {
+  const tickets = tracker.tickets.map((t) => buildTicket(t, run, sessions, now))
+  const counts = countEpic(tickets, cap)
+  const hasOrchestrator = !!run?.run.coordinator && run.run.coordinator in run.terminals
+  const mergeReady = tickets.filter((t) => t.state === 'Merge-ready')
+  const failed = tickets.find((t) => t.state === 'Failed')
+  const settled = counts.activeLanes === 0
+  const end: Epic['end'] =
+    counts.total > 0 && counts.merged === counts.total
+      ? 'done'
+      : settled && failed
+        ? 'failed'
+        : settled && counts.mergeReady > 0 && counts.merged + counts.mergeReady === counts.total
+          ? 'merge-ready'
+          : run && !hasOrchestrator
+            ? 'stopped'
+            : 'running'
+  return {
+    id: tracker.id,
+    title: tracker.title,
+    url: tracker.url,
+    source: { kind: tracker.kind },
+    counts,
+    startedAt: stored?.startedAt ?? run?.run.createdAt ?? null,
+    startedBy: stored?.startedBy ?? (run ? 'prompt' : null),
+    hasOrchestrator,
+    end,
+    mergeReadyPrs: mergeReady.flatMap((t) => {
+      const pr = t.prs.find((p) => p.state === 'Open')
+      return pr ? [{ number: pr.number, url: pr.url, ticketId: t.id }] : []
+    }),
+    failed: failed ? { ticketId: failed.id } : null,
+    lastReadAt,
+    readError,
+    tickets
+  }
+}
