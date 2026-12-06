@@ -122,3 +122,11 @@ test('a write error or a storage error is logged, not thrown', async () => {
   await syncSkill(second.host, newHome(), SKILL_MD, noEnv)
   assert.equal(second.logs.length, 1)
 })
+
+test('a temp file left by a broken first install does not block the install', async () => {
+  const home = newHome()
+  mkdirSync(skillDir(home), { recursive: true })
+  writeFileSync(`${skillFile(home)}.tmp`, 'half')
+  await syncSkill(fakeHost().host, home, SKILL_MD, noEnv)
+  assert.equal(readFileSync(skillFile(home), 'utf8'), SKILL_MD)
+})

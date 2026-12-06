@@ -19,7 +19,8 @@ Session Activity installs its `run-epic` skill when its worker starts, the same 
 own skills: the file goes to `~/.agents/skills/run-epic/`, with a link in each agent skills folder
 that already exists (such as `~/.claude/skills`). A new plugin version updates the file. If you
 edit the file, the plugin leaves it alone. The Start epic button does not need the skill; it puts
-the same instructions in the prompt.
+the same instructions in the prompt. If you copied `skill/` by hand before, delete
+`~/.claude/skills/session-activity`.
 
 ## Develop
 

@@ -876,13 +876,15 @@ var skillsRoot = (home, { segments, homeEnv }, env) => {
 };
 async function syncSkill(host, home, text = SKILL_MD, env = process.env) {
   let dir;
+  let roots;
   try {
     home ??= homedir2();
+    roots = AGENT_SKILL_DIRS.map((agent) => skillsRoot(home, agent, env));
     dir = join2(home, ".agents", "skills", NAME);
     const file = join2(dir, "SKILL.md");
     const current = existsSync(file) ? readFileSync(file, "utf8") : null;
     if (current !== text) {
-      const foreign = current === null ? existsSync(dir) && readdirSync(dir).length > 0 : sha(current) !== await host.storage.get(HASH_KEY);
+      const foreign = current === null ? existsSync(dir) && readdirSync(dir).some((f) => f !== "SKILL.md.tmp") : sha(current) !== await host.storage.get(HASH_KEY);
       if (foreign) {
         host.log(`run-epic skill: ${dir} is not the copy this plugin wrote, so it stays as it is`);
         return;
@@ -896,8 +898,7 @@ async function syncSkill(host, home, text = SKILL_MD, env = process.env) {
     host.log(`run-epic skill: ${message2(e)}`);
     return;
   }
-  for (const agent of AGENT_SKILL_DIRS) {
-    const root = skillsRoot(home, agent, env);
+  for (const root of roots) {
     const link = join2(root, NAME);
     try {
       if (!existsSync(dirname(root)) || present(link)) continue;
@@ -914,7 +915,8 @@ async function syncSkill(host, home, text = SKILL_MD, env = process.env) {
 var app;
 function activate(orca2) {
   app = start(orca2, { cli: nodeCli, now: Date.now });
-  if (!process.env.ORCA_PLUGIN_CHECK_PANELS) void syncSkill(orca2);
+  if (!process.env.ORCA_PLUGIN_CHECK_PANELS) void syncSkill(orca2).catch(() => {
+  });
 }
 function deactivate() {
   app?.stop();

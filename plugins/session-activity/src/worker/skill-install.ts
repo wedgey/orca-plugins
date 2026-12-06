@@ -46,13 +46,16 @@ const skillsRoot = (home: string, { segments, homeEnv }: (typeof AGENT_SKILL_DIR
  */
 export async function syncSkill(host: SkillHost, home?: string, text = SKILL_MD, env = process.env): Promise<void> {
   let dir: string
+  let roots: string[]
   try {
     home ??= homedir()
+    // Read every path before the first await: a test restores the agent home variables when it ends.
+    roots = AGENT_SKILL_DIRS.map((agent) => skillsRoot(home as string, agent, env))
     dir = join(home, '.agents', 'skills', NAME)
     const file = join(dir, 'SKILL.md')
     const current = existsSync(file) ? readFileSync(file, 'utf8') : null
     if (current !== text) {
-      const foreign = current === null ? existsSync(dir) && readdirSync(dir).length > 0 : sha(current) !== (await host.storage.get(HASH_KEY))
+      const foreign = current === null ? existsSync(dir) && readdirSync(dir).some((f) => f !== 'SKILL.md.tmp') : sha(current) !== (await host.storage.get(HASH_KEY))
       if (foreign) {
         host.log(`run-epic skill: ${dir} is not the copy this plugin wrote, so it stays as it is`)
         return
@@ -66,8 +69,7 @@ export async function syncSkill(host: SkillHost, home?: string, text = SKILL_MD,
     host.log(`run-epic skill: ${message(e)}`)
     return
   }
-  for (const agent of AGENT_SKILL_DIRS) {
-    const root = skillsRoot(home, agent, env)
+  for (const root of roots) {
     const link = join(root, NAME)
     try {
       if (!existsSync(dirname(root)) || present(link)) continue
