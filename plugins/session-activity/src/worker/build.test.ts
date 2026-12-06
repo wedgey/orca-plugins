@@ -44,6 +44,12 @@ test('Merged: a merged PR or a closed ticket', () => {
   assert.equal(laneState(lane({ ticket: { prs: [pr({ state: 'Merged' })] } })), 'Merged')
   assert.equal(laneState(lane({ ticket: { open: false } })), 'Merged')
 })
+test('a merged PR with a newer open PR is not Merged', () => {
+  const merged = pr({ number: 9, state: 'Merged' })
+  const newer = pr({ number: 11, verdict: { state: 'changes requested', findings: 2 } })
+  assert.equal(laneState(lane({ ticket: { prs: [newer, merged] } })), 'In review')
+  assert.equal(laneState(lane({ ticket: { prs: [merged, pr({ number: 8, state: 'Closed' })] } })), 'Merged')
+})
 test('Failed: the task failed after its retry, even with an open PR', () =>
   assert.equal(laneState(lane({ task: { status: 'failed' }, tries: 2, ticket: { prs: [pr()] } })), 'Failed'))
 test('a first failed try is not Failed while its retry is pending', () => {
@@ -200,4 +206,14 @@ test('the epic counts come from countEpic; a live lane holds its slot even in re
   assert.equal(review.counts.activeLanes, 1)
   const waiting = build(null, ticket({ prs: [pr({ verdict: { state: 'reviewing', findings: null } })] }))
   assert.equal(waiting.counts.activeLanes, 0, 'In review with no live lane holds no slot')
+})
+
+test('the ticket verdict is the open PR\'s, not an older merged PR\'s', () => {
+  const merged = pr({ number: 9, state: 'Merged', verdict: { state: 'approved', findings: null } })
+  const open = pr({ number: 11, verdict: { state: 'changes requested', findings: 2 } })
+  const t = build(null, ticket({ prs: [open, merged] })).tickets[0]
+  assert.deepEqual(t.verdict, { state: 'changes requested', findings: 2 })
+  assert.equal(t.state, 'In review')
+  const fresh = build(null, ticket({ prs: [pr({ number: 12 }), merged] })).tickets[0]
+  assert.equal(fresh.verdict, null, 'a new PR the reviewer has not read yet has no verdict')
 })
