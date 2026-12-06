@@ -1,4 +1,4 @@
-import type { ActivityEvent, Epic, LaneState } from '../model/types'
+import type { ActivityDetail, ActivityEvent, Epic, LaneState } from '../model/types'
 
 /** What the last read saw per ticket, kept in storage so a reload does not replay the log. */
 export type Snapshot = Record<string, Record<string, { state: LaneState; started: boolean; prs: number[]; verdict: string | null }>>
@@ -27,14 +27,15 @@ export function diffActivity(prev: Snapshot, epics: Epic[], at: string): { event
     for (const t of e.tickets) {
       const was = before[t.id]
       const now = next[e.id][t.id]
-      const add = (type: ActivityEvent['type']) => events.push({ type, epicId: e.id, ticketId: t.id, at })
+      const add = (type: ActivityEvent['type'], detail?: ActivityDetail) => events.push({ type, epicId: e.id, ticketId: t.id, at, ...(detail && { detail }) })
       if (now.started && !was?.started) add('Lane started')
-      if (now.prs.some((n) => !was?.prs.includes(n))) add('PR opened')
-      if (now.verdict && now.verdict !== (was?.verdict ?? null)) add('Reviewer verdict')
+      const opened = t.prs.find((p) => !was?.prs.includes(p.number))
+      if (opened) add('PR opened', { pr: { number: opened.number, url: opened.url } })
+      if (now.verdict && now.verdict !== (was?.verdict ?? null)) add('Reviewer verdict', { verdict: t.verdict! })
       if (t.state !== was?.state) {
         if (t.state === 'Needs you') add('Needs you')
-        if (t.state === 'Merged') add('Merged')
-        if (t.state === 'Failed' && t.retry.count >= 1) add('Failed after retry')
+        if (t.state === 'Merged') add('Merged', t.prs[0] ? { pr: { number: t.prs[0].number, url: t.prs[0].url } } : undefined)
+        if (t.state === 'Failed' && t.retry.count >= 1) add('Failed after retry', { retry: { count: t.retry.count, max: t.retry.max } })
       }
     }
   }
