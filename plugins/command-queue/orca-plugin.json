@@ -1,0 +1,179 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
+  "manifestVersion": 2,
+  "id": "command-queue",
+  "name": "Command Queue",
+  "version": "0.1.0",
+  "description": "Queue heavy tests, builds and e2e runs from parallel agents across your machine, SSH hosts and devcontainers, with live progress, stall warnings, priority reordering and stop controls.",
+  "author": {
+    "name": "Desmond Poon",
+    "url": "https://github.com/wedgey"
+  },
+  "repository": "https://github.com/wedgey/orca-plugins",
+  "screenshots": [
+    {
+      "path": "assets/screenshots/listing-queue.png",
+      "alt": "Queue tab: runs from a laptop, an SSH build box and a devcontainer share one queue, with progress bars, a failure, a stalled run and waiting runs",
+      "caption": "Runs from every host in one queue"
+    },
+    {
+      "path": "assets/screenshots/listing-hosts.png",
+      "alt": "Hosts tab: a local laptop, an SSH build box through a tunnel and a DevPod devcontainer, all online, with a Staging host group",
+      "caption": "Local, SSH and devcontainer hosts"
+    },
+    {
+      "path": "assets/screenshots/listing-lanes.png",
+      "alt": "Lanes tab: the built-in tests and e2e lanes with their command prefixes, and a custom docker-build lane",
+      "caption": "Built-in and custom lanes"
+    },
+    {
+      "path": "assets/screenshots/listing-settings.png",
+      "alt": "Settings tab: agent hooks for Claude Code, Codex and Antigravity on each host, queue scope and queue limits",
+      "caption": "Agent hooks, queue scope and limits"
+    },
+    {
+      "path": "assets/screenshots/listing-queue-light.png",
+      "alt": "Queue tab in the light theme",
+      "caption": "Light theme"
+    }
+  ],
+  "license": "MIT",
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker/main.ts",
+  "capabilities": [
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "settings:own"
+    },
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "agent:read"
+    }
+  ],
+  "contributes": {
+    "panels": [
+      {
+        "id": "queue",
+        "title": "Command Queue",
+        "icon": "gauge",
+        "entry": "src/panel/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "queue-status",
+        "text": "Queue idle",
+        "icon": "gauge",
+        "tone": "neutral",
+        "tooltip": "Command Queue — Click to open",
+        "command": "command-queue.open"
+      }
+    ],
+    "commands": [
+      {
+        "id": "command-queue.open",
+        "title": "Command Queue: Open Queue Panel"
+      },
+      {
+        "id": "command-queue.refresh",
+        "title": "Command Queue: Refresh status"
+      },
+      {
+        "id": "command-queue.toggle-scope",
+        "title": "Command Queue: Toggle Shared / Per-Host Queue"
+      }
+    ],
+    "hooks": [
+      {
+        "event": "agent.tool.before",
+        "onError": "pass"
+      },
+      {
+        "event": "agent.launch.before",
+        "onError": "pass"
+      }
+    ],
+    "events": [
+      {
+        "on": "workspace.created"
+      },
+      {
+        "on": "workspace.removed"
+      },
+      {
+        "on": "workspace.changed"
+      }
+    ],
+    "settings": [
+      {
+        "key": "hostScope",
+        "title": "Queue scope",
+        "description": "Choose whether each host runs independently, hosts in the same Host Group share queues, or all hosts share one global queue.",
+        "type": "string",
+        "enum": [
+          "per-host",
+          "grouped",
+          "shared"
+        ],
+        "enumLabels": [
+          "Per host (independent queues)",
+          "Host groups (members of a group share queues)",
+          "Across all hosts (one shared queue)"
+        ],
+        "default": "per-host"
+      },
+      {
+        "key": "testsSlots",
+        "title": "Default tests queue slots",
+        "description": "Concurrent runs allowed in the tests queue (per host in per-host mode, or globally in shared mode).",
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 64,
+        "default": 2
+      },
+      {
+        "key": "e2eSlots",
+        "title": "Default e2e queue slots",
+        "description": "Concurrent runs allowed in the e2e queue.",
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 64,
+        "default": 1
+      },
+      {
+        "key": "minFreeMb",
+        "title": "Minimum free memory for extra slots (MB)",
+        "description": "Slot 0 always starts. Extra slots wait until the host has at least this much free memory (0 disables the check).",
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 1048576,
+        "default": 4096
+      },
+      {
+        "key": "stallMinutes",
+        "title": "No-output stall warning (minutes)",
+        "description": "Warn in the panel when a running command prints no output for this many minutes (0 disables).",
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 1440,
+        "default": 5
+      },
+      {
+        "key": "autoRewriteClaude",
+        "title": "Rewrite Claude Code Bash calls in place",
+        "description": "When enabled, Orca's agent.tool.before hook wraps heavy Claude Code Bash commands into the queue automatically. When disabled, it denies bare heavy commands and prints the queued form.",
+        "type": "boolean",
+        "default": false
+      }
+    ]
+  }
+}

@@ -1,0 +1,287 @@
+import assert from 'node:assert/strict'
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import os from 'node:os'
+import { join } from 'node:path'
+import { describe, it } from 'node:test'
+import type { OrcaWorkerApi } from 'orca/worker'
+import { computeCpuPctDelta } from '../src/core/system.ts'
+import activate, { deactivate } from '../src/worker/main.ts'
+
+describe('Orca worker lifecycle, hooks, and RPC handlers', () => {
+  it('injects host env on agent.launch.before, guards agent.tool.before, and toggles hostScope', async () => {
+    const tmp = mkdtempSync(join(os.tmpdir(), 'hq-worker-'))
+    const prevHome = process.env.COMMAND_QUEUE_HOME
+    const prevDir = process.env.COMMAND_QUEUE_DIR
+    const prevUserHome = process.env.HOME
+    const prevOrcaCli = process.env.ORCA_CLI
+    process.env.HOME = tmp
+    process.env.COMMAND_QUEUE_HOME = join(tmp, 'hq')
+    process.env.COMMAND_QUEUE_DIR = join(tmp, 'state')
+    process.env.ORCA_CLI = join(tmp, 'missing-orca')
+
+    const settingsStore: Record<string, unknown> = { hostScope: 'per-host', autoRewriteClaude: false }
+    const hooks = new Map<string, (event: unknown, next: (e?: unknown) => unknown) => unknown>()
+    const rpc = new Map<string, (input: unknown, ctx: unknown) => unknown>()
+    const commands = new Map<string, (args: unknown, ctx: unknown) => unknown>()
+    const panelPosts: { event: string; payload: unknown }[] = []
+    const statusUpdates: { text?: string; tooltip?: string; tone?: string }[] = []
+
+    const fakeOrca = {
+      api: { major: 1, minor: 4 },
+      commands: {
+        register(id: string, fn: (args: unknown, ctx: unknown) => unknown) {
+          commands.set(id, fn)
+          return { dispose() {} }
+        },
+      },
+      events: { on: () => ({ dispose() {} }) },
+      hooks: {
+        on(name: string, fn: (event: unknown, next: (e?: unknown) => unknown) => unknown) {
+          hooks.set(name, fn)
+          return { dispose() {} }
+        },
+      },
+      host: {
+        has: (method: string) => method === 'workspace.list' || method === 'statusBar.update',
+        async call(method: string, params?: unknown) {
+          if (method === 'workspace.list') {
+            return {
+              workspaces: [
+                { id: 'ws-local', kind: 'worktree', name: 'app-main', path: '/local/app', branch: 'main', hostId: 'local' },
+                { id: 'ws-ssh', kind: 'worktree', name: 'api-box', path: '/srv/api', branch: 'feat/queue', hostId: 'ssh:devbox' },
+              ],
+              truncated: false,
+            }
+          }
+          if (method === 'statusBar.update') {
+            statusUpdates.push(params as { text?: string; tooltip?: string; tone?: string })
+            return { ok: true }
+          }
+          return {}
+        },
+      },
+      panels: {
+        handle(name: string, fn: (input: unknown, ctx: unknown) => unknown) {
+          rpc.set(name, fn)
+          return { dispose() {} }
+        },
+        post(event: string, payload: unknown) {
+          panelPosts.push({ event, payload })
+        },
+      },
+      storage: { get: async () => null, set: async () => {}, delete: async () => {}, keys: async () => [], onDidChange: () => ({ dispose() {} }) },
+      settings: {
+        get: async () => ({ ...settingsStore }),
+        set: async (k: string, v: unknown) => {
+          settingsStore[k] = v
+        },
+        onDidChange: () => ({ dispose() {} }),
+      },
+      secrets: { get: async () => null, set: async () => {}, delete: async () => {}, protection: async () => 'unavailable' },
+      grantedCapabilities: ['storage:own', 'settings:own', 'workspace:read', 'agent:read'],
+      log() {},
+    } as unknown as OrcaWorkerApi
+
+    try {
+      await activate(fakeOrca)
+
+      // Register an SSH host so agent.launch.before uses its remotePort
+      const saveHost = rpc.get('ssh.save')!
+      await saveHost(
+        {
+          host: { id: 'ssh:devbox', name: 'devbox', sshTarget: 'devbox', remotePort: 48123, enabled: false },
+        },
+        {},
+      )
+
+      // agent.launch.before injects local broker URL for local workspaces and remotePort URL for SSH workspaces
+      const launchHook = hooks.get('agent.launch.before')!
+      const localRes = launchHook(
+        { agent: 'claude', workspaceId: 'ws-local', workspaceKind: 'worktree', command: 'claude', env: {} },
+        (e) => ({ passed: e }),
+      ) as { passed: { env: Record<string, string> } }
+      assert.equal(localRes.passed.env.COMMAND_QUEUE_HOST_ID, 'local')
+      assert.match(localRes.passed.env.COMMAND_QUEUE_BROKER_URL ?? '', /^http:\/\/127\.0\.0\.1:\d+$/)
+
+      const sshRes = launchHook(
+        { agent: 'claude', workspaceId: 'ws-ssh', workspaceKind: 'worktree', command: 'claude', env: {} },
+        (e) => ({ passed: e }),
+      ) as { passed: { env: Record<string, string> } }
+      assert.equal(sshRes.passed.env.COMMAND_QUEUE_HOST_ID, 'ssh:devbox')
+      assert.equal(sshRes.passed.env.COMMAND_QUEUE_BROKER_URL, 'http://127.0.0.1:48123')
+
+      // Direct-mode SSH host injects directUrl instead of loopback tunnel URL
+      await saveHost(
+        {
+          host: {
+            id: 'ssh:devbox',
+            name: 'devbox',
+            sshTarget: 'devbox',
+            remotePort: 0,
+            connectionMode: 'auto',
+            directUrl: 'http://host.docker.internal:47830',
+            enabled: true,
+          },
+        },
+        {},
+      )
+      const directRes = launchHook(
+        { agent: 'claude', workspaceId: 'ws-ssh', workspaceKind: 'worktree', command: 'claude', env: {} },
+        (e) => ({ passed: e }),
+      ) as { passed: { env: Record<string, string> } }
+      assert.equal(directRes.passed.env.COMMAND_QUEUE_BROKER_URL, 'http://host.docker.internal:47830')
+
+      // state.refresh returns strictly JSON-valid values (no explicit undefined keys on direct hosts)
+      const refresh = rpc.get('state.refresh')!
+      const refreshed = (await refresh(undefined, {})) as Record<string, unknown>
+      const hasUndefined = (val: unknown): boolean => {
+        if (val === undefined) return true
+        if (Array.isArray(val)) return val.some(hasUndefined)
+        if (val && typeof val === 'object') return Object.values(val).some(hasUndefined)
+        return false
+      }
+      assert.equal(hasUndefined(refreshed), false)
+
+      // agent.tool.before denies bare heavy commands when autoRewriteClaude is false
+      const toolHook = hooks.get('agent.tool.before')!
+      const denied = toolHook(
+        { agent: 'claude', workspaceId: 'ws-local', tool: 'Bash', input: { command: 'pnpm test' } },
+        (e) => ({ passed: e }),
+      ) as { deny?: string }
+      assert.ok(denied.deny && denied.deny.includes('command-queue'))
+
+      // Switching scope via panel RPC updates state and status bar
+      const scopeSet = rpc.get('scope.set')!
+      const toggled = (await scopeSet({ hostScope: 'shared' }, {})) as { ok: boolean; state: { config: { hostScope: string } } }
+      assert.equal(toggled.ok, true)
+      assert.equal(toggled.state.config.hostScope, 'shared')
+      assert.ok(statusUpdates.length >= 2)
+
+      // Enabling autoRewriteClaude rewrites input.command in place
+      const configSave = rpc.get('config.save')!
+      await configSave(
+        {
+          hostScope: 'shared',
+          minFreeMb: 4096,
+          stallMinutes: 5,
+          timeoutMinutes: 0,
+          autoRewriteClaude: true,
+          brokerBind: '127.0.0.1',
+          brokerPort: 0,
+        },
+        {},
+      )
+      const rewritten = toolHook(
+        { agent: 'claude', workspaceId: 'ws-local', tool: 'Bash', input: { command: 'pnpm test' } },
+        (e) => ({ passed: e }),
+      ) as { passed?: { input?: { command?: string } } }
+      assert.match(rewritten.passed?.input?.command ?? '', /command-queue.*run --queue=tests/)
+
+      // Dynamic lane RPC routes custom commands to a completely separate lane immediately
+      const laneSave = rpc.get('lane.save')!
+      await laneSave(
+        { lane: { id: 'db-migrate', slots: 1, commands: ['pnpm db:migrate'] } },
+        {},
+      )
+      const dbRewritten = toolHook(
+        { agent: 'claude', workspaceId: 'ws-local', tool: 'Bash', input: { command: 'pnpm db:migrate --force' } },
+        (e) => ({ passed: e }),
+      ) as { passed?: { input?: { command?: string } } }
+      assert.match(dbRewritten.passed?.input?.command ?? '', /command-queue.*run --queue=db-migrate/)
+
+      // Host group RPC saves a group and assigns hosts cleanly
+      const groupSave = rpc.get('group.save')!
+      const grpRes = (await groupSave(
+        { group: { id: 'staging-db', name: 'Staging DB', hostIds: ['local', 'ssh:devbox'] } },
+        {},
+      )) as { ok: boolean; state: { config: { hostGroups: { id: string; hostIds: string[] }[] } } }
+      assert.equal(grpRes.ok, true)
+      assert.deepEqual(grpRes.state.config.hostGroups[0]?.hostIds, ['local', 'ssh:devbox'])
+
+      // ssh.discover discovers ssh:* hosts from Orca IPC (workspace.list) even when CLI has no SSH targets
+      const sshRemove = rpc.get('ssh.remove')!
+      await sshRemove({ hostId: 'ssh:devbox' }, {})
+      const sshDiscover = rpc.get('ssh.discover')!
+      const discRes = (await sshDiscover(undefined, {})) as {
+        ok: boolean
+        state: { config: { sshHosts: { id: string; name: string }[] } }
+      }
+      assert.equal(discRes.ok, true)
+      assert.ok(discRes.state.config.sshHosts.some((h) => h.id === 'ssh:devbox'))
+
+      // hooks.install supports targeting local only and validates unknown SSH targets
+      const hooksInstall = rpc.get('hooks.install')!
+      const localInstall = (await hooksInstall({ agent: 'antigravity', target: 'local' }, {})) as {
+        ok: boolean
+        state: { install: { hooks: { agent: string; installed: boolean }[] } }
+      }
+      assert.equal(localInstall.ok, true)
+      assert.equal(localInstall.state.install.hooks.find((h) => h.agent === 'antigravity')?.installed, true)
+
+      const hooksRemove = rpc.get('hooks.remove')!
+      const localRemove = (await hooksRemove({ agent: 'antigravity', target: 'local' }, {})) as {
+        ok: boolean
+        state: { install: { hooks: { agent: string; installed: boolean }[] } }
+      }
+      assert.equal(localRemove.ok, true)
+      assert.equal(localRemove.state.install.hooks.find((h) => h.agent === 'antigravity')?.installed, false)
+
+      const badTarget = (await hooksInstall({ agent: 'antigravity', target: 'ssh:missing' }, {})) as { ok: boolean }
+      assert.equal(badTarget.ok, false)
+
+      const sshEnable = rpc.get('ssh.enable')!
+      const badEnable = (await sshEnable({ hostId: 'ssh:missing' }, {})) as { ok: boolean }
+      assert.equal(badEnable.ok, false)
+
+      // Status bar includes live CPU%/memory/lanes telemetry and command-queue.open focuses Queue (+ opens via CLI if installed)
+      assert.equal(computeCpuPctDelta({ busy: 100, total: 1000 }, { busy: 135, total: 1100 }), 35)
+      assert.equal(computeCpuPctDelta({ busy: 100, total: 1000 }, { busy: 100, total: 1000 }), null)
+
+      const lastBar = statusUpdates.at(-1)
+      assert.match(lastBar?.text ?? '', /^Queue idle · (\d+% CPU|load \d+\.\d+\/\d+)/)
+      assert.match(lastBar?.tooltip ?? '', /Command Queue · Idle/)
+      assert.match(lastBar?.tooltip ?? '', /Lanes:/)
+      const openCmd = commands.get('command-queue.open')!
+      assert.ok(openCmd)
+
+      // Path 1: No Orca CLI installed -> refreshes metrics, sets focusTab='queue', returns rich summary
+      const nativeSummary = (await openCmd(undefined, { signal: new AbortController().signal })) as string
+      assert.match(nativeSummary, /Command Queue.*(\d+% CPU|load \d+\.\d+\/\d+)/)
+      assert.ok(panelPosts.some((p) => p.event === 'panel.focus' && (p.payload as { tab?: string })?.tab === 'queue'))
+      const stateGet = rpc.get('state.get')!
+      const mountedState = (await stateGet(undefined, {})) as { focusTab?: string | null }
+      assert.equal(mountedState.focusTab, 'queue')
+
+      // Path 2: When Orca CLI is installed -> calls `orca plugin open <key> --panel queue`
+      const fakeOrcaLog = join(tmp, 'orca-calls.log')
+      const fakeOrcaBin = join(tmp, 'fake-orca.sh')
+      writeFileSync(
+        fakeOrcaBin,
+        `#!/usr/bin/env sh
+echo "$@" >> "${fakeOrcaLog}"
+if [ "$1" = "plugin" ] && [ "$2" = "list" ]; then
+  echo '{"ok":true,"result":{"plugins":[{"id":"command-queue","key":"dev.command-queue"}]}}'
+fi
+exit 0
+`,
+      )
+      chmodSync(fakeOrcaBin, 0o755)
+      process.env.ORCA_CLI = fakeOrcaBin
+      await openCmd(undefined, { signal: new AbortController().signal })
+      const orcaCalls = readFileSync(fakeOrcaLog, 'utf8')
+      assert.match(orcaCalls, /plugin list --json/)
+      assert.match(orcaCalls, /plugin open dev\.command-queue --panel queue/)
+    } finally {
+      await deactivate()
+      if (prevOrcaCli === undefined) delete process.env.ORCA_CLI
+      else process.env.ORCA_CLI = prevOrcaCli
+      if (prevUserHome === undefined) delete process.env.HOME
+      else process.env.HOME = prevUserHome
+      if (prevHome === undefined) delete process.env.COMMAND_QUEUE_HOME
+      else process.env.COMMAND_QUEUE_HOME = prevHome
+      if (prevDir === undefined) delete process.env.COMMAND_QUEUE_DIR
+      else process.env.COMMAND_QUEUE_DIR = prevDir
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+})
