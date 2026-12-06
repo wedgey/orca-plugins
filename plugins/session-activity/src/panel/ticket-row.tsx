@@ -1,6 +1,7 @@
-import { Badge, Box, Collapsible, KeyValue, Link, Row, Stack, Text, plugin } from 'orca'
+import { Badge, Box, Collapsible, KeyValue, Link, Row, Stack, Text } from 'orca'
 import type { Epic, Ticket } from '../model/types'
 import type { TicketRowProps } from './seams'
+import { LaneLink } from './lane-link'
 import { numberOf, stateTone } from './shell-derive'
 import { detailItems, foldedLine, hiddenWhenOpen, issueUrl, prFacts } from './ticket-row/derive'
 
@@ -35,7 +36,6 @@ function Blockers({ ticket, epic }: { ticket: Ticket; epic: Epic }) {
 function Detail({ ticket, epic, now }: { ticket: Ticket; epic: Epic; now: number }) {
   const items = detailItems(ticket, epic, now)
   const note = ticket.state !== 'Failed' ? ticket.retry.firstError : null
-  const openLane = <Link onPress={() => void plugin.request('session.open', { kind: 'lane', ticketId: ticket.id })}>Open lane session</Link>
   return (
     <Stack gap="sm">
       <Row gap="sm" align="center" wrap>
@@ -47,7 +47,7 @@ function Detail({ ticket, epic, now }: { ticket: Ticket; epic: Epic; now: number
       {note && <Text size="xs">{`First try failed: ${note}`}</Text>}
       {items.length > 0 && <KeyValue label={`Ticket #${ticket.number}`} items={items} />}
       {ticket.state === 'Failed' && ticket.error && <Text size="xs" tone="danger">{ticket.error}</Text>}
-      {(ticket.state === 'Failed' || ticket.state === 'Stuck') && ticket.hasSession && openLane}
+      {(ticket.state === 'Failed' || ticket.state === 'Stuck') && ticket.hasSession && <LaneLink ticketId={ticket.id} place="row" />}
       {/* #14 mounts the Needs-you reply box here, last, after everything above. */}
     </Stack>
   )

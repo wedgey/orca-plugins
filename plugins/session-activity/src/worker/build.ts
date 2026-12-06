@@ -36,7 +36,8 @@ export type LaneInput = {
 
 /** The one lifecycle precedence: the first rule that holds wins. */
 export function laneState({ ticket, task, tries, live, needsYou, idleMs }: LaneInput): LaneState {
-  if (!ticket.open || ticket.prs.some((p) => p.state === 'Merged')) return 'Merged'
+  // `prs` is newest first: a merged PR with a newer open one is a follow-up still in flight.
+  if (!ticket.open || ticket.prs.find((p) => p.state !== 'Closed')?.state === 'Merged') return 'Merged'
   if (task?.status === 'failed' && tries > MAX_RETRIES) return 'Failed'
   if (needsYou) return 'Needs you'
   if (live && idleMs !== null && idleMs > STUCK_MS) return 'Stuck'
@@ -112,7 +113,7 @@ function buildTicket(t: TrackerTicket, run: OrcaRunState | null, sessions: Reado
       firstError
     },
     prs: t.prs.map(({ number, url, state, checks, review }) => ({ number, url, state, checks, review })),
-    verdict: t.prs.find((p) => p.verdict)?.verdict ?? null,
+    verdict: (t.prs.find((p) => p.state !== 'Closed') ?? t.prs[0])?.verdict ?? null,
     blockers: t.blockers,
     branch: t.prs[0]?.branch ?? null,
     startedAt: tries[0] ? at(tries[0]) || null : null,

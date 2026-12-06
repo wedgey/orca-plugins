@@ -62,7 +62,7 @@ var plannedProfile = (spec) => {
   return m ? { agent: m[1], model: m[2], effort: m[3] } : null;
 };
 function laneState({ ticket, task, tries, live, needsYou: needsYou2, idleMs }) {
-  if (!ticket.open || ticket.prs.some((p) => p.state === "Merged")) return "Merged";
+  if (!ticket.open || ticket.prs.find((p) => p.state !== "Closed")?.state === "Merged") return "Merged";
   if (task?.status === "failed" && tries > MAX_RETRIES) return "Failed";
   if (needsYou2) return "Needs you";
   if (live && idleMs !== null && idleMs > STUCK_MS) return "Stuck";
@@ -128,7 +128,7 @@ function buildTicket(t, run2, sessions, now) {
       firstError
     },
     prs: t.prs.map(({ number, url, state: state2, checks, review }) => ({ number, url, state: state2, checks, review })),
-    verdict: t.prs.find((p) => p.verdict)?.verdict ?? null,
+    verdict: (t.prs.find((p) => p.state !== "Closed") ?? t.prs[0])?.verdict ?? null,
     blockers: t.blockers,
     branch: t.prs[0]?.branch ?? null,
     startedAt: tries[0] ? at(tries[0]) || null : null,

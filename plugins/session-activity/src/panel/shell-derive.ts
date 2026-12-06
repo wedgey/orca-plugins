@@ -7,6 +7,12 @@ export const numberOf = (id: string): string => id.slice(id.lastIndexOf('#') + 1
 /** The worker titles a placeholder epic with its id until the first read lands. */
 export const epicTitle = (e: Epic): string => (e.title && e.title !== e.id ? `#${numberOf(e.id)} ${e.title}` : `#${numberOf(e.id)}`)
 
+const FOLDED: Partial<Record<Epic['end'], string>> = { done: 'done', failed: 'ended', stopped: 'stopped' }
+/** A finished epic's folded title ends in its state, so it reads without opening. */
+export const foldedTitle = (e: Epic): string => (FOLDED[e.end] ? `${epicTitle(e)} · ${FOLDED[e.end]}` : epicTitle(e))
+/** Finished epics fold under the running ones; each side keeps its start order. */
+export const finishedLast = (epics: Epic[]): Epic[] => [...epics.filter((e) => e.end === 'running'), ...epics.filter((e) => e.end !== 'running')]
+
 export function ago(from: string, now: number): string {
   const mins = Math.max(1, Math.floor((now - Date.parse(from)) / 60_000))
   if (mins < 60) return `${mins} min`

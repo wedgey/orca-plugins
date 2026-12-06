@@ -166,6 +166,14 @@ test('epic.remove hides the epic whatever case its id is given in', async () => 
   await w.deactivate()
 })
 
+test('epic.remove also drops the epic from the status bar', async () => {
+  const { w } = await mount(recorded())
+  assert.equal((w.host.callsOf('statusBar.update').at(-1) as any).visible, true)
+  await w.request('epic.remove', { epicId: EPIC })
+  assert.equal((w.host.callsOf('statusBar.update').at(-1) as any).visible, false)
+  await w.deactivate()
+})
+
 test('epics.open answers each source error', async () => {
   const none = await mount(recorded(), { results: { 'workspace.readContext': null } })
   assert.equal(((await none.w.request('epics.open', {})) as { error: string }).error, 'no_workspace')

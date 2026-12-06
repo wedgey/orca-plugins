@@ -1,9 +1,11 @@
 import { Badge, Button, Callout, Card, Collapsible, Heading, Link, List, ListItem, Progress, RelativeTime, Row, Separator, Spinner, Stack, Tab, Tabs, Text, plugin, read, set, update } from 'orca'
 import type { Epic, Model, Ticket } from '../model/types'
 import type { StartEpicProps } from './seams'
+import { EpicEnd, ReadError } from './epic-end'
+import { LaneLink } from './lane-link'
 import { StartEpic } from './start-epic'
 import { TicketRow } from './ticket-row'
-import { askedLine, callouts, clamp, epicTitle, eventLine, lanesOf, laneStateLine, numberOf, profileLine, stateTone, totals } from './shell-derive'
+import { askedLine, callouts, clamp, epicTitle, eventLine, finishedLast, foldedTitle, lanesOf, laneStateLine, numberOf, profileLine, stateTone, totals } from './shell-derive'
 import { modelAtom, openEpicsAtom, openTicketsAtom, startOpenAtom, tabAtom } from './shell-state'
 
 const isFirstLoad = (e: Epic) => e.lastReadAt === null && e.tickets.length === 0
@@ -66,9 +68,10 @@ function Tickets({ epic, now }: { epic: Epic; now: number }) {
 function Group({ epic, index, now }: { epic: Epic; index: number; now: number }) {
   const open = read(openEpicsAtom)[epic.id] ?? index === 0
   return (
-    <Collapsible title={epicTitle(epic)} description={`${mergedLine(epic)} · ${lanesLine(epic)}`} open={open} onChange={(o) => update(openEpicsAtom, (m) => ({ ...m, [epic.id]: o }))}>
+    <Collapsible title={foldedTitle(epic)} description={epic.end === 'running' ? `${mergedLine(epic)} · ${lanesLine(epic)}` : mergedLine(epic)} open={open} onChange={(o) => update(openEpicsAtom, (m) => ({ ...m, [epic.id]: o }))}>
       {isFirstLoad(epic) ? loading(epic) : (
         <Stack gap="sm">
+          <EpicEnd epic={epic} />
           <Progress label={mergedLine(epic)} value={percent(epic)} />
           <Tickets epic={epic} now={now} />
         </Stack>
@@ -94,8 +97,8 @@ function LanesTab({ epics, now }: { epics: Epic[]; now: number }) {
         return (
           <Stack key={epic.id} gap="sm">
             {i > 0 && <Separator />}
-            <Text weight="semibold">{epicTitle(epic)}</Text>
-            <Text muted size="xs">{`${mergedLine(epic)} · ${lanesLine(epic)}`}</Text>
+            <Text weight="semibold">{foldedTitle(epic)}</Text>
+            <Text muted size="xs">{epic.end === 'running' ? `${mergedLine(epic)} · ${lanesLine(epic)}` : mergedLine(epic)}</Text>
             {cards.map((t) => (
               <Card key={t.id} title={`#${t.number} ${t.title}`} description={profileLine(t.profile)}>
                 <Stack gap="xs">
@@ -105,7 +108,7 @@ function LanesTab({ epics, now }: { epics: Epic[]; now: number }) {
                   </Row>
                   <Row gap="md" wrap>
                     <Link href={t.url}>{`#${t.number} on GitHub`}</Link>
-                    {t.hasSession && <Link onPress={() => void plugin.request('session.open', { kind: 'lane', ticketId: t.id })}>Open lane session</Link>}
+                    {t.hasSession && <LaneLink ticketId={t.id} place="lanes" />}
                   </Row>
                 </Stack>
               </Card>
@@ -203,7 +206,7 @@ export function Shell() {
   if (!model) return <Spinner label="Loading" labelHidden />
   if (model.epics.length === 0) return <StartEpic {...start} placement="panel" />
   // The worker lists the newest start first; groups and failures read in start order.
-  const epics = [...model.epics].sort((a, b) => (a.startedAt ?? '').localeCompare(b.startedAt ?? ''))
+  const epics = finishedLast([...model.epics].sort((a, b) => (a.startedAt ?? '').localeCompare(b.startedAt ?? '')))
   if (epics.length === 1 && isFirstLoad(epics[0])) {
     return (
       <Stack gap="md">
@@ -215,6 +218,8 @@ export function Shell() {
   return (
     <Stack gap="md">
       <Header epics={epics} />
+      <ReadError epics={epics} now={now} />
+      {epics.length === 1 && <EpicEnd epic={epics[0]} />}
       <StartEpic {...start} placement="form" />
       <Tabs label="Panel" value={tab} onChange={(v) => set(tabAtom, v)}>
         <Tab value="tickets" label="Tickets" />

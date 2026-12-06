@@ -44,6 +44,19 @@ test('Open lane session asks the worker for that ticket\'s lane', async () => {
   await view.unmount()
 })
 
+test('Open lane session shows the reason when the worker says no, and when the request fails', async () => {
+  const t = rows.stuck
+  const persisted = { plugin: { 'open-tickets': { [t.id]: true } } }
+  let view = await mount(panel, { host: served({ epics: [epicWith([t])], activity: [] }, { 'session.open': () => ({ opened: false, reason: 'That lane session has ended.' }) }), persisted })
+  await view.press({ type: 'Link', text: 'Open lane session' })
+  assert.ok(view.find({ type: 'Text', text: /That lane session has ended\./ }))
+  await view.unmount()
+  view = await mount(panel, { host: served({ epics: [epicWith([t])], activity: [] }, { 'session.open': () => { throw new Error('worker is down') } }), persisted })
+  await view.press({ type: 'Link', text: 'Open lane session' })
+  assert.ok(view.find({ type: 'Text', text: "Couldn't open the lane session." }))
+  await view.unmount()
+})
+
 test('the first try note shows while a retry runs; blockers link; two PRs list newest first', async () => {
   let view = await one('retry-running', true)
   assert.ok(view.find({ type: 'Text', text: 'First try failed: Seed script times out after 120 s on the CI runner.' }))
