@@ -49,6 +49,16 @@ test('Go to opens the epic group and the ticket row', async () => {
   await view.unmount()
 })
 
+test('the header button opens and closes the Start epic form above the tabs', async () => {
+  const view = await mount(panel, { host: served(twoEpics()) })
+  assert.equal(view.find({ type: 'Card', text: /Start epic/ }), null)
+  await view.press({ type: 'Button', text: 'Start epic' })
+  assert.ok(view.find({ type: 'Card', text: /Start epic/ }))
+  await view.press({ type: 'Button', text: 'Start epic' })
+  assert.equal(view.find({ type: 'Card', text: /Start epic/ }), null)
+  await view.unmount()
+})
+
 test('a first load shows the heading, the GitHub link and a spinner, no tabs', async () => {
   const view = await mount(panel, { host: served({ epics: [loadingEpic()], activity: [] }) })
   assert.ok(view.find({ type: 'Heading', text: '#1103' }))
