@@ -525,7 +525,7 @@ var DEFAULT_CAP = 3;
 var MAX_SESSIONS = 100;
 var START_GRACE_MS = 10 * 6e4;
 var nextDelay = (current, rateLimited) => rateLimited ? Math.min(current * 2, MAX_POLL_MS) : GITHUB_MS;
-var promptFor = (url, { skill, cap, notes }) => [skill && `Load skill ${skill} first.`, CONTRACT.trim(), `Epic: ${url}`, `Lane cap: ${cap}`, notes?.trim() && `Notes:
+var promptFor = (url, { skill: skill2, cap, notes }) => [skill2 && `Load skill ${skill2} first.`, CONTRACT.trim(), `Epic: ${url}`, `Lane cap: ${cap}`, notes?.trim() && `Notes:
 ${notes.trim()}`].filter(Boolean).join("\n\n");
 var message = (e) => e instanceof Error ? e.message : String(e);
 function start(orca2, { cli, now, tm = gitHub(cli) }) {
@@ -764,10 +764,10 @@ function start(orca2, { cli, now, tm = gitHub(cli) }) {
     }
     if (here?.toLowerCase() !== repo.toLowerCase()) return { error: "no_workspace", reason: `The focused workspace is ${here ?? "not a GitHub repo"}. Open a workspace of ${repo} first.` };
     const { workspaceId } = ws;
-    const skill = String(await setting("orchestratorSkill") ?? "") || null;
+    const skill2 = String(await setting("orchestratorSkill") ?? "") || null;
     const at = iso();
     try {
-      const prompt = promptFor(epic.url, { skill, cap: await laneCap(), notes });
+      const prompt = promptFor(epic.url, { skill: skill2, cap: await laneCap(), notes });
       await orca2.host.call("agent.launch", { workspaceId, agent: "claude", prompt });
     } catch (e) {
       return { error: "launch_failed", reason: message(e) };
@@ -841,7 +841,7 @@ function start(orca2, { cli, now, tm = gitHub(cli) }) {
 
 // src/worker/skill-install.ts
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir as homedir2 } from "node:os";
 import { dirname, isAbsolute, join as join2, relative } from "node:path";
 var NAME = "run-epic";
@@ -910,16 +910,42 @@ async function syncSkill(host, home, text = SKILL_MD, env = process.env) {
     }
   }
 }
+function removeSkill(host, home, text = SKILL_MD, env = process.env) {
+  try {
+    home ??= homedir2();
+    const dir = join2(home, ".agents", "skills", NAME);
+    const file = join2(dir, "SKILL.md");
+    if (!existsSync(file) || readFileSync(file, "utf8") !== text) return;
+    const real = realpathSync(dir);
+    for (const agent of AGENT_SKILL_DIRS) {
+      const link = join2(skillsRoot(home, agent, env), NAME);
+      try {
+        if (lstatSync(link).isSymbolicLink() && realpathSync(link) === real) unlinkSync(link);
+      } catch {
+      }
+    }
+    unlinkSync(file);
+    if (readdirSync(dir).length === 0) rmdirSync(dir);
+  } catch (e) {
+    host.log(`run-epic skill: ${message2(e)}`);
+  }
+}
 
 // src/worker.ts
 var app;
+var skill;
 function activate(orca2) {
   app = start(orca2, { cli: nodeCli, now: Date.now });
-  if (!process.env.ORCA_PLUGIN_CHECK_PANELS) void syncSkill(orca2).catch(() => {
-  });
+  if (!process.env.ORCA_PLUGIN_CHECK_PANELS) skill = { installing: syncSkill(orca2).catch(() => {
+  }), log: (m) => orca2.log(m) };
 }
-function deactivate() {
+async function deactivate() {
   app?.stop();
+  if (!skill) return;
+  const { installing, log } = skill;
+  skill = void 0;
+  await installing;
+  removeSkill({ log });
 }
 export {
   deactivate,

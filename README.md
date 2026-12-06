@@ -17,8 +17,9 @@ build is needed on your machine.
 
 Session Activity installs its `run-epic` skill when its worker starts, the same way Orca installs its
 own skills: the file goes to `~/.agents/skills/run-epic/`, with a link in each agent skills folder
-that already exists (such as `~/.claude/skills`). A new plugin version updates the file. If you
-edit the file, the plugin leaves it alone. The Start epic button does not need the skill; it puts
+that already exists (such as `~/.claude/skills`). When Orca stops the plugin (quit, disable,
+uninstall or update), the plugin removes the file and its links again, so the skill is there only
+while Orca runs. If you edit the file, the plugin leaves it alone and does not remove it. The Start epic button does not need the skill; it puts
 the same instructions in the prompt. If you copied `skill/` by hand before, delete
 `~/.claude/skills/session-activity`.
 

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, relative } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
@@ -81,5 +81,31 @@ export async function syncSkill(host: SkillHost, home?: string, text = SKILL_MD,
     } catch (e) {
       host.log(`run-epic skill: ${link}: ${message(e)}`)
     }
+  }
+}
+
+/**
+ * Takes away what syncSkill wrote, when Orca stops the worker. Keeps a file the person edited, its links,
+ * and any other file in the folder. Synchronous, because Orca gives deactivate only a short grace time.
+ */
+export function removeSkill(host: Pick<SkillHost, 'log'>, home?: string, text = SKILL_MD, env = process.env): void {
+  try {
+    home ??= homedir()
+    const dir = join(home, '.agents', 'skills', NAME)
+    const file = join(dir, 'SKILL.md')
+    if (!existsSync(file) || readFileSync(file, 'utf8') !== text) return
+    const real = realpathSync(dir)
+    for (const agent of AGENT_SKILL_DIRS) {
+      const link = join(skillsRoot(home, agent, env), NAME)
+      try {
+        if (lstatSync(link).isSymbolicLink() && realpathSync(link) === real) unlinkSync(link)
+      } catch {
+        // No link here, or one that no longer resolves: nothing of ours to take away.
+      }
+    }
+    unlinkSync(file)
+    if (readdirSync(dir).length === 0) rmdirSync(dir)
+  } catch (e) {
+    host.log(`run-epic skill: ${message(e)}`)
   }
 }

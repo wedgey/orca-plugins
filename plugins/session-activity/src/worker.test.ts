@@ -20,6 +20,17 @@ test('the worker activates and installs the run-epic skill', () =>
     await new Promise((r) => setTimeout(r, 20))
     assert.deepEqual(w.refusals, [])
     await w.deactivate()
+    assert.equal(existsSync(skillIn(home)), false)
+    assert.equal(existsSync(join(home, '.claude', 'skills', 'run-epic')), false)
+  }))
+
+test('a worker stopped at once removes the skill it was still installing', () =>
+  withTempHome(async (home) => {
+    mkdirSync(join(home, '.claude'))
+    const w = await mountWorker(worker)
+    await w.deactivate()
+    assert.equal(existsSync(skillIn(home)), false)
+    assert.equal(existsSync(join(home, '.claude', 'skills', 'run-epic')), false)
   }))
 
 test('under orca plugin check the worker installs nothing', () =>

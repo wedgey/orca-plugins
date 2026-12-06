@@ -2,7 +2,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, symlinkSy
 import { join } from 'node:path'
 import { assert, test } from 'orca/testing'
 import { SKILL_MD } from './contract-copy'
-import { syncSkill, type SkillHost } from './skill-install'
+import { removeSkill, syncSkill, type SkillHost } from './skill-install'
 import { tempHome } from './temp-home'
 
 const fakeHost = (failing = false) => {
@@ -25,6 +25,14 @@ const newHome = (...agentDirs: string[]) => {
 const skillDir = (home: string) => join(home, '.agents', 'skills', 'run-epic')
 const skillFile = (home: string) => join(skillDir(home), 'SKILL.md')
 const noEnv = {}
+const present = (path: string) => {
+  try {
+    lstatSync(path)
+    return true
+  } catch {
+    return false
+  }
+}
 
 test('writes the skill to the shared folder and links it into agent folders that exist', async () => {
   const home = newHome('.claude', '.gemini/config')
@@ -129,4 +137,49 @@ test('a temp file left by a broken first install does not block the install', as
   writeFileSync(`${skillFile(home)}.tmp`, 'half')
   await syncSkill(fakeHost().host, home, SKILL_MD, noEnv)
   assert.equal(readFileSync(skillFile(home), 'utf8'), SKILL_MD)
+})
+
+test('remove takes away the skill and its agent links', async () => {
+  const home = newHome('.claude', '.cursor')
+  await syncSkill(fakeHost().host, home, SKILL_MD, noEnv)
+  const { host, logs } = fakeHost()
+  removeSkill(host, home, SKILL_MD, noEnv)
+  assert.equal(existsSync(skillDir(home)), false)
+  assert.equal(present(join(home, '.claude', 'skills', 'run-epic')), false)
+  assert.equal(present(join(home, '.cursor', 'skills', 'run-epic')), false)
+  assert.ok(existsSync(join(home, '.claude', 'skills')))
+  assert.deepEqual(logs, [])
+})
+
+test('remove keeps a skill file the person edited, and its links', async () => {
+  const home = newHome('.claude')
+  await syncSkill(fakeHost().host, home, SKILL_MD, noEnv)
+  writeFileSync(skillFile(home), 'my edits')
+  removeSkill(fakeHost().host, home, SKILL_MD, noEnv)
+  assert.equal(readFileSync(skillFile(home), 'utf8'), 'my edits')
+  assert.equal(readFileSync(join(home, '.claude', 'skills', 'run-epic', 'SKILL.md'), 'utf8'), 'my edits')
+})
+
+test('remove keeps a same-name agent skill that is not a link to this skill', async () => {
+  const home = newHome('.claude/skills/run-epic')
+  writeFileSync(join(home, '.claude', 'skills', 'run-epic', 'SKILL.md'), 'theirs')
+  await syncSkill(fakeHost().host, home, SKILL_MD, noEnv)
+  removeSkill(fakeHost().host, home, SKILL_MD, noEnv)
+  assert.equal(readFileSync(join(home, '.claude', 'skills', 'run-epic', 'SKILL.md'), 'utf8'), 'theirs')
+  assert.equal(existsSync(skillDir(home)), false)
+})
+
+test('remove keeps other files in the skill folder', async () => {
+  const home = newHome()
+  await syncSkill(fakeHost().host, home, SKILL_MD, noEnv)
+  writeFileSync(join(skillDir(home), 'notes.md'), 'mine')
+  removeSkill(fakeHost().host, home, SKILL_MD, noEnv)
+  assert.equal(existsSync(skillFile(home)), false)
+  assert.equal(readFileSync(join(skillDir(home), 'notes.md'), 'utf8'), 'mine')
+})
+
+test('remove with nothing installed does nothing', () => {
+  const { host, logs } = fakeHost()
+  removeSkill(host, newHome('.claude'), SKILL_MD, noEnv)
+  assert.deepEqual(logs, [])
 })
