@@ -48,7 +48,7 @@ async function mount(answers: Record<string, unknown> = recorded(), host: Parame
   let app: { stop(): void } | undefined
   const module = {
     default: (orca: Parameters<typeof start>[0]) => {
-      app = start(orca, { cli, now: () => NOW })
+      app = start(orca, { cli, now: () => NOW, isHere: (path) => path.startsWith('/repo/') })
     },
     deactivate: () => app?.stop()
   }
@@ -209,6 +209,28 @@ test('epics.open reads the repo of a workspace on another computer from Orca, no
 test('epics.open says a workspace on another computer is not a GitHub repo when Orca has no GitHub id for it', async () => {
   const { w } = await mount(onSsh('repo:x'), { results: sshWorkspace })
   assert.deepEqual(await w.request('epics.open', {}), { error: 'no_workspace', reason: 'The focused workspace is not a GitHub repo.' })
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+test('epics.open asks Orca for the repo of a workspace with no recorded host whose folder is not on this computer', async () => {
+  const results = {
+    'workspace.readContext': { workspaceId: 'wt_ssh', branch: 'main', displayName: 'app', terminals: [] },
+    'workspace.list': { workspaces: [{ id: 'wt_ssh', kind: 'worktree', name: 'app', path: '/workspace/app', branch: 'main', hostId: null }], truncated: false }
+  }
+  const { w, cli } = await mount(onSsh('github:acme/app'), { results })
+  assert.equal(((await w.request('epics.open', {})) as { repo: string }).repo, 'acme/app')
+  assert.ok(!cli.calls.some((c) => c[1] === 'repo'))
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+test('epics.open reads the folder with gh for a workspace with no recorded host whose folder is here', async () => {
+  const results = { ...workspace, 'workspace.list': { workspaces: [{ ...workspace['workspace.list'].workspaces[0], hostId: null }], truncated: false } }
+  const { w, cli } = await mount(recorded(), { results })
+  assert.equal(((await w.request('epics.open', {})) as { repo: string }).repo, 'acme/app')
+  assert.ok(cli.calls.some((c) => c[1] === 'repo'))
+  assert.ok(!cli.calls.some((c) => c[1] === 'worktree'))
   assert.deepEqual(w.refusals, [])
   await w.deactivate()
 })
