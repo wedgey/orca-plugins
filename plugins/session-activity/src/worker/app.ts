@@ -245,7 +245,10 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli) }: Deps)
   /** `owner/repo` of the workspace, or null when it is not a GitHub repo. A workspace on another computer has no folder here, so Orca names its repo. */
   const repoHere = async (ws: { workspaceId: string; path: string | null; hostId?: string | null }): Promise<string | null> => {
     if (!onThisComputer(ws)) {
-      const projectId = await projectIdOf(cli, ws.workspaceId)
+      const projectId = await projectIdOf(cli, ws.workspaceId).catch((e) => {
+        // The panel reads not_found as a missing gh; a missing orca is a plain failure.
+        throw e instanceof CliError && e.code === 'not_found' ? new CliError('failed', e.message) : e
+      })
       return projectId ? tm.repoOfProject(projectId) : null
     }
     return ws.path ? tm.repoOf(ws.path) : null

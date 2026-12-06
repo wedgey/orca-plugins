@@ -402,7 +402,8 @@ async function orca(cli, args) {
   return out?.result;
 }
 async function projectIdOf(cli, workspaceId) {
-  const { worktree } = await orca(cli, ["worktree", "show", "--worktree", `id:${workspaceId}`]);
+  const selector = workspaceId.startsWith("identity:") ? workspaceId : `id:${workspaceId}`;
+  const { worktree } = await orca(cli, ["worktree", "show", "--worktree", selector]);
   return worktree?.projectId ?? null;
 }
 async function readRuns(cli) {
@@ -724,7 +725,9 @@ function start(orca2, { cli, now, tm = gitHub(cli) }) {
   const onThisComputer = (ws) => !ws.hostId || ws.hostId === "local";
   const repoHere = async (ws) => {
     if (!onThisComputer(ws)) {
-      const projectId = await projectIdOf(cli, ws.workspaceId);
+      const projectId = await projectIdOf(cli, ws.workspaceId).catch((e) => {
+        throw e instanceof CliError && e.code === "not_found" ? new CliError("failed", e.message) : e;
+      });
       return projectId ? tm.repoOfProject(projectId) : null;
     }
     return ws.path ? tm.repoOf(ws.path) : null;

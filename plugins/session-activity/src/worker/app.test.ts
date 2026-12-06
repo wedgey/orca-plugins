@@ -213,6 +213,27 @@ test('epics.open says a workspace on another computer is not a GitHub repo when 
   await w.deactivate()
 })
 
+test('epics.open passes an identity: workspace id to Orca as its own selector', async () => {
+  const id = 'identity:ssh:devbox/acme/app/main'
+  const results = {
+    'workspace.readContext': { workspaceId: id, branch: 'main', displayName: 'app', terminals: [] },
+    'workspace.list': { workspaces: [{ id, kind: 'worktree', name: 'app', path: '/workspace/app', branch: 'main', hostId: 'ssh:devbox' }], truncated: false }
+  }
+  const { w, cli } = await mount(onSsh('github:acme/app'), { results })
+  assert.equal(((await w.request('epics.open', {})) as { repo: string }).repo, 'acme/app')
+  assert.deepEqual(cli.calls.find((c) => c[1] === 'worktree'), ['orca', 'worktree', 'show', '--worktree', id, '--json'])
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+test('epics.open on another computer with no orca CLI is a load failure, not a missing gh', async () => {
+  const answers = { ...onSsh('github:acme/app'), 'orca worktree show': throws(new CliError('not_found', 'CLI not found: tried orca')) }
+  const { w } = await mount(answers, { results: sshWorkspace })
+  assert.deepEqual(await w.request('epics.open', {}), { error: 'failed', reason: 'CLI not found: tried orca' })
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
 test('epic.start launches in a workspace on another computer without reading its folder', async () => {
   const { w, cli } = await mount(onSsh('github:acme/app'), { results: { ...sshWorkspace, 'agent.launch': { terminalId: 'term_new' } } })
   assert.deepEqual(await w.request('epic.start', { epicId: EPIC_URL }), { started: true })
