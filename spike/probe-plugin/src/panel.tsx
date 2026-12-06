@@ -1,11 +1,10 @@
 // Spike #18 probe panel: press Run probe to see what the worker's execFile calls returned.
 import { atom, Button, Heading, plugin, read, set, Stack, Text } from 'orca'
+import type { CliResult } from './cli'
 
 const lines = atom<string[]>([])
 
-type Result = { cmd: string; ms: number; ok: boolean; bytes: number; code?: string | number; error?: string }
-
-const line = (r: Result): string =>
+const line = (r: CliResult): string =>
   `${r.ok ? 'ok' : 'FAIL'} ${r.ms} ms ${r.bytes} B: ${r.cmd}${r.code ? ` code ${r.code}` : ''}${r.error ? ` (${r.error})` : ''}`
 
 async function probe(): Promise<void> {
@@ -14,7 +13,7 @@ async function probe(): Promise<void> {
   set(lines, [
     `node ${answer.node}, electron ${answer.electron ?? 'none'}`,
     `PATH ${answer.path}`,
-    ...answer.results.map((r) => line(r)),
+    ...answer.results.map(line),
     ...answer.fallbacks.map((r) => `fallback ${line(r)}`),
   ])
 }

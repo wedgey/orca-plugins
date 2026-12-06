@@ -44,6 +44,7 @@ Both decisions have a fallback, and its cost is named below. Neither fallback is
 $ cd spike/probe-plugin && SPIKE_RUN=<run> orca plugin test . --json
 ✔ cli.probe: execFile runs gh and orca and their stdout parses as JSON
 ✔ runJson: a missing binary resolves ok:false with code ENOENT
+… (trimmed: the panel test and the second runJson test also pass)
 ℹ tests 4  pass 4  fail 0
 {"ok":true,"result":{"runner":"node","code":0,"node":"system",...}}
 ```
@@ -132,7 +133,7 @@ Four things this box cannot show:
    - `/opt/homebrew/bin/gh` and `/usr/local/bin/gh`: one of them should succeed when `gh` is installed with Homebrew.
 6. Check last activity for Stuck. Leave a lane agent idle at a prompt for 30 minutes without touching its terminal, then compare:
    - `orca terminal list --json` → that terminal's `lastOutputAt`: does it stay put, or does a repaint move it?
-   - a worker calling `agent.listSessions` (`history:read`, host API 1.9) → that session's `updatedAt`: does it track the agent's last message?
+   - `agent.listSessions` → that session's `updatedAt`: does it track the agent's last message? The probe does not call it. This needs a worker that declares `history:read` (since 1.4.259, so `engines.orca >=1.4.259`).
 7. Uninstall with `orca plugin uninstall <plugin key>`. Here `orca plugin check` reports the key as `local.spike18-probe`; take the key from `orca plugin list` on the Mac.
 
 ### Fallback: a hidden terminal (ran here, as a CLI stand-in)
@@ -141,18 +142,18 @@ Four things this box cannot show:
 
 1. `orca terminal create` makes the terminal.
 2. `orca terminal send --text '<cmd>' --enter` runs the command. The timed command was `orca orchestration worker-list --run … --json | tr -d '\n'; echo; echo SPIKE18_END<n>`.
-3. `orca terminal read --cursor <n> --json` is polled until the `SPIKE18_END<n>` line appears.
+3. `orca terminal read --cursor <n> --json` is polled until a line equal to `SPIKE18_END<n>` appears. The echoed command line also contains the sentinel, so a substring match would stop too early.
 
 What it costs:
 
 | cost | measured |
 |---|---|
-| Speed | Three round trips for `worker-list` took 1786, 1084 and 998 ms, two reads each. The timings were read off the console; the reads are not kept as fixtures. `execFile` ran `worker-list` in 137–629 ms, so the fallback is about 2 to 13 times slower. |
+| Speed | Three round trips for `worker-list` took 1786, 1084 and 998 ms, two reads each. The timings were read off the console; the reads are not kept as fixtures. `execFile` ran plain `worker-list` in 167–629 ms, so the fallback is about 1.6 to 11 times slower. |
 | Data loss | `gh api …/sub_issues \| jq -c .; echo SPIKE18_BIG` printed the 169 KB issue list on one line. The read returned only that line's last 4333 characters (4331 after scrubbing), with `truncated: false`: a silent loss (`orca-terminal-read-truncated.json`). Pretty-printed JSON lost its indentation. The fallback needs one compact record per line (`--jq '.[] \| @json'`, or `jq -c '.[]'`) and a sentinel line. |
 | Grants | `terminal:send` and `terminal:read`, whose grant text is "type and run commands in your terminals" and "Read the output of your terminals". |
 | Visibility | The send result warns "input was accepted, but this provider cannot report delivery". A terminal the plugin opens is a real terminal in a workspace, so it is not truly hidden. |
 
-The read result's shape is in `orca-terminal-read.json`: `result.terminal.{tail[], nextCursor, latestCursor, truncated, limited, returnedLineCount}`. The send result is in `orca-terminal-send.json`.
+The read result's shape is in `orca-terminal-read.json`, recorded in an earlier, untimed round (`gate-list … echo SPIKE18_DONE`): `result.terminal.{tail[], nextCursor, latestCursor, truncated, limited, returnedLineCount}`. The send result is in `orca-terminal-send.json`.
 
 ## Question 2: where does the lane profile live?
 
@@ -285,7 +286,7 @@ The host API (read from source):
 Last activity for Stuck, 30 minutes idle (ran here, not settled):
 
 - The candidate is `lastOutputAt` (ms) from `orca terminal list --json`, matched to the lane by its `term_…` handle (`orca-terminal-list.json`).
-- It is unproven for Stuck. The scratch worker sat `waiting` at its permission prompt from 01:36:04, with nothing answered, yet `lastOutputAt` advanced four times between 01:36:17 and 01:41:05. A TUI repaint or terminal input may move it, so a stuck agent might never look idle.
+- It is unproven for Stuck. The scratch worker sat `waiting` at its permission prompt from 01:36:04, and four reads of `terminal list` between 01:36:17 and 01:41:05 each found its `lastOutputAt` within 1 s of the read time. An idle shell terminal in the same reads stayed at 01:35:42. The window also held a note (01:37:02) and an ask/reply round trip (01:38:25–47), so the cause is not isolated. If a TUI repaint moves it, a stuck agent would never look idle.
 - A 30-minute idle capture would settle it, together with `agent.listSessions` `updatedAt` (step 6 of the Mac steps).
 - `orca agent list`'s `updatedAt` is a state-entry time, not activity. In the fixtures it equals the `since` of the worker's wait state (`orca-agent-list.json` and `orca-worker-show-full.json`).
 
