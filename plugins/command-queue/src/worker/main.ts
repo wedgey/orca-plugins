@@ -54,6 +54,11 @@ const disposables: { dispose(): void }[] = []
 
 const execFileAsync = promisify(execFile)
 
+function withoutRemoteSetup(host: SshHostConfig): SshHostConfig {
+  const { remoteSetupAt: _dropTs, installedHooks: _dropHooks, directUrl: _dropDirect, ...rest } = host
+  return { ...rest, enabled: false }
+}
+
 function resolveCliEntry(): string {
   return existsSync(CLI_BUNDLE) ? CLI_BUNDLE : CLI_TS_FALLBACK
 }
@@ -1247,11 +1252,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       if (res.ok) {
         config = writeConfig(paths.config, {
           ...config,
-          sshHosts: config.sshHosts.map((h) => {
-            if (h.id !== hostId) return h
-            const { remoteSetupAt: _dropTs, installedHooks: _dropHooks, directUrl: _dropDirect, ...rest } = h
-            return { ...rest, enabled: false }
-          }),
+          sshHosts: config.sshHosts.map((h) => (h.id === hostId ? withoutRemoteSetup(h) : h)),
         })
       }
       lastNote = res.ok ? `Uninstalled Command Queue from ${host.name}.` : `Remote uninstall failed: ${res.error ?? 'unknown error'}`
@@ -1398,7 +1399,21 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       updateStatusBar(state)
       return { ok: failed.length === 0, message: lastNote, state }
     }),
-    orca.panels.handle('uninstall.all', (): ActionResult => {
+    orca.panels.handle('uninstall.all', async (): Promise<ActionResult> => {
+      const remote = config.sshHosts.filter((h) => h.remoteSetupAt)
+      const results = await Promise.all(remote.map(async (host) => ({ host, res: await uninstallOnSshHost(host.sshTarget) })))
+      const failed = results.filter((r) => !r.res.ok)
+      if (failed.length > 0) {
+        // The local install stays: it holds the host list the user needs to retry these hosts.
+        const done = new Set(results.filter((r) => r.res.ok).map((r) => r.host.id))
+        for (const id of done) tunnels?.disconnect(id)
+        config = writeConfig(paths.config, {
+          ...config,
+          sshHosts: config.sshHosts.map((h) => (done.has(h.id) ? withoutRemoteSetup(h) : h)),
+        })
+        lastNote = `Uninstall stopped. Could not reach ${failed.map((r) => `${r.host.name}: ${r.res.error ?? 'unknown error'}`).join('; ')}. Retry, or remove the host from the Hosts tab.`
+        return { ok: false, message: lastNote, state: buildPanelState(false) }
+      }
       try {
         for (const a of ALL_HOOK_AGENTS) removeHook(paths, a)
         removeSkill(paths)
@@ -1406,7 +1421,8 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
         tunnels?.stopAll()
         rmSync(paths.root, { recursive: true, force: true })
         config = normalizeConfig({})
-        lastNote = 'Removed hooks, skill, launcher, and ~/.agents/command-queue.'
+        const hostNote = remote.length > 0 ? ` Also uninstalled from ${remote.map((h) => h.name).join(', ')}.` : ''
+        lastNote = `Removed hooks, skill, launcher, and ~/.agents/command-queue.${hostNote}`
         return { ok: true, message: lastNote, state: buildPanelState(false) }
       } catch (err) {
         lastNote = `Uninstall failed: ${err instanceof Error ? err.message : String(err)}`
