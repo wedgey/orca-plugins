@@ -5,21 +5,21 @@ Orca plugins by wedgey. An npm-workspaces monorepo: each plugin lives in `plugin
 | Plugin | What it does |
 |---|---|
 | `plugins/session-activity` | A right-sidebar panel that shows the agent sessions of an epic and which of them need you. |
-| `plugins/command-queue` | Queues heavy tests, builds and e2e runs from parallel agents across local, SSH and devcontainer hosts. Moved here from `wedgey/command-queue` with its history. See [its README](plugins/command-queue/README.md). |
+| `plugins/command-queue` | Queues heavy tests, builds and e2e runs from parallel agents across local, SSH and devcontainer hosts. See [its README](plugins/command-queue/README.md). |
 
 ## Install a plugin
 
 Add this repository as a catalog in Orca (it serves `orca-catalog.json` from the root), then install
-**Session Activity** or **Command Queue** from the plugin list. Each plugin is its own catalog entry. Orca installs from the committed `dist/`, so no build is
-needed on your machine. Release tags are plain (`v0.1.0`).
+**Session Activity** from the plugin list. Orca installs each plugin from its committed files, so no
+build is needed on your machine.
 
 ## Install the orchestrator skill
 
-The `skill/` folder (added by #20; ported from the epic playbook; its content is ticket #20's contract work)
-is the skill that drives the plugin's worker. Copy it into your agent's skills folder:
+Session Activity's `plugins/session-activity/skill/` folder is the skill that drives its worker. Copy it
+into your agent's skills folder:
 
 ```sh
-cp -r skill ~/.claude/skills/session-activity
+cp -r plugins/session-activity/skill ~/.claude/skills/session-activity
 ```
 
 ## Develop
