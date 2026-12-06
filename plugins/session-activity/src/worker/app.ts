@@ -109,7 +109,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
       await within(2 * PROBE_MS, locateFocus()).catch(() => {})
       const runtimes = [null, ...environments]
       const read = await Promise.all(
-        runtimes.map((env) => within(READ_MS, readRuntime(env)).then((states) => ({ env, states }), (e: unknown) => ({ env, error: e })))
+        runtimes.map((env) => (env ? within(READ_MS, readRuntime(env)) : readRuntime(env)).then((states) => ({ env, states }), (e: unknown) => ({ env, error: e })))
       )
       const newest = new Map<string, OrcaRunState>()
       const keep = (id: string, state: OrcaRunState) => {
@@ -295,6 +295,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
   }
 
   const where = async (workspaceId: string): Promise<Location> => {
+    await loaded
     const found = located.get(workspaceId) ?? (await locate(cli, workspaceId))
     located.set(workspaceId, found)
     lostUntil.delete(workspaceId)
@@ -309,7 +310,9 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
   async function locateFocus() {
     const ws = await focused().catch(() => null)
     if (!ws || onThisComputer(ws) || located.has(ws.workspaceId) || now() < (lostUntil.get(ws.workspaceId) ?? 0)) return
-    await where(ws.workspaceId).catch(() => lostUntil.set(ws.workspaceId, now() + POLL_MS))
+    // Set before the lookup: the poll's own time limit can end it first, and the next tick must not start another.
+    lostUntil.set(ws.workspaceId, now() + POLL_MS)
+    await where(ws.workspaceId).catch(() => {})
   }
 
   orca.panels.handle('epics.open', async (): Out<'epics.open'> => {
@@ -404,7 +407,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     } catch (e) {
       return { sent: false, reason: message(e) }
     }
-    await refresh()
+    void refresh()
     return { sent: true }
   })
 

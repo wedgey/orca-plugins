@@ -617,7 +617,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
       });
       const runtimes = [null, ...environments];
       const read = await Promise.all(
-        runtimes.map((env) => within(READ_MS, readRuntime(env)).then((states) => ({ env, states }), (e) => ({ env, error: e })))
+        runtimes.map((env) => (env ? within(READ_MS, readRuntime(env)) : readRuntime(env)).then((states) => ({ env, states }), (e) => ({ env, error: e })))
       );
       const newest = /* @__PURE__ */ new Map();
       const keep = (id, state) => {
@@ -778,6 +778,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
     return ws.path ? tm.repoOf(ws.path) : null;
   };
   const where = async (workspaceId) => {
+    await loaded;
     const found = located.get(workspaceId) ?? await locate(cli, workspaceId);
     located.set(workspaceId, found);
     lostUntil.delete(workspaceId);
@@ -790,7 +791,9 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
   async function locateFocus() {
     const ws = await focused().catch(() => null);
     if (!ws || onThisComputer(ws) || located.has(ws.workspaceId) || now() < (lostUntil.get(ws.workspaceId) ?? 0)) return;
-    await where(ws.workspaceId).catch(() => lostUntil.set(ws.workspaceId, now() + POLL_MS));
+    lostUntil.set(ws.workspaceId, now() + POLL_MS);
+    await where(ws.workspaceId).catch(() => {
+    });
   }
   orca2.panels.handle("epics.open", async () => {
     try {
@@ -881,7 +884,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
     } catch (e) {
       return { sent: false, reason: message(e) };
     }
-    await refresh();
+    void refresh();
     return { sent: true };
   });
   orca2.panels.handle("session.open", async ({ kind, ticketId, epicId }) => {
