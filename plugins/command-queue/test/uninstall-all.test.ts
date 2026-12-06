@@ -90,7 +90,7 @@ describe('uninstall.all', () => {
     assert.match(res.message, /box/)
   })
 
-  it('keeps the local install and the failed host when a host cannot be reached', async () => {
+  it('uninstalls everywhere it can and reports the hosts it could not reach', async () => {
     await startWorker([
       { id: 'ssh:box', name: 'box', sshTarget: 'box', remotePort: 0, enabled: false, remoteSetupAt: 1 },
       { id: 'ssh:offline', name: 'offline', sshTarget: 'offline', remotePort: 0, enabled: false, remoteSetupAt: 1 },
@@ -99,16 +99,9 @@ describe('uninstall.all', () => {
     const res = (await rpc.get('uninstall.all')!(undefined, {})) as ActionResult
 
     assert.equal(res.ok, false)
+    assert.deepEqual(readFileSync(sshLog(), 'utf8').trim().split('\n').sort(), ['box', 'offline'])
+    assert.equal(existsSync(root()), false)
+    assert.match(res.message, /box/)
     assert.match(res.message, /offline: connect timed out/)
-    const config = JSON.parse(readFileSync(join(root(), 'config.json'), 'utf8')) as {
-      sshHosts: { id: string; remoteSetupAt?: number }[]
-    }
-    assert.deepEqual(
-      config.sshHosts.map((h) => [h.id, h.remoteSetupAt]),
-      [
-        ['ssh:box', undefined],
-        ['ssh:offline', 1],
-      ],
-    )
   })
 })
