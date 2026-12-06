@@ -4,5 +4,5 @@
     "typeRoots": ["./types/orca-plugin", "./node_modules/@types"],
     "types": ["orca", "orca-host", "orca-frame", "orca-worker", "orca-services", "orca-testing", "node"]
   },
-  "include": ["src/worker", "src/panel", "src/protocol.ts", "test/worker.test.ts"]
+  "include": ["src/worker", "src/panel", "src/protocol.ts", "test/worker.test.ts", "test/uninstall-all.test.ts"]
 }

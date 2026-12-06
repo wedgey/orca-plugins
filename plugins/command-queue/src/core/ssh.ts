@@ -967,7 +967,7 @@ export function writeRemoteBrokerFile(opts: {
   })
 }
 
-export function uninstallOnSshHost(sshTarget: string): Promise<{ ok: boolean; error?: string }> {
+export function uninstallOnSshHost(sshTarget: string, timeoutMs = 60_000): Promise<{ ok: boolean; error?: string }> {
   let targetArgs: string[]
   try {
     targetArgs = splitSshTargetArgs(sshTarget)
@@ -997,8 +997,16 @@ export function uninstallOnSshHost(sshTarget: string): Promise<{ ok: boolean; er
     child.stderr?.on('data', (c: Buffer) => {
       stderr += c.toString('utf8')
     })
-    child.on('error', (err) => resolve({ ok: false, error: err.message }))
+    const timer = setTimeout(() => {
+      child.kill()
+      resolve({ ok: false, error: `timed out after ${timeoutMs / 1000}s` })
+    }, timeoutMs)
+    child.on('error', (err) => {
+      clearTimeout(timer)
+      resolve({ ok: false, error: err.message })
+    })
     child.on('exit', (code) => {
+      clearTimeout(timer)
       resolve(code === 0 ? { ok: true } : { ok: false, error: stderr.trim() || `ssh exited with code ${code}` })
     })
     child.stdin?.end(script)

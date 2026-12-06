@@ -2396,11 +2396,11 @@ function SettingsTab({ data }: { data: PanelStatePayload }) {
       {/* Danger zone — consistent Cancel (left) -> Confirm (right) order */}
       <Collapsible
         title="Uninstall everything"
-        description="Remove local hooks, skill, launcher & ~/.agents/command-queue."
+        description="Remove hooks, skill, launcher & ~/.agents/command-queue here and on every set-up SSH host."
       >
         {read(confirmUninstall) ? (
           <ConfirmStrip
-            prompt="Remove all local hooks, launcher & queue state?"
+            prompt="Remove hooks, launcher & queue state here and on every set-up SSH host?"
             confirmLabel="Confirm uninstall"
             busy={busy}
             onCancel={() => set(confirmUninstall, false)}
