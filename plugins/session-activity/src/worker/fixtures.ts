@@ -5,7 +5,7 @@ import type { Cli } from './cli'
 export const fixture = (name: string): any => JSON.parse(readFileSync(new URL(`../../test/fixtures/${name}`, import.meta.url), 'utf8'))
 
 /** A Cli that answers by the first matching key (`gh api graphql`, `orca orchestration task-list`, ...) and records each call. */
-export function fakeCli(answers: Record<string, unknown | (() => unknown)>): Cli & { calls: string[][] } {
+export function fakeCli(answers: Record<string, unknown | ((args: string[]) => unknown)>): Cli & { calls: string[][] } {
   const calls: string[][] = []
   const cli = async (tool: string, args: string[]) => {
     calls.push([tool, ...args])
@@ -13,7 +13,7 @@ export function fakeCli(answers: Record<string, unknown | (() => unknown)>): Cli
     const key = Object.keys(answers).find((k) => line.startsWith(k))
     if (key === undefined) throw new Error(`no fixture for: ${line.slice(0, 120)}`)
     const a = answers[key]
-    return typeof a === 'function' ? (a as () => unknown)() : a
+    return typeof a === 'function' ? (a as (args: string[]) => unknown)(args) : a
   }
   return Object.assign(cli, { calls })
 }

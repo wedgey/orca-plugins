@@ -273,6 +273,40 @@ test('epic.start on another computer keeps the reason when Orca fails', async ()
   await w.deactivate()
 })
 
+/** The devcontainer's Orca knows the workspace; the Mac's own Orca and an offline environment do not. */
+const inDevcontainer = (projectId: string) => ({
+  ...recorded(),
+  'gh repo view': throws(new CliError('failed', 'the folder is on another computer')),
+  'orca worktree show': (args: string[]) => {
+    const env = args[args.indexOf('--environment') + 1]
+    if (!args.includes('--environment')) return { ok: false, error: { code: 'selector_not_found', message: 'selector_not_found' } }
+    if (env === 'env_off') return new Promise(() => {})
+    return env === 'env_dev' ? { ok: true, result: { worktree: { projectId } } } : { ok: false, error: { message: 'selector_not_found' } }
+  },
+  'orca environment list': { ok: true, result: { environments: [{ id: 'env_off', name: 'laptop' }, { id: 'env_other', name: 'other' }, { id: 'env_dev', name: 'contexory.devpod' }] } }
+})
+
+test('epics.open finds a workspace that only a saved Orca environment knows, past an offline one', async () => {
+  const { w, cli } = await mount(inDevcontainer('github:acme/app'), { results: sshWorkspace })
+  assert.equal(((await w.request('epics.open', {})) as { repo: string }).repo, 'acme/app')
+  assert.ok(cli.calls.some((c) => c.join(' ') === 'orca worktree show --worktree id:wt_ssh --environment env_dev --json'))
+  assert.ok(!cli.calls.some((c) => c[1] === 'environment' && c.includes('--environment')))
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+test('the panel reads runs, lanes and replies from the environment that knows the focused workspace', async () => {
+  const { w, cli } = await mount(inDevcontainer('github:acme/app'), { results: sshWorkspace })
+  const answers = cli.calls.length
+  const model = (await w.request('epics.refresh', {})) as Model
+  assert.ok(model.epics.length > 0)
+  const orcaReads = cli.calls.slice(answers).filter((c) => c[0] === 'orca' && c[1] !== 'worktree' && c[1] !== 'environment')
+  assert.ok(orcaReads.length > 0)
+  for (const c of orcaReads) assert.equal(c[c.indexOf('--environment') + 1], 'env_dev', c.join(' '))
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
 test('epic.start launches Claude with the contract prompt in the focused workspace and records the epic', async () => {
   const settings = { laneCap: 2, orchestratorSkill: 'run-epic' }
   const { w } = await mount(recorded(false), { results: { ...workspace, 'agent.launch': { terminalId: 'term_new' } }, settings })

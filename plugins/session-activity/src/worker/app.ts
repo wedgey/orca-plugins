@@ -9,7 +9,7 @@ import { CliError, type Cli } from './cli'
 import { CONTRACT } from './contract-copy'
 import { gitHub, type TaskManager, type TrackerEpic } from './github'
 import { notifier } from './notifications'
-import { orca as orcaCli, projectIdOf, readRun, readRuns, readTerminals, type OrcaDispatch, type OrcaRunState } from './orca'
+import { locate, orca as orcaCli, readRun, readRuns, readTerminals, type Location, type OrcaDispatch, type OrcaRunState } from './orca'
 import { statusBar } from './status-bar'
 
 export const POLL_MS = 30_000
@@ -49,6 +49,11 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
   let ghDelay = GITHUB_MS
   let ghNext = 0
   const dispatchCache = new Map<string, OrcaDispatch>()
+  const located = new Map<string, Location>()
+  /** The saved environment whose Orca holds the focused workspace; null reads this computer's Orca. */
+  let environment: string | null = null
+  const remote: Cli = (tool, args, options) =>
+    cli(tool, tool === 'orca' && environment && args[0] !== 'environment' ? [...args, '--environment', environment] : args, options)
   let model: Model = { epics: [], activity: [] }
   let posted = ''
   let stopped = false
@@ -94,14 +99,15 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
 
   async function readOrca() {
     try {
-      const [all, terminals] = await Promise.all([readRuns(cli), readTerminals(cli)])
+      await followFocus()
+      const [all, terminals] = await Promise.all([readRuns(remote), readTerminals(remote)])
       const newest = new Map<string, (typeof all)[number]>()
       for (const r of all) {
         const id = r.objective.split(/\s+/).map((w) => tm.parse(w)?.id).find(Boolean)
         if (id && (!newest.has(id) || newest.get(id)!.createdAt < r.createdAt)) newest.set(id, r)
       }
       for (const [id, r] of newest) if (stored[id]?.removed && r.createdAt <= stored[id].removed!) newest.delete(id)
-      const read = await Promise.all([...newest].map(async ([id, r]) => [id, await readRun(cli, r, terminals, dispatchCache)] as const))
+      const read = await Promise.all([...newest].map(async ([id, r]) => [id, await readRun(remote, r, terminals, dispatchCache)] as const))
       runs.clear()
       for (const [id, state] of read) runs.set(id, state)
       orcaError = null
@@ -249,13 +255,28 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
   /** `owner/repo` of the workspace, or null when it is not a GitHub repo. A workspace on another computer has no folder here, so Orca names its repo. */
   const repoHere = async (ws: { workspaceId: string; path: string | null; hostId?: string | null }): Promise<string | null> => {
     if (!onThisComputer(ws)) {
-      const projectId = await projectIdOf(cli, ws.workspaceId).catch((e) => {
+      const { projectId } = await where(ws.workspaceId).catch((e) => {
         // The panel reads not_found as a missing gh; a missing orca is a plain failure.
         throw e instanceof CliError && e.code === 'not_found' ? new CliError('failed', e.message) : e
       })
       return projectId ? tm.repoOfProject(projectId) : null
     }
     return ws.path ? tm.repoOf(ws.path) : null
+  }
+
+  const where = async (workspaceId: string): Promise<Location> => {
+    const found = located.get(workspaceId) ?? (await locate(cli, workspaceId))
+    located.set(workspaceId, found)
+    environment = found.environment
+    return found
+  }
+
+  /** Points the Orca reads at the focused workspace's runtime; an unknown focus keeps the last one. */
+  async function followFocus() {
+    const ws = await focused().catch(() => null)
+    if (!ws) return
+    if (onThisComputer(ws)) environment = null
+    else await where(ws.workspaceId).catch(() => (environment = null))
   }
 
   orca.panels.handle('epics.open', async (): Out<'epics.open'> => {
@@ -346,7 +367,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     const ask = worker ? currentAsks(run, worker).find((a) => a.kind === 'question') : undefined
     if (!ask || !run.run.coordinator) return { sent: false, reason: 'This ticket has no question to answer.' }
     try {
-      await orcaCli(cli, ['orchestration', 'reply', '--id', ask.id, '--body', text, '--from', run.run.coordinator])
+      await orcaCli(remote, ['orchestration', 'reply', '--id', ask.id, '--body', text, '--from', run.run.coordinator])
     } catch (e) {
       return { sent: false, reason: message(e) }
     }
@@ -361,7 +382,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     let reason = kind === 'lane' ? 'This ticket has no lane session.' : 'This epic has no orchestrator session.'
     if (handle) {
       try {
-        await orcaCli(cli, ['terminal', 'switch', '--terminal', handle])
+        await orcaCli(remote, ['terminal', 'switch', '--terminal', handle])
         return { opened: true }
       } catch (e) {
         reason = message(e)

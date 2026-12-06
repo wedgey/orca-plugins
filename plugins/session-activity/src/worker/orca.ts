@@ -29,12 +29,30 @@ export async function orca(cli: Cli, args: string[]): Promise<any> {
   return out?.result
 }
 
-/** Orca's project id of a workspace, such as `github:owner/repo`; Orca reads it on the workspace's own computer. */
-export async function projectIdOf(cli: Cli, workspaceId: string): Promise<string | null> {
+export type Location = { projectId: string | null; environment: string | null }
+const PROBE_MS = 5_000
+
+const within = <T>(ms: number, p: Promise<T>): Promise<T> =>
+  Promise.race([p, new Promise<never>((_, reject) => setTimeout(() => reject(new CliError('failed', 'timed out')), ms).unref?.())])
+
+/** Orca's project id of a workspace, such as `github:owner/repo`, and the saved environment whose Orca knows it (null for this computer's). */
+export async function locate(cli: Cli, workspaceId: string): Promise<Location> {
   // A plugin gets `identity:<key>` for a host-scoped workspace; that is already a selector.
   const selector = workspaceId.startsWith('identity:') ? workspaceId : `id:${workspaceId}`
-  const { worktree } = await orca(cli, ['worktree', 'show', '--worktree', selector])
-  return worktree?.projectId ?? null
+  const show = async (environment: string | null): Promise<Location> => {
+    const { worktree } = await orca(cli, ['worktree', 'show', '--worktree', selector, ...(environment ? ['--environment', environment] : [])])
+    return { projectId: worktree?.projectId ?? null, environment }
+  }
+  try {
+    return await show(null)
+  } catch (local) {
+    // A workspace in an SSH devcontainer lives in that container's own Orca runtime, which the app reaches as a saved environment.
+    const listed = await orca(cli, ['environment', 'list']).catch(() => null)
+    const ids: string[] = (listed?.environments ?? []).map((e: { id: string }) => e.id)
+    return Promise.any(ids.map((id) => within(PROBE_MS, show(id)))).catch(() => {
+      throw local
+    })
+  }
 }
 
 export async function readRuns(cli: Cli): Promise<OrcaRun[]> {
