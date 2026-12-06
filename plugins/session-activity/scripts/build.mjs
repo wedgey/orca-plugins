@@ -13,9 +13,13 @@ description: Runs one epic as its orchestrator under the Session Activity contra
 /** contract.md is the source; src/worker/contract-copy.ts and skill/run-epic/SKILL.md are its copies (contract.test.ts fails when they differ). */
 export function writeCopies() {
   const contract = readFileSync('contract.md', 'utf8')
-  writeFileSync('src/worker/contract-copy.ts', `// Written by scripts/build.mjs from contract.md. Do not edit.\nexport const CONTRACT = ${JSON.stringify(contract)}\n`)
+  const skill = SKILL_HEAD + contract
+  writeFileSync(
+    'src/worker/contract-copy.ts',
+    `// Written by scripts/build.mjs from contract.md. Do not edit.\nexport const CONTRACT = ${JSON.stringify(contract)}\nexport const SKILL_MD = ${JSON.stringify(skill)}\n`
+  )
   mkdirSync('skill/run-epic', { recursive: true })
-  writeFileSync('skill/run-epic/SKILL.md', SKILL_HEAD + contract)
+  writeFileSync('skill/run-epic/SKILL.md', skill)
 }
 
 export const buildTo = (outdir) =>

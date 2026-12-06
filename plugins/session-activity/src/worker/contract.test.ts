@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { assert, test } from 'orca/testing'
-import { CONTRACT } from './contract-copy'
+import { CONTRACT, SKILL_MD } from './contract-copy'
 
 const read = (path: string) => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8')
 
@@ -11,4 +11,5 @@ test('the prompt and the run-epic skill carry contract.md word for word', () => 
   const skill = read('skill/run-epic/SKILL.md')
   assert.ok(skill.startsWith('---\nname: run-epic\n'))
   assert.equal(skill.slice(skill.indexOf('\n---\n\n') + 6), contract)
+  assert.equal(SKILL_MD, skill)
 })
