@@ -1,0 +1,96 @@
+import { assert, test } from 'orca/testing'
+import { rows, epicWith } from '../../scenarios/ticket-row'
+import { detailItems, foldedLine, hiddenWhenOpen, issueUrl, prFacts } from './derive'
+
+const now = Date.now()
+const epic = epicWith(Object.values(rows))
+const fold = (name: string) => foldedLine(rows[name], now)
+const detail = (name: string) => detailItems(rows[name], epic, now).map((i) => `${i.label}: ${i.value}`)
+
+test('folded line per state, in the ticket table words', () => {
+  assert.equal(fold('queued'), 'starts when a lane is free')
+  assert.equal(fold('blocked'), 'Blocked by #1105, #1106')
+  assert.equal(fold('running'), 'last activity 1 min ago')
+  assert.equal(fold('retry-running'), 'Retry 1 of 1 · started just now')
+  assert.equal(fold('needs-you'), 'asked 6 min ago · keeps its lane while it waits')
+  assert.equal(fold('pr-open'), 'Checks running · review starts after checks')
+  assert.equal(fold('in-review-two-prs'), 'Reviewer: Changes requested (2)')
+  assert.equal(fold('checks-failing'), 'Checks 9/12 · 1 failing')
+  assert.equal(fold('review-required'), 'Reviewer: reviewing · Review required')
+  assert.equal(fold('merge-ready'), 'Reviewer: Approved · ready to merge')
+  assert.equal(fold('merged'), 'merged 41 min ago')
+  assert.equal(fold('failed'), 'Retry 1 of 1 · 2 checks failing')
+  assert.equal(fold('stuck'), 'No activity for 34 min')
+})
+
+test('folded line falls back to nothing when the model has no data for it', () => {
+  const bare = { ...rows.running, lastActivityAt: null, prs: [], retry: { count: 0, max: 1, firstProfile: null, firstError: null } }
+  assert.equal(foldedLine(bare, now), null)
+  assert.equal(foldedLine({ ...bare, state: 'PR open' }, now), null)
+  assert.equal(foldedLine({ ...bare, state: 'Merged' }, now), null)
+  assert.equal(foldedLine({ ...bare, state: 'Stuck' }, now), null)
+  assert.equal(foldedLine({ ...bare, state: 'Failed' }, now), null)
+  assert.equal(foldedLine({ ...bare, state: 'Running', startedAt: null, retry: { ...bare.retry, count: 1 } }, now), 'Retry 1 of 1 · started just now')
+  assert.equal(foldedLine({ ...rows['pr-open'], prs: [{ ...rows['pr-open'].prs[0], checks: { done: 8, total: 8, failing: 0, running: false } }] }, now), 'Checks 8/8')
+  assert.equal(foldedLine({ ...rows['review-required'], prs: [] }, now), 'Reviewer: reviewing')
+  assert.equal(foldedLine({ ...rows['needs-you'], question: null }, now), 'keeps its lane while it waits')
+})
+
+test('an open row hides the description only where the detail repeats it', () => {
+  const hidden = Object.keys(rows).filter((n) => hiddenWhenOpen(rows[n]))
+  assert.deepEqual(hidden, ['in-review-two-prs', 'failed'])
+})
+
+test('PR facts word the checks and the review', () => {
+  assert.equal(prFacts(rows['in-review-two-prs'].prs[1]), '· Open · Checks 12/12 · Changes requested')
+  assert.equal(prFacts(rows['in-review-two-prs'].prs[0]), '· Merged · Checks 6/6 · Approved')
+  assert.equal(prFacts(rows.failed.prs[0]), '· Draft · Checks 3/5 · 2 failing')
+  assert.equal(prFacts(rows['pr-open'].prs[0]), '· Open · Checks running')
+})
+
+test('open detail keeps the board order and values', () => {
+  assert.deepEqual(detail('queued'), ['Lane profile: Claude Code · Haiku 5.5 · low (planned)', 'Starts: when a lane is free (cap 3)'])
+  assert.deepEqual(detail('blocked'), [])
+  assert.deepEqual(detail('running'), ['Lane profile: Claude Code · Opus 5.5 · high', 'Lane: Running', 'Started: 18 min ago', 'Last activity: 1 min ago', 'Branch: wedgey/1106-order-totals'])
+  assert.deepEqual(detail('retry-running'), ['Lane profile: Claude Code · Opus 5.5 · high', 'Lane: Running', 'Retry: Retry 1 of 1', 'First try: Claude Code · Sonnet 5.5 · medium', 'Branch: wedgey/1112-seed-data'])
+  assert.deepEqual(detail('needs-you'), ['Lane profile: Claude Code · Sonnet 5.5 · medium', 'Lane: Needs you · keeps its lane while it waits'])
+  assert.deepEqual(detail('pr-open'), ['Lane profile: Claude Code · Haiku 5.5 · low', 'Reviewer: starts after checks', 'Lane: Running'])
+  assert.deepEqual(detail('in-review-two-prs'), ['Lane profile: Claude Code · Sonnet 5.5 · medium', 'Lane: Running · fixing 2 review comments', 'Reviewer: Changes requested (2)', 'Branch: wedgey/1105-order-detail'])
+  assert.deepEqual(detail('checks-failing'), ['Lane profile: Claude Code · Sonnet 5.5 · medium', 'Lane: Running', 'Reviewer: starts after checks', 'Branch: wedgey/1105-order-detail'])
+  assert.deepEqual(detail('review-required'), ['Lane profile: Claude Code · Haiku 5.5 · low', 'Reviewer: reviewing', 'Lane: Waiting for the reviewer'])
+  assert.deepEqual(detail('merge-ready'), ['Lane profile: Claude Code · Haiku 5.5 · low', 'Reviewer: Approved', 'Lane: Ready to merge'])
+  assert.deepEqual(detail('merged'), ['Lane profile: Claude Code · Sonnet 5.5 · medium', 'Merged: 41 min ago'])
+  assert.deepEqual(detail('failed'), ['Lane profile: Claude Code · Opus 5.5 · high', 'Retry: Retry 1 of 1', 'First try: Claude Code · Sonnet 5.5 · medium', 'Branch: wedgey/1112-seed-data'])
+  assert.deepEqual(detail('stuck'), ['Lane profile: Claude Code · Opus 5.5 · high', 'Lane: Keeps its lane while it waits', 'Started: 52 min ago', 'Last activity: 34 min ago', 'Branch: wedgey/1106-order-totals'])
+})
+
+test('one review comment is singular; no findings reads as waiting', () => {
+  const one = { ...rows['in-review-two-prs'], verdict: { state: 'changes requested' as const, findings: 1 } }
+  assert.match(detailItems(one, epic, now)[1].value as string, /fixing 1 review comment$/)
+  const none = { ...one, verdict: { state: 'changes requested' as const, findings: null } }
+  assert.equal(detailItems(none, epic, now)[1].value, 'Waiting for the reviewer')
+  assert.equal(foldedLine(none, now), 'Reviewer: Changes requested')
+})
+
+test('a blocker links to the epic ticket, or to its issue when the epic does not list it', () => {
+  assert.equal(issueUrl('wedgey/orca-plugins#1105', epic), rows['in-review-two-prs'].url)
+  assert.equal(issueUrl('acme/shop#7', epic), 'https://github.com/acme/shop/issues/7')
+})
+
+test('a missing verdict reads the open PR review; Blocked draws no detail', () => {
+  const cr = { ...rows['in-review-two-prs'], verdict: null }
+  assert.equal(foldedLine(cr, now), 'Reviewer: Changes requested')
+  assert.equal(hiddenWhenOpen(cr), true)
+  assert.deepEqual(detailItems(cr, epic, now).map((i) => i.value).slice(1, 3), ['Waiting for the reviewer', 'Changes requested'])
+  const closed = { ...cr, prs: [{ ...cr.prs[1], number: 1120, state: 'Closed' as const, review: 'Approved' as const }, ...cr.prs] }
+  assert.equal(foldedLine(closed, now), 'Reviewer: Changes requested')
+  const waiting = { ...rows['review-required'], verdict: null }
+  assert.equal(detailItems(waiting, epic, now)[1].value, 'reviewing')
+  const early = { ...rows['pr-open'], prs: [{ ...rows['pr-open'].prs[0], review: 'Changes requested' as const }] }
+  assert.equal(detailItems(early, epic, now)[1].value, 'starts after checks')
+  const ready = { ...rows['merge-ready'], verdict: null, prs: [{ ...rows['merge-ready'].prs[0], review: 'Approved' as const }] }
+  assert.equal(detailItems(ready, epic, now)[1].value, 'Approved')
+  assert.deepEqual(detailItems({ ...rows.blocked, profile: rows['needs-you'].profile, planned: true }, epic, now), [])
+  const one = { ...rows.failed, prs: [{ ...rows.failed.prs[0], checks: { done: 4, total: 5, failing: 1, running: false } }] }
+  assert.equal(foldedLine(one, now), 'Retry 1 of 1 · 1 check failing')
+})
