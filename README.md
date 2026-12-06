@@ -10,7 +10,7 @@ Orca plugins by wedgey. An npm-workspaces monorepo: each plugin lives in `plugin
 ## Install a plugin
 
 Add this repository as a catalog in Orca (it serves `orca-catalog.json` from the root), then install
-**Session Activity** from the plugin list. Orca installs each plugin from its committed files, so no
+**Session Activity** or **Command Queue** from the plugin list. Orca installs each plugin from its committed files, so no
 build is needed on your machine.
 
 ## Install the orchestrator skill

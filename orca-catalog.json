@@ -155,6 +155,114 @@
           ]
         }
       ]
+    },
+    {
+      "id": "wedgey.command-queue",
+      "name": "Command Queue",
+      "description": "Queue heavy tests, builds and e2e runs from parallel agents across your machine, SSH hosts and devcontainers, with live progress, stall warnings, priority reordering and stop controls.",
+      "source": {
+        "kind": "git",
+        "url": "https://github.com/wedgey/orca-plugins",
+        "ref": "main",
+        "path": "plugins/command-queue"
+      },
+      "releases": [
+        {
+          "version": "0.1.0",
+          "commit": "7d69b819c08aa6dd7b9dfdfc37dc7331d92f645e",
+          "contentHash": "516ece2a5561518f4711adc78651c034b38166caa621a677ee336799fb9c353a",
+          "execution": "trusted-worker",
+          "minimumOrca": "1.4.248",
+          "name": "Command Queue",
+          "contributes": [
+            {
+              "kind": "panels",
+              "name": "Command Queue"
+            },
+            {
+              "kind": "commands",
+              "name": "Command Queue: Open Queue Panel"
+            },
+            {
+              "kind": "commands",
+              "name": "Command Queue: Refresh status"
+            },
+            {
+              "kind": "commands",
+              "name": "Command Queue: Toggle Shared / Per-Host Queue"
+            },
+            {
+              "kind": "events",
+              "name": "workspace.created"
+            },
+            {
+              "kind": "events",
+              "name": "workspace.removed"
+            },
+            {
+              "kind": "events",
+              "name": "workspace.changed"
+            },
+            {
+              "kind": "hooks",
+              "name": "agent.tool.before"
+            },
+            {
+              "kind": "hooks",
+              "name": "agent.launch.before"
+            },
+            {
+              "kind": "statusBarItems",
+              "name": "Queue idle"
+            }
+          ],
+          "capabilities": [
+            "storage:own",
+            "settings:own",
+            "workspace:read",
+            "agent:read"
+          ],
+          "images": {
+            "screenshots": [
+              {
+                "path": "plugins/command-queue/assets/screenshots/listing-queue.png",
+                "alt": "Queue tab: runs from a laptop, an SSH build box and a devcontainer share one queue, with progress bars, a failure, a stalled run and waiting runs",
+                "sha256": "77adf7a637b84f09f16c9fb96f294886cc28615ff746a4500147c2c217b3dbd4",
+                "width": 1920,
+                "height": 1200
+              },
+              {
+                "path": "plugins/command-queue/assets/screenshots/listing-hosts.png",
+                "alt": "Hosts tab: a local laptop, an SSH build box through a tunnel and a DevPod devcontainer, all online, with a Staging host group",
+                "sha256": "f2f6ba6e510166eef35b69678e2c875c335706c45bfc8191048d65ff9ac5d970",
+                "width": 1920,
+                "height": 1200
+              },
+              {
+                "path": "plugins/command-queue/assets/screenshots/listing-lanes.png",
+                "alt": "Lanes tab: the built-in tests and e2e lanes with their command prefixes, and a custom docker-build lane",
+                "sha256": "4e4d98e7939302e7c7cd9e1c10802d89336356da54cd83341cbf082b61b8700e",
+                "width": 1920,
+                "height": 1200
+              },
+              {
+                "path": "plugins/command-queue/assets/screenshots/listing-settings.png",
+                "alt": "Settings tab: agent hooks for Claude Code, Codex and Antigravity on each host, queue scope and queue limits",
+                "sha256": "9bbb47dc10b335bc5560b7af24928e2cc37b5688b8d2f809445ebc6e9a571151",
+                "width": 1920,
+                "height": 1200
+              },
+              {
+                "path": "plugins/command-queue/assets/screenshots/listing-queue-light.png",
+                "alt": "Queue tab in the light theme",
+                "sha256": "16bda65ab9260fceb73a5576bc51a6fefb4ef5688d7efb181394a469a5d3da56",
+                "width": 1920,
+                "height": 1200
+              }
+            ]
+          }
+        }
+      ]
     }
   ]
 }
