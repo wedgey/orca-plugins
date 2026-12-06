@@ -202,7 +202,8 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli) }: Deps)
     await refresh()
   })
 
-  const ticketOf = (ticketId: string) => {
+  const ticketOf = (given: string) => {
+    const ticketId = tm.parse(given)?.id ?? given
     for (const epic of model.epics) {
       const ticket = epic.tickets.find((t) => t.id === ticketId)
       if (ticket) return { epic, ticket, run: runs.get(epic.id) ?? null }

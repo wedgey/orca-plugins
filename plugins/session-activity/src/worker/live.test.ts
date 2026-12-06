@@ -5,7 +5,7 @@ import * as worker from '../worker'
 
 // Live, read-only: `LIVE_EPIC=wedgey/orca-plugins#11 [LIVE_DUMP=<file>] orca plugin test .` reads the epic with the real gh and orca CLIs.
 test('live: the worker reads LIVE_EPIC through the real CLIs', async () => {
-  const id = process.env.LIVE_EPIC
+  const id = process.env.LIVE_EPIC?.toLowerCase()
   if (!id) return
   const epics = { [id]: { startedAt: new Date().toISOString(), startedBy: 'prompt' } }
   const w = await mountWorker(worker, { host: mockHost({ storage: { epics } }) })

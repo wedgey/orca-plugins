@@ -580,7 +580,8 @@ function start(orca2, { cli, now, tm = gitHub(cli) }) {
     }
     await refresh();
   });
-  const ticketOf = (ticketId) => {
+  const ticketOf = (given) => {
+    const ticketId = tm.parse(given)?.id ?? given;
     for (const epic of model.epics) {
       const ticket = epic.tickets.find((t) => t.id === ticketId);
       if (ticket) return { epic, ticket, run: runs.get(epic.id) ?? null };
