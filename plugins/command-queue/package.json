@@ -1,5 +1,5 @@
 {
-  "name": "command-queue",
+  "name": "@wedgey/command-queue",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -7,7 +7,8 @@
   "author": "Desmond Poon",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/wedgey/command-queue.git"
+    "url": "git+https://github.com/wedgey/orca-plugins.git",
+    "directory": "plugins/command-queue"
   },
   "license": "MIT",
   "scripts": {

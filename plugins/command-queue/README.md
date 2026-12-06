@@ -108,7 +108,7 @@ npm run typecheck        # core, CLI and tests
 npm run typecheck:plugin # worker and panel against the Orca plugin typings
 npm test                 # node:test suite
 npm run check            # all of the above
-orca plugin dev watch .  # load into Orca and stream logs
+orca plugin dev watch .  # load into Orca and stream logs (run from plugins/command-queue)
 ```
 
 Rebuild and commit `dist/cli.mjs` when you change `src/`.
