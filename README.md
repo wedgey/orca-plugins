@@ -31,4 +31,17 @@ npm run check                                  # typecheck, build, stale-dist gu
 orca plugin dev watch plugins/session-activity # load the plugin in the Orca desktop app
 ```
 
+### Screenshots (macOS)
+
+`plugins/session-activity/scripts/capture-screenshots.sh` shoots every scenario in `src/panel.check.ts` from mock
+data, at 350 and 220 px, dark and light, into `.orca/shots/proof/` with an `index.html` to look through them. It
+also writes the catalog listing screenshots to `assets/screenshots/`. Pass a regex to shoot some scenarios only:
+
+```sh
+plugins/session-activity/scripts/capture-screenshots.sh            # all scenarios, then listing shots
+plugins/session-activity/scripts/capture-screenshots.sh 'start-'   # Start epic scenarios only
+```
+
+It hides Orca while it shoots. macOS may ask once to let your terminal control System Events.
+
 Rules for every change are in [AGENTS.md](./AGENTS.md).
