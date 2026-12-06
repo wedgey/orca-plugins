@@ -1,0 +1,69 @@
+import { assert, test } from 'orca/testing'
+import { CliError } from './cli'
+import { fakeCli, fixture } from './fixtures'
+import { isoOf, orca, readRun, readRuns, readTerminals, type OrcaDispatch } from './orca'
+
+const DISPATCH = 'ctx_580a51d77160'
+const LANE = 'term_dde4f306-6374-44b0-b9cb-364188d9ae9d'
+const COORDINATOR = 'term_3ffa7f47-a901-41d4-b024-931b3e2b03af'
+
+const recorded = (workerList = 'orca-worker-list-asking.json') =>
+  fakeCli({
+    'orca orchestration run-list': fixture('orca-run-list-full.json'),
+    'orca terminal list': fixture('orca-terminal-list.json'),
+    'orca orchestration task-list': fixture('orca-task-list-full.json'),
+    'orca orchestration worker-list': fixture(workerList),
+    'orca orchestration inbox': fixture('orca-inbox.json'),
+    'orca orchestration worker-show': fixture('orca-worker-show-full.json')
+  })
+
+test("Orca's zone-less UTC time reads as UTC", () => {
+  assert.equal(isoOf('2026-12-06 01:35:54'), '2026-12-06T01:35:54.000Z')
+  assert.equal(isoOf('2026-12-06T01:35:46Z'), '2026-12-06T01:35:46.000Z')
+  assert.equal(isoOf(null), null)
+})
+
+test('an ok:false answer throws its message', async () => {
+  const cli = fakeCli({ 'orca orchestration reply': fixture('orca-reply-no-from.json') })
+  await assert.rejects(orca(cli, ['orchestration', 'reply']), (e: unknown) => e instanceof CliError && e.code === 'failed')
+})
+
+test('recorded: runs with their coordinator, and terminals with their last output', async () => {
+  const cli = recorded()
+  const runs = await readRuns(cli)
+  assert.deepEqual(runs[0], { id: 'run_a270521eb439', objective: 'spike18 scratch run (delete me)', coordinator: COORDINATOR, createdAt: '2026-12-06T01:35:46.000Z' })
+  assert.equal(runs[1].coordinator, null)
+  assert.equal((await readTerminals(cli))[LANE], 1796521135408)
+  assert.ok(cli.calls.every((c) => c.at(-1) === '--json'))
+})
+
+test('recorded: a run reads its task, its asking lane with the launch profile, and both kinds of ask', async () => {
+  const cli = recorded()
+  const [run] = await readRuns(cli)
+  const cache = new Map<string, OrcaDispatch>()
+  const state = await readRun(cli, run, {}, cache)
+  assert.deepEqual(state.tasks[0], { id: 'task_ab83ece1aa90', title: 'spike18 probe', spec: state.tasks[0].spec, status: 'dispatched', result: null, dispatchId: DISPATCH })
+  assert.deepEqual(state.workers, [{ dispatchId: DISPATCH, taskId: 'task_ab83ece1aa90', live: true, attention: ['input'], terminal: LANE }])
+  assert.deepEqual(state.dispatches[DISPATCH], {
+    profile: { agent: 'claude', model: 'claude-haiku-4-5', effort: 'low' },
+    dispatchedAt: '2026-12-06T01:35:54.000Z',
+    paneKey: '9af2319b-237c-4ee8-a2f0-c76aa4f05283:c351512b-95f2-4eaf-97a9-4c9c2cfd2efc'
+  })
+  const question = state.asks.find((a) => a.kind === 'question')
+  assert.deepEqual(question, { kind: 'question', id: 'msg_9f6afae3772d', dispatchId: DISPATCH, text: 'spike18: did this question reach the coordinator?', at: '2026-12-06T01:38:25.000Z' })
+  const approvals = state.asks.filter((a) => a.kind === 'approval')
+  assert.equal(approvals.length, 2)
+  assert.equal(approvals[0].kind === 'approval' && approvals[0].approvalId, approvals[1].kind === 'approval' && approvals[1].approvalId)
+  assert.deepEqual(approvals.map((a) => a.kind === 'approval' && a.open), [false, true], 'answered at 01:38, opened at 01:36')
+
+  await readRun(cli, run, {}, cache)
+  assert.equal(cli.calls.filter((c) => c[2] === 'worker-show').length, 1, 'worker-show runs once per dispatch')
+})
+
+test('recorded: a stopped lane is not live', async () => {
+  const cli = recorded('orca-worker-list-stopped.json')
+  const [run] = await readRuns(cli)
+  const state = await readRun(cli, run, {}, new Map())
+  assert.equal(state.workers[0].live, false)
+  assert.deepEqual(state.workers[0].attention, [])
+})

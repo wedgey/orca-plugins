@@ -1,0 +1,60 @@
+import { assert, test } from 'orca/testing'
+import { fakeCli, fixture } from './fixtures'
+import { EPIC_QUERY, gitHub, parseEpic, parseGitHubIssue } from './github'
+
+test('parses an issue URL and an owner/repo#n id to the same epic', () => {
+  const want = { owner: 'wedgey', repo: 'orca-plugins', n: 11, id: 'wedgey/orca-plugins#11', url: 'https://github.com/wedgey/orca-plugins/issues/11' }
+  assert.deepEqual(parseGitHubIssue('https://github.com/wedgey/orca-plugins/issues/11'), want)
+  assert.deepEqual(parseGitHubIssue('wedgey/orca-plugins#11'), want)
+  assert.equal(parseGitHubIssue('#11'), null)
+  assert.equal(parseGitHubIssue('https://gitlab.com/a/b/-/issues/1'), null)
+})
+
+test('recorded: epic #11 reads its sub-issues, closed blockers dropped and closed tickets not open', async () => {
+  const cli = fakeCli({ 'gh api graphql': fixture('gh-epic-11.json') })
+  const epic = await gitHub(cli).epic('https://github.com/wedgey/orca-plugins/issues/11')
+  assert.deepEqual(cli.calls[0].slice(0, 5), ['gh', 'api', 'graphql', '-f', `query=${EPIC_QUERY}`])
+  assert.deepEqual(cli.calls[0].slice(5), ['-F', 'owner=wedgey', '-F', 'repo=orca-plugins', '-F', 'n=11'])
+  assert.equal(epic.id, 'wedgey/orca-plugins#11')
+  assert.equal(epic.kind, 'github')
+  assert.deepEqual(epic.tickets.map((t) => t.number), [12, 13, 14, 15, 16, 17, 18, 19, 20])
+  const t12 = epic.tickets[0]
+  assert.equal(t12.id, 'wedgey/orca-plugins#12')
+  assert.deepEqual(t12.blockers, ['wedgey/orca-plugins#20'], 'the closed #19 is dropped')
+  assert.deepEqual(epic.tickets.find((t) => t.number === 20)!.blockers, [])
+  assert.equal(epic.tickets.find((t) => t.number === 18)!.open, false)
+  assert.deepEqual(epic.tickets.find((t) => t.number === 18)!.prs.map((p) => p.state), ['Merged'])
+})
+
+test('hand-written: PR state, checks, review decision and the Reviewer line', () => {
+  const epic = parseEpic(fixture('gh-epic-handwritten.json'))
+  const [t1, t2, t3, t4] = epic.tickets
+  assert.deepEqual(t1.prs[0], {
+    number: 10, url: 'https://github.com/acme/app/pull/10', state: 'Open',
+    checks: { done: 2, total: 2, failing: 0, running: false }, review: null,
+    createdAt: '2026-12-01T10:00:00Z', branch: 'feat/1-a', verdict: { state: 'approved', findings: null }
+  })
+  assert.deepEqual(t2.prs[0].checks, { done: 1, total: 3, failing: 1, running: true })
+  assert.equal(t2.prs[0].review, 'Changes requested')
+  assert.deepEqual(t2.prs[0].verdict, { state: 'changes requested', findings: 3 })
+  assert.deepEqual(t3.prs.map((p) => [p.number, p.state]), [[13, 'Draft'], [12, 'Closed']], 'newest first')
+  assert.deepEqual(t3.prs[0].checks, { done: 0, total: 0, failing: 0, running: false })
+  assert.equal(t3.prs[1].review, 'Review required')
+  assert.deepEqual(t4.blockers, ['acme/app#1'])
+})
+
+test('a GraphQL error or a missing issue throws', () => {
+  assert.throws(() => parseEpic({ errors: [{ message: 'Could not resolve to an Issue' }] } as any), /Could not resolve/)
+  assert.throws(() => parseEpic({ data: { repository: { issue: null } } } as any), /not found/)
+})
+
+test('openEpics lists only issues with sub-issues, in the workspace repo', async () => {
+  const cli = fakeCli({
+    'gh repo view': { nameWithOwner: 'wedgey/orca-plugins' },
+    'gh api graphql': { data: { repository: { issues: { nodes: [
+      { number: 11, title: 'Epic', url: 'https://github.com/wedgey/orca-plugins/issues/11', subIssuesSummary: { total: 9 } },
+      { number: 30, title: 'Plain', url: 'https://github.com/wedgey/orca-plugins/issues/30', subIssuesSummary: { total: 0 } }
+    ] } } } }
+  })
+  assert.deepEqual(await gitHub(cli).openEpics('/repo'), [{ id: 'wedgey/orca-plugins#11', title: 'Epic', ticketCount: 9 }])
+})

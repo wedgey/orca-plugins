@@ -1,0 +1,154 @@
+import { countEpic } from '../model/count'
+import type { Epic, LaneState, Profile, Question, ReadError, Ticket } from '../model/types'
+import type { TrackerEpic, TrackerPr, TrackerTicket } from './github'
+import type { OrcaRunState, OrcaTask, OrcaWorker } from './orca'
+
+export const STUCK_MS = 30 * 60_000
+export const MAX_RETRIES = 1
+
+/**
+ * The Stuck signal: when a lane's terminal last printed (`orca terminal list` lastOutputAt, ms).
+ * shortcut: unproven against a real 30-min idle; the Mac step compares it with `agent.listSessions` updatedAt and switches here.
+ */
+export const lastActivity = (run: OrcaRunState, worker: OrcaWorker): number | null =>
+  (worker.terminal && run.terminals[worker.terminal]) || null
+
+export type StoredEpic = { startedAt: string; startedBy: 'start-epic' | 'prompt'; removed?: boolean }
+
+const TICKET_IN_TITLE = /#(\d+)/
+const PROFILE_LINE = /^profile:\s*(\S+)\s*·\s*(\S+)\s*·\s*(\S+)/m
+
+export const plannedProfile = (spec: string): Profile | null => {
+  const m = PROFILE_LINE.exec(spec)
+  return m ? { agent: m[1], model: m[2], effort: m[3] } : null
+}
+
+export type LaneInput = {
+  ticket: Pick<TrackerTicket, 'open' | 'prs' | 'blockers'>
+  task: Pick<OrcaTask, 'status'> | null
+  live: boolean
+  needsYou: boolean
+  idleMs: number | null
+}
+
+/** The one lifecycle precedence: the first rule that holds wins. */
+export function laneState({ ticket, task, live, needsYou, idleMs }: LaneInput): LaneState {
+  if (!ticket.open || ticket.prs.some((p) => p.state === 'Merged')) return 'Merged'
+  if (task?.status === 'failed') return 'Failed'
+  if (needsYou) return 'Needs you'
+  const pr = ticket.prs.find((p) => p.state === 'Open' || p.state === 'Draft')
+  if (pr?.state === 'Open') return reviewState(pr)
+  if (live) return idleMs !== null && idleMs > STUCK_MS ? 'Stuck' : 'Running'
+  if (pr) return 'PR open'
+  return ticket.blockers.length ? 'Blocked' : 'Queued'
+}
+
+/** The fresh reviewer's verdict wins over GitHub's review decision; a PR with no checks counts as passing. */
+function reviewState(pr: TrackerPr): LaneState {
+  const approved = pr.verdict ? pr.verdict.state === 'approved' : pr.review === 'Approved'
+  const green = pr.checks.failing === 0 && !pr.checks.running
+  if (approved && green) return 'Merge-ready'
+  const inReview = pr.verdict ? pr.verdict.state !== 'approved' : pr.review === 'Changes requested'
+  return inReview ? 'In review' : 'PR open'
+}
+
+function questionOf(run: OrcaRunState, dispatchIds: Set<string>, worker: OrcaWorker | undefined): Question | null {
+  const mine = run.asks.filter((a) => dispatchIds.has(a.dispatchId)).sort((a, b) => b.at.localeCompare(a.at))
+  if (worker?.attention.includes('input')) {
+    const q = mine.find((a) => a.kind === 'question')
+    if (q) return { text: q.text, askedAt: q.at, replySupported: run.run.coordinator !== null }
+  }
+  const seen = new Set<string>()
+  for (const a of mine) {
+    if (a.kind !== 'approval' || seen.has(a.approvalId)) continue
+    seen.add(a.approvalId)
+    if (a.open) return { text: a.text, askedAt: a.at, replySupported: false }
+  }
+  return null
+}
+
+function buildTicket(t: TrackerTicket, run: OrcaRunState | null, now: number): Ticket {
+  const task = run?.tasks.find((x) => Number(TICKET_IN_TITLE.exec(x.title)?.[1]) === t.number) ?? null
+  const workers = (task && run?.workers.filter((w) => w.taskId === task.id)) || []
+  const at = (w: OrcaWorker) => run?.dispatches[w.dispatchId]?.dispatchedAt ?? ''
+  const tries = [...workers].sort((a, b) => at(a).localeCompare(at(b)))
+  const worker = tries.find((w) => w.dispatchId === task?.dispatchId) ?? tries.at(-1)
+  const dispatch = worker && run?.dispatches[worker.dispatchId]
+  const question = run && task ? questionOf(run, new Set(tries.map((w) => w.dispatchId)), worker) : null
+  const lastOut = run && worker ? lastActivity(run, worker) : null
+  const planned = task ? plannedProfile(task.spec) : null
+  const state = laneState({ ticket: t, task, live: !!worker?.live, needsYou: !!question, idleMs: lastOut === null ? null : now - lastOut })
+  return {
+    id: t.id,
+    number: t.number,
+    title: t.title,
+    url: t.url,
+    state,
+    profile: dispatch?.profile ?? planned,
+    planned: !dispatch?.profile && !!planned,
+    retry: {
+      count: Math.max(0, tries.length - 1),
+      max: MAX_RETRIES,
+      firstProfile: tries.length > 1 ? (run?.dispatches[tries[0].dispatchId]?.profile ?? null) : null
+    },
+    prs: t.prs.map(({ number, url, state, checks, review }) => ({ number, url, state, checks, review })),
+    verdict: t.prs.find((p) => p.verdict)?.verdict ?? null,
+    blockers: t.blockers,
+    branch: t.prs[0]?.branch ?? null,
+    startedAt: tries[0] ? at(tries[0]) || null : null,
+    lastActivityAt: lastOut ? new Date(lastOut).toISOString() : null,
+    error: task?.status === 'failed' ? task.result || 'Failed' : null,
+    hasSession: !!worker,
+    question
+  }
+}
+
+export type BuildInput = {
+  tracker: TrackerEpic
+  run: OrcaRunState | null
+  stored: StoredEpic | undefined
+  now: number
+  cap: number
+  lastReadAt: string | null
+  readError: ReadError | null
+}
+
+/** Pure: one epic of the model from the task manager's read and the Orca run (null when no run exists yet). */
+export function buildEpic({ tracker, run, stored, now, cap, lastReadAt, readError }: BuildInput): Epic {
+  const tickets = tracker.tickets.map((t) => buildTicket(t, run, now))
+  const counts = countEpic(tickets, cap)
+  const hasOrchestrator = !!run?.run.coordinator && run.run.coordinator in run.terminals
+  const mergeReady = tickets.filter((t) => t.state === 'Merge-ready')
+  const failed = tickets.find((t) => t.state === 'Failed')
+  const settled = counts.activeLanes === 0
+  const end: Epic['end'] =
+    counts.total > 0 && counts.merged === counts.total
+      ? 'done'
+      : settled && failed
+        ? 'failed'
+        : settled && counts.mergeReady > 0 && counts.merged + counts.mergeReady === counts.total
+          ? 'merge-ready'
+          : run && !hasOrchestrator
+            ? 'stopped'
+            : 'running'
+  return {
+    id: tracker.id,
+    title: tracker.title,
+    url: tracker.url,
+    source: { kind: tracker.kind },
+    counts,
+    startedAt: stored?.startedAt ?? run?.run.createdAt ?? null,
+    startedBy: stored?.startedBy ?? (run ? 'prompt' : null),
+    hasOrchestrator,
+    end,
+    mergeReadyPrs: mergeReady.flatMap((t) => {
+      const pr = t.prs.find((p) => p.state === 'Open')
+      return pr ? [{ number: pr.number, url: pr.url, ticketId: t.id }] : []
+    }),
+    failed: failed ? { ticketId: failed.id } : null,
+    removed: !!stored?.removed,
+    lastReadAt,
+    readError,
+    tickets
+  }
+}

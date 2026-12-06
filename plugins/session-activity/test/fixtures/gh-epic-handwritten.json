@@ -1,0 +1,73 @@
+{
+  "_note": "Hand-written, not recorded: epic #11 has no PR with checks, a review or a Reviewer line yet, so these shapes follow GitHub's GraphQL schema for the EPIC_QUERY fields.",
+  "data": {
+    "repository": {
+      "issue": {
+        "number": 99, "title": "Epic", "url": "https://github.com/acme/app/issues/99", "state": "OPEN",
+        "subIssues": { "nodes": [
+          {
+            "number": 1, "title": "Approved, checks green", "url": "https://github.com/acme/app/issues/1", "state": "OPEN",
+            "blockedBy": { "nodes": [] },
+            "closedByPullRequestsReferences": { "nodes": [
+              {
+                "number": 10, "url": "https://github.com/acme/app/pull/10", "state": "OPEN", "isDraft": false,
+                "createdAt": "2026-12-01T10:00:00Z", "headRefName": "feat/1-a", "reviewDecision": null,
+                "reviews": { "nodes": [{ "body": "Reviewer: reviewing", "submittedAt": "2026-12-01T11:00:00Z" }] },
+                "comments": { "nodes": [
+                  { "body": "Looks fine.\nReviewer: approved", "createdAt": "2026-12-01T12:00:00Z" },
+                  { "body": "unrelated", "createdAt": "2026-12-01T13:00:00Z" }
+                ] },
+                "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "contexts": { "nodes": [
+                  { "__typename": "CheckRun", "status": "COMPLETED", "conclusion": "SUCCESS" },
+                  { "__typename": "StatusContext", "state": "SUCCESS" }
+                ] } } } }] }
+              }
+            ] }
+          },
+          {
+            "number": 2, "title": "Changes requested, checks failing and running", "url": "https://github.com/acme/app/issues/2", "state": "OPEN",
+            "blockedBy": { "nodes": [] },
+            "closedByPullRequestsReferences": { "nodes": [
+              {
+                "number": 11, "url": "https://github.com/acme/app/pull/11", "state": "OPEN", "isDraft": false,
+                "createdAt": "2026-12-01T10:00:00Z", "headRefName": "feat/2-b", "reviewDecision": "CHANGES_REQUESTED",
+                "reviews": { "nodes": [] },
+                "comments": { "nodes": [{ "body": "Reviewer: changes requested · 3 findings", "createdAt": "2026-12-01T12:00:00Z" }] },
+                "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "contexts": { "nodes": [
+                  { "__typename": "CheckRun", "status": "COMPLETED", "conclusion": "FAILURE" },
+                  { "__typename": "CheckRun", "status": "IN_PROGRESS", "conclusion": null },
+                  { "__typename": "StatusContext", "state": "PENDING" }
+                ] } } } }] }
+              }
+            ] }
+          },
+          {
+            "number": 3, "title": "A closed PR, then a draft", "url": "https://github.com/acme/app/issues/3", "state": "OPEN",
+            "blockedBy": { "nodes": [] },
+            "closedByPullRequestsReferences": { "nodes": [
+              {
+                "number": 12, "url": "https://github.com/acme/app/pull/12", "state": "CLOSED", "isDraft": false,
+                "createdAt": "2026-12-01T10:00:00Z", "headRefName": "feat/3-old", "reviewDecision": "REVIEW_REQUIRED",
+                "reviews": { "nodes": [] }, "comments": { "nodes": [] }, "commits": { "nodes": [] }
+              },
+              {
+                "number": 13, "url": "https://github.com/acme/app/pull/13", "state": "OPEN", "isDraft": true,
+                "createdAt": "2026-12-02T10:00:00Z", "headRefName": "feat/3-new", "reviewDecision": null,
+                "reviews": { "nodes": [] }, "comments": { "nodes": [] },
+                "commits": { "nodes": [{ "commit": { "statusCheckRollup": null } }] }
+              }
+            ] }
+          },
+          {
+            "number": 4, "title": "Blocked by an open ticket and a closed one in another repo", "url": "https://github.com/acme/app/issues/4", "state": "OPEN",
+            "blockedBy": { "nodes": [
+              { "number": 1, "url": "https://github.com/acme/app/issues/1", "state": "OPEN" },
+              { "number": 5, "url": "https://github.com/acme/lib/issues/5", "state": "CLOSED" }
+            ] },
+            "closedByPullRequestsReferences": { "nodes": [] }
+          }
+        ] }
+      }
+    }
+  }
+}

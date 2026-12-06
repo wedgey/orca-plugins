@@ -1,0 +1,11 @@
+import { assert, test } from 'orca/testing'
+import { countEpic } from './count'
+import type { LaneState } from './types'
+
+test('countEpic counts each state once, and active lanes are Running + Needs you + In review', () => {
+  const states: LaneState[] = ['Queued', 'Blocked', 'Running', 'Needs you', 'PR open', 'In review', 'Merge-ready', 'Merged', 'Merged', 'Failed', 'Stuck']
+  assert.deepEqual(countEpic(states.map((state) => ({ state })), 3), {
+    merged: 2, total: 11, mergeReady: 1, needsYou: 1, stuck: 1, failed: 1, activeLanes: 3, cap: 3
+  })
+  assert.deepEqual(countEpic([], 5), { merged: 0, total: 0, mergeReady: 0, needsYou: 0, stuck: 0, failed: 0, activeLanes: 0, cap: 5 })
+})
