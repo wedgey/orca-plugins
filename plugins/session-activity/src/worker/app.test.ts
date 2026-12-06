@@ -350,6 +350,28 @@ test('a devcontainer that stops answering keeps its run and shows its error, pol
   await w.deactivate()
 })
 
+const ghVia = (cli: { calls: string[][]; via: (string | null)[] }) => cli.calls.flatMap((c, i) => (c[0] === 'gh' ? [cli.via[i]] : []))
+
+test('every GitHub read for a devcontainer run goes through that environment', async () => {
+  const { w, cli } = await mount(runIn('env_dev'), { results: sshWorkspace })
+  await w.request('epics.open', {})
+  await w.request('epics.refresh', {})
+  const via = ghVia(cli)
+  assert.ok(via.length >= 2)
+  assert.deepEqual([...new Set(via)], ['env_dev'])
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+test('an epic started in a devcontainer reads GitHub there, also when it has no run yet', async () => {
+  const { w, cli } = await mount(runIn('nowhere'), { results: { ...sshWorkspace, 'agent.launch': { terminalId: 'term_new' } } })
+  assert.deepEqual(await w.request('epic.start', { epicId: EPIC_URL }), { started: true })
+  await w.request('epics.refresh', {})
+  assert.deepEqual([...new Set(ghVia(cli))], ['env_dev'])
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
 test('the worker looks up a workspace once, and waits a poll before it looks again for one no Orca knows', async () => {
   const found = await mount(inDevcontainer('github:acme/app'), { results: sshWorkspace })
   await found.w.request('epics.refresh', {})

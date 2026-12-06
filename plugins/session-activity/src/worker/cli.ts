@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
@@ -13,8 +13,8 @@ export class CliError extends Error {
 
 export type Tool = 'gh' | 'orca'
 
-/** Runs a CLI and resolves with its parsed JSON; rejects with a CliError. Injected so tests replay fixtures. */
-export type Cli = (tool: Tool, args: string[], options?: { cwd?: string }) => Promise<unknown>
+/** Runs a CLI and resolves with its parsed JSON; rejects with a CliError. Injected so tests replay fixtures. `environment` runs gh on that saved Orca environment's computer. */
+export type Cli = (tool: Tool, args: string[], options?: { cwd?: string; environment?: string }) => Promise<unknown>
 
 /** A GUI app's PATH often lacks these, so an ENOENT tries the install paths next (spike #18). */
 export const candidates = (tool: Tool): string[] =>
@@ -60,4 +60,59 @@ const tryJson = (text: string): unknown => {
   }
 }
 
-export const nodeCli: Cli = (tool, args, options) => runJson(candidates(tool), args, options?.cwd)
+const quote = (word: string) => `'${word.replace(/'/g, `'\\''`)}'`
+
+/** One line for the remote shell: ssh joins its arguments with spaces, so each word is quoted. */
+export const remoteCommand = (argv: string[], cwd?: string): string => (cwd ? `cd ${quote(cwd)} && ` : '') + argv.map(quote).join(' ')
+
+/** The `~/.ssh/config` alias for an Orca environment name, as command-queue finds it: the alias or HostName that matches, else the name itself. */
+export function sshAlias(name: string, config: string): string | null {
+  const lower = name.toLowerCase()
+  let current: string[] = []
+  const hosts: { alias: string; hostName?: string }[] = []
+  for (const raw of config.split(/\r?\n/)) {
+    const [key, ...rest] = raw.replace(/#.*$/, '').trim().split(/\s+/)
+    if (/^host$/i.test(key)) {
+      current = rest.filter((a) => a && !/[*?![\]]/.test(a))
+      hosts.push(...current.map((alias) => ({ alias })))
+    } else if (/^hostname$/i.test(key) && rest[0]) for (const h of hosts.filter((h) => current.includes(h.alias))) h.hostName ??= rest[0]
+  }
+  const hit = hosts.find((h) => h.alias.toLowerCase() === lower) ?? hosts.find((h) => h.hostName?.toLowerCase() === lower)
+  return hit?.alias ?? (/\s/.test(name) || !name ? null : name)
+}
+
+const aliases = new Map<string, Promise<string>>()
+const aliasOf = (environment: string): Promise<string> => {
+  if (!aliases.has(environment)) {
+    const found = (async () => {
+      const listed = (await runJson(candidates('orca'), ['environment', 'list', '--json'])) as { result?: { environments?: { id: string; name: string }[] } }
+      const name = listed?.result?.environments?.find((e) => e.id === environment)?.name
+      if (!name) throw new CliError('failed', `Orca has no saved environment ${environment}`)
+      let config = ''
+      try {
+        config = readFileSync(join(homedir(), '.ssh', 'config'), 'utf8')
+      } catch {}
+      const alias = sshAlias(name, config)
+      if (!alias) throw new CliError('failed', `No SSH host for the Orca environment "${name}"`)
+      return alias
+    })()
+    aliases.set(environment, found)
+    found.catch(() => aliases.delete(environment))
+  }
+  return aliases.get(environment)!
+}
+
+/** gh runs on the environment's computer, with its install and its GitHub login. */
+async function overSsh(environment: string, argv: string[], cwd?: string): Promise<unknown> {
+  const alias = await aliasOf(environment)
+  try {
+    return await runJson(['ssh'], ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', alias, remoteCommand(argv, cwd)])
+  } catch (e) {
+    if (!(e instanceof CliError)) throw e
+    // not_found would tell the panel to install gh on this computer.
+    throw new CliError(e.code === 'rate_limited' ? 'rate_limited' : 'failed', e.code === 'not_found' ? 'ssh is not installed on this computer' : `${alias}: ${e.message}`)
+  }
+}
+
+export const nodeCli: Cli = (tool, args, options) =>
+  tool === 'gh' && options?.environment ? overSsh(options.environment, [tool, ...args], options.cwd) : runJson(candidates(tool), args, options?.cwd)
