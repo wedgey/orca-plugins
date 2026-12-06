@@ -66,8 +66,8 @@ test('the first try note shows while a retry runs; blockers link; two PRs list n
   assert.equal(view.find({ type: 'KeyValue' }), null)
   await view.unmount()
   view = await one('in-review-two-prs', true)
-  const prs = view.findAll({ type: 'Link', text: /^#111[18]$/ }).map((l) => l.text)
-  assert.deepEqual(prs, ['#1118', '#1111'])
+  const prs = view.findAll({ type: 'Link', text: /^#111[68]$/ }).map((l) => l.text)
+  assert.deepEqual(prs, ['#1118', '#1116'])
   await view.unmount()
 })
 

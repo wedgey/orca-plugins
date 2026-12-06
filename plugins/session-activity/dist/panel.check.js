@@ -64,11 +64,11 @@ function epic(number, title, tickets, extra = {}) {
 }
 var asks = (text, m) => ({ text, askedAt: minsAgo(m), replySupported: true });
 var epicA = () => epic(1103, "Order history: list and detail", [
-  ticket(1103, 1104, "Order list", "Merged"),
+  ticket(1103, 1104, "Order list page", "Merged"),
   ticket(1103, 1105, "Order details", "In review", { prs: [{ number: 31, url: "https://github.com/wedgey/orca-plugins/pull/31", state: "Open", checks: { done: 3, total: 3, failing: 0, running: false }, review: null }], verdict: { state: "changes requested", findings: 2 } }),
   ticket(1103, 1107, "Empty and error states", "Needs you", { question: asks("Should an empty history show the Start epic button, or only a short line saying there is nothing yet?", 6) }),
-  ticket(1103, 1109, "Reorder from history", "Queued"),
-  ticket(1103, 1112, "Export to CSV", "Failed", { error: "check failed twice", retry: { count: 1, max: 1, firstProfile: null, firstError: "check failed" } })
+  ticket(1103, 1109, "Copy and message keys", "Queued"),
+  ticket(1103, 1112, "Seed data for e2e", "Failed", { error: "check failed twice", retry: { count: 1, max: 1, firstProfile: null, firstError: "check failed" } })
 ]);
 var epicB = () => epic(1140, "Cart undo changes", [
   ticket(1140, 1141, "Invoice list", "Running"),
@@ -91,14 +91,31 @@ var twoEpics = () => ({ epics: [epicB(), epicA()], activity: activity() });
 var oneEpic = () => ({ epics: [epicA()], activity: activity() });
 
 // src/scenarios/status-bar.ts
+var TITLES = {
+  1103: "Order history: list and detail",
+  1104: "Order list page",
+  1105: "Order details",
+  1106: "Order totals chart",
+  1107: "Empty and error states",
+  1108: "Returns editor",
+  1109: "Copy and message keys",
+  1110: "Reorder from history",
+  1111: "Export to CSV",
+  1112: "Seed data for e2e",
+  1140: "Cart undo changes",
+  1141: "Invoice list",
+  1142: "Payment methods",
+  1143: "Receipts"
+};
+var titleOf = (n) => TITLES[n] ?? `Ticket ${n}`;
 function epicWith(number, total, merged, states = [], extra = {}) {
   const base = number;
   const all = [...states, ...Array(merged).fill("Merged")];
   while (all.length < total) all.push("Queued");
   const tickets = all.map(
-    (s, i) => ticket(number, base + i + 1, `Ticket ${i + 1}`, s, s === "Needs you" ? { question: { text: "Which way?", askedAt: "2026-12-06T10:00:00Z", replySupported: true } } : s === "Failed" ? { error: "check failed twice" } : {})
+    (s, i) => ticket(number, base + i + 1, titleOf(base + i + 1), s, s === "Needs you" ? { question: { text: "Which way?", askedAt: "2026-12-06T10:00:00Z", replySupported: true } } : s === "Failed" ? { error: "check failed twice" } : {})
   );
-  return epic(number, `Epic ${number}`, tickets, { counts: countEpic(tickets, 3), ...extra });
+  return epic(number, TITLES[number] ?? `Epic ${number}`, tickets, { counts: countEpic(tickets, 3), ...extra });
 }
 var one = (e) => ({ epics: [e], activity: [] });
 var two = (a, b) => ({ epics: [a, b], activity: [] });
@@ -128,13 +145,13 @@ var patch = (e, number, extra) => ({ ...e, tickets: e.tickets.map((t) => t.numbe
 var allMerged = () => epicWith(1103, 9, 9, [], { end: "done" });
 var mergeReady = () => epicWith(1103, 9, 7, ["Merge-ready", "Merge-ready"], {
   end: "merge-ready",
-  mergeReadyPrs: [{ number: 1110, url: pr(1110), ticketId: id2(1104) }, { number: 1111, url: pr(1111), ticketId: id2(1105) }]
+  mergeReadyPrs: [{ number: 1119, url: pr(1119), ticketId: id2(1104) }, { number: 1116, url: pr(1116), ticketId: id2(1105) }]
 });
 var endedFailed = () => patch(epicWith(1103, 9, 0, [...Array(8).fill("Merged"), "Failed"], { end: "failed", failed: { ticketId: id2(1112) } }), 1112, {
   hasSession: true,
   prs: [{ number: 1117, url: pr(1117), state: "Open", checks: { done: 3, total: 3, failing: 1, running: false }, review: null }]
 });
-var doneB = () => epic(1140, "Cart undo changes", [1141, 1142, 1143].map((n, i) => ticket(1140, n, `Ticket ${i + 1}`, "Merged")), { end: "done" });
+var doneB = () => epic(1140, "Cart undo changes", [1141, 1142, 1143].map((n) => ticket(1140, n, titleOf(n), "Merged")), { end: "done" });
 var endedB = () => epic(1140, "Cart undo changes", [ticket(1140, 1141, "Invoice list", "Merged"), ticket(1140, 1142, "Payment methods", "Merged"), ticket(1140, 1143, "Receipts", "Failed", { error: "check failed twice" })], { end: "failed", failed: { ticketId: id2(1143) } });
 var readError = () => ({ ...epicA(), readError: { source: "github", message: "HTTP 502" }, lastReadAt: new Date(Date.now() - 4 * 6e4).toISOString() });
 var epicEnd = {
@@ -160,7 +177,7 @@ var haiku = profile("haiku", "low");
 var ok = (n) => ({ done: n, total: n, failing: 0, running: false });
 var pr2 = (number, state, checks, review = null) => ({ number, url: `https://github.com/wedgey/orca-plugins/pull/${number}`, state, checks, review });
 var idOf = (n) => `wedgey/orca-plugins#${n}`;
-var row = (n, title, state, extra) => ticket(11, n, title, state, { profile: opus, ...extra });
+var row = (n, title, state, extra) => ticket(1103, n, title, state, { profile: opus, ...extra });
 var rows = {
   queued: row(1109, "Copy and message keys", "Queued", { profile: haiku, planned: true }),
   blocked: row(1108, "Returns editor", "Blocked", { profile: null, blockers: [idOf(1105), idOf(1106)] }),
@@ -168,15 +185,15 @@ var rows = {
   "retry-running": row(1112, "Seed data for e2e", "Running", { startedAt: mins(0), lastActivityAt: mins(0), branch: "wedgey/1112-seed-data", retry: { count: 1, max: 1, firstProfile: sonnet, firstError: "Seed script times out after 120 s on the CI runner." } }),
   "needs-you": row(1107, "Empty and error states", "Needs you", { profile: sonnet, question: { text: "Which empty state?", askedAt: mins(6), replySupported: true } }),
   "pr-open": row(1114, "Route and nav entry", "PR open", { profile: haiku, prs: [pr2(1115, "Open", { done: 0, total: 8, failing: 0, running: true })] }),
-  "in-review-two-prs": row(1105, "Order details", "In review", { profile: sonnet, branch: "wedgey/1105-order-detail", verdict: { state: "changes requested", findings: 2 }, prs: [pr2(1118, "Merged", ok(6), "Approved"), pr2(1111, "Open", ok(12), "Changes requested")] }),
-  "checks-failing": row(1105, "Order details", "PR open", { profile: sonnet, branch: "wedgey/1105-order-detail", prs: [pr2(1111, "Open", { done: 9, total: 12, failing: 1, running: true })] }),
+  "in-review-two-prs": row(1105, "Order details", "In review", { profile: sonnet, branch: "wedgey/1105-order-detail", verdict: { state: "changes requested", findings: 2 }, prs: [pr2(1118, "Merged", ok(6), "Approved"), pr2(1116, "Open", ok(12), "Changes requested")] }),
+  "checks-failing": row(1105, "Order details", "PR open", { profile: sonnet, branch: "wedgey/1105-order-detail", prs: [pr2(1116, "Open", { done: 9, total: 12, failing: 1, running: true })] }),
   "review-required": row(1114, "Route and nav entry", "In review", { profile: haiku, verdict: { state: "reviewing", findings: null }, prs: [pr2(1115, "Open", ok(8), "Review required")] }),
   "merge-ready": row(1114, "Route and nav entry", "Merge-ready", { profile: haiku, verdict: { state: "approved", findings: null }, prs: [pr2(1115, "Open", ok(8), "Approved")] }),
-  merged: row(1104, "Order list page", "Merged", { profile: sonnet, lastActivityAt: mins(41), prs: [pr2(1110, "Merged", ok(14), "Approved")] }),
+  merged: row(1104, "Order list page", "Merged", { profile: sonnet, lastActivityAt: mins(41), prs: [pr2(1119, "Merged", ok(14), "Approved")] }),
   failed: row(1112, "Seed data for e2e", "Failed", { hasSession: true, branch: "wedgey/1112-seed-data", error: "Seed script times out after 120 s on the CI runner.", retry: { count: 1, max: 1, firstProfile: sonnet, firstError: null }, prs: [pr2(1117, "Draft", { done: 3, total: 5, failing: 2, running: false })] }),
   stuck: row(1106, "Order totals chart", "Stuck", { hasSession: true, startedAt: mins(52), lastActivityAt: mins(34), branch: "wedgey/1106-order-totals" })
 };
-var epicWith2 = (tickets) => epic(11, "Order history: list and detail", tickets, { counts: countEpic(tickets, 3) });
+var epicWith2 = (tickets) => epic(1103, "Order history: list and detail", tickets, { counts: countEpic(tickets, 3) });
 var serve3 = (tickets, open4) => ({
   requests: { "epics.get": { epics: [epicWith2(tickets)], activity: [] } },
   persisted: { plugin: { "open-tickets": Object.fromEntries(tickets.map((t) => [t.id, open4])) } }
@@ -193,7 +210,7 @@ var ticketRow = {
 var mins2 = (m) => new Date(Date.now() - m * 6e4).toISOString();
 var QUESTION = "The spec shows two empty states for a user with no orders. Use the catalog's existing empty state, or draw a new one with a 'Browse products' button?";
 var TEXT = "Use the catalog's existing empty state.";
-var asking = (extra = {}) => ticket(11, 1107, "Empty and error states", "Needs you", { question: { text: QUESTION, askedAt: mins2(6), replySupported: true, ...extra } });
+var asking = (extra = {}) => ticket(1103, 1107, "Empty and error states", "Needs you", { question: { text: QUESTION, askedAt: mins2(6), replySupported: true, ...extra } });
 var open2 = (t, replies = {}) => ({
   persisted: { plugin: { "open-tickets": { [t.id]: true }, replies } }
 });
@@ -211,8 +228,8 @@ var sentTicket = () => {
 var other = () => {
   const mine = asking();
   const theirs = ticket(1140, 1146, "Undo history list", "Needs you", { question: { text: "Show the undo history newest first, or oldest first?", askedAt: mins2(2), replySupported: true } });
-  const failed = ticket(1103, 1112, "Export to CSV", "Failed", { error: "check failed twice" });
-  const a = epic(11, "Order history: list and detail", [mine, failed], { counts: countEpic([mine, failed], 3) });
+  const failed = ticket(1103, 1112, "Seed data for e2e", "Failed", { error: "check failed twice" });
+  const a = epic(1103, "Order history: list and detail", [mine, failed], { counts: countEpic([mine, failed], 3) });
   const b = epic(1140, "Cart undo changes", [theirs], { startedAt: epicB().startedAt, counts: countEpic([theirs], 3) });
   return {
     requests: { "epics.get": { epics: [b, a], activity: [] } },

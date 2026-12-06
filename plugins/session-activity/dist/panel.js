@@ -474,6 +474,7 @@ function reviewState(t) {
 }
 function checksText(pr) {
   const { done, total, failing, running } = pr.checks;
+  if (total === 0 && !running) return null;
   if (failing > 0) return `Checks ${done}/${total} \xB7 ${failing} failing`;
   return running ? "Checks running" : `Checks ${done}/${total}`;
 }
