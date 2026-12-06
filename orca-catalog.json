@@ -42,6 +42,39 @@
             "notifications:show",
             "storage:own"
           ]
+        },
+        {
+          "version": "0.2.0",
+          "commit": "efb91cb223d3af952a7211cb3dea9a2ceeaf81e6",
+          "contentHash": "3d6a00089f373eeabfd0cbd2a960e742d2643d0250933ffbfe5cf06818b06df4",
+          "execution": "trusted-worker",
+          "minimumOrca": "1.4.248",
+          "name": "Session Activity",
+          "contributes": [
+            {
+              "kind": "panels",
+              "name": "Session Activity"
+            },
+            {
+              "kind": "commands",
+              "name": "Start epic"
+            },
+            {
+              "kind": "events",
+              "name": "agent.status.changed"
+            },
+            {
+              "kind": "statusBarItems",
+              "name": "Sessions"
+            }
+          ],
+          "capabilities": [
+            "agent:read",
+            "agent:launch",
+            "workspace:read",
+            "storage:own",
+            "settings:own"
+          ]
         }
       ]
     }
