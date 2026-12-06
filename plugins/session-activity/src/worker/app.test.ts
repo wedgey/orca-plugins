@@ -144,7 +144,7 @@ const workspace = {
 
 test('epics.open lists the open issues with sub-issues in the focused repo, and which run', async () => {
   const { w, cli } = await mount(recorded(), { results: workspace })
-  assert.deepEqual(await w.request('epics.open', {}), { epics: [{ id: EPIC, title: 'Handwritten epic', ticketCount: 4 }], running: [EPIC] })
+  assert.deepEqual(await w.request('epics.open', {}), { epics: [{ id: EPIC, title: 'Handwritten epic', ticketCount: 4 }], running: [EPIC], repo: 'acme/app' })
   assert.ok(cli.calls.some((c) => c[1] === 'repo'))
   assert.deepEqual(w.refusals, [])
   await w.deactivate()
@@ -152,7 +152,7 @@ test('epics.open lists the open issues with sub-issues in the focused repo, and 
 
 test('epics.open marks a running epic in a repo named in another case', async () => {
   const { w } = await mount({ ...recorded(), 'gh repo view': { nameWithOwner: 'Acme/App' } }, { results: workspace })
-  assert.deepEqual(await w.request('epics.open', {}), { epics: [{ id: EPIC, title: 'Handwritten epic', ticketCount: 4 }], running: [EPIC] })
+  assert.deepEqual(await w.request('epics.open', {}), { epics: [{ id: EPIC, title: 'Handwritten epic', ticketCount: 4 }], running: [EPIC], repo: 'Acme/App' })
   assert.deepEqual(w.refusals, [])
   await w.deactivate()
 })
@@ -378,4 +378,16 @@ test('the poll sets the status-bar item and notifies the asking lane, and the it
   const manifest = JSON.parse(readFileSync(new URL('../../orca-plugin.json', import.meta.url), 'utf8'))
   assert.equal(manifest.contributes.statusBarItems[0].command, 'toggle-sidebar')
   assert.equal(manifest.contributes.commands.find((c: any) => c.id === 'toggle-sidebar').action, 'sidebar.right.toggle')
+})
+
+test('the Start epic palette command opens the right sidebar and toasts where to pick', async () => {
+  const { w } = await mount(recorded(), { results: { ...workspace, 'commands.run': { ran: true }, 'notifications.show': { delivered: true } } })
+  await w.command('start-epic')
+  const calls = w.host.calls.filter((c) => c.method === 'commands.run' || (c.method === 'notifications.show' && (c.params as { title: string }).title === 'Orca'))
+  assert.deepEqual(calls.map((c) => [c.method, c.params]), [
+    ['commands.run', { action: 'sidebar.right.toggle' }],
+    ['notifications.show', { title: 'Orca', body: 'Session Activity: pick an epic in the Session Activity tab.' }]
+  ])
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
 })

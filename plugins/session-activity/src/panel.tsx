@@ -4,8 +4,10 @@ import type { Model } from './model/types'
 import { pruneReplies } from './panel/reply-box'
 import { Shell } from './panel/shell'
 import { modelAtom } from './panel/shell-state'
+import { setupStartEpic } from './panel/start-epic/state'
 
 export function setup(ctx: PanelContext): void {
+  setupStartEpic(ctx)
   ctx.subscriptions.push(plugin.on('epics.changed', (model: Model) => { set(modelAtom, model); pruneReplies(model) }))
   plugin.request('epics.get', {}).then(
     (model) => { if (!ctx.signal.aborted) { set(modelAtom, model); pruneReplies(model) } },

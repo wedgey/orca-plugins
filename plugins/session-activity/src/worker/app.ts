@@ -1,6 +1,7 @@
 import type { PluginRequests } from 'orca'
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { ActivityEvent, Epic, Model, ReadError } from '../model/types'
+import { registerStartEpic } from './start-epic'
 import { appendActivity, diffActivity, type Snapshot } from './activity'
 import { buildEpic, currentAsks, laneOf, type StoredEpic } from './build'
 import { CliError, type Cli } from './cli'
@@ -244,7 +245,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli) }: Deps)
       const ws = await focused()
       if (!ws) return { error: 'no_workspace', reason: 'No workspace is focused.' }
       if (!ws.path) return { error: 'no_workspace', reason: 'The focused workspace has no folder.' }
-      return { epics: await tm.openEpics(ws.path), running: model.epics.filter(isRunning).map((e) => e.id) }
+      return { epics: await tm.openEpics(ws.path), running: model.epics.filter(isRunning).map((e) => e.id), repo: await tm.repoOf(ws.path) }
     } catch (e) {
       return { error: e instanceof CliError ? e.code : 'failed', reason: message(e) }
     }
@@ -361,6 +362,8 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli) }: Deps)
   })
 
   orca.panels.handle('settings.skill', async () => ({ skill: String((await setting('orchestratorSkill')) ?? '') || null }))
+
+  registerStartEpic(orca)
 
   return {
     stop() {

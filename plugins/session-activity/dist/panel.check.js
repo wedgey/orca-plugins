@@ -177,9 +177,9 @@ var rows = {
   stuck: row(1106, "Order totals chart", "Stuck", { hasSession: true, startedAt: mins(52), lastActivityAt: mins(34), branch: "wedgey/1106-order-totals" })
 };
 var epicWith2 = (tickets) => epic(11, "Order history: list and detail", tickets, { counts: countEpic(tickets, 3) });
-var serve3 = (tickets, open3) => ({
+var serve3 = (tickets, open4) => ({
   requests: { "epics.get": { epics: [epicWith2(tickets)], activity: [] } },
-  persisted: { plugin: { "open-tickets": Object.fromEntries(tickets.map((t) => [t.id, open3])) } }
+  persisted: { plugin: { "open-tickets": Object.fromEntries(tickets.map((t) => [t.id, open4])) } }
 });
 var endToEnd = row(1113, "End-to-end spec", "Blocked", { profile: null, blockers: [idOf(1107), idOf(1108)] });
 var strip = [rows.merged, rows["in-review-two-prs"], rows.running, rows["needs-you"], rows.blocked, rows.queued, rows.failed, endToEnd, { ...rows["merge-ready"], holdsLane: false }];
@@ -562,8 +562,38 @@ var shell = {
   "shell-real-model": serve5(model_dump_epic_11_default)
 };
 
+// src/scenarios/start-epic.ts
+var A = epicA().id;
+var B = epicB().id;
+var repo = "wedgey/orca-plugins";
+var E = (n, title, ticketCount) => ({ id: `${repo}#${n}`, title, ticketCount });
+var open3 = (epics = [E(1150, "Coupon codes", 9), E(1151, "Gift cards", 4)], running = []) => ({ epics, running, repo });
+var form = (patch2) => ({ plugin: { "start-form": { open: true, epicId: "", notes: "", phase: "idle", error: "", ...patch2 } } });
+var empty2 = { "epics.get": { epics: [], activity: [] } };
+var withEpics = { "epics.get": twoEpics() };
+var skill = { "settings.skill": { skill: "run-epic" } };
+var startEpic = {
+  "start-form": { requests: { ...empty2, "epics.open": open3(), ...skill } },
+  "start-card": { requests: { ...withEpics, "epics.open": open3(void 0, [A, B]), ...skill }, persisted: form({}) },
+  // shortcut: a check frame has no act, so an open Select menu is not drawn; the closed Select is the frame and the menu is shot on the Mac.
+  "start-select-open": { requests: { ...withEpics, "epics.open": open3(void 0, [A, B]), ...skill }, persisted: form({}) },
+  "start-select-loading": { requests: { ...empty2, "epics.open": () => new Promise((r) => setTimeout(() => r(open3()), 1500)) } },
+  "start-no-open-epics": { requests: { ...withEpics, "epics.open": open3([], [A, B]) }, persisted: form({}) },
+  "start-starting": { requests: { ...withEpics, "epics.open": open3(), ...skill }, persisted: form({ epicId: `${repo}#1150`, phase: "starting" }) },
+  "start-starting-panel": { requests: { ...empty2, "epics.open": open3(), ...skill }, persisted: form({ epicId: `${repo}#1150`, phase: "starting" }) },
+  "start-error": {
+    requests: { ...withEpics, "epics.open": open3(), ...skill },
+    persisted: form({ epicId: `${repo}#1150`, phase: "error", error: "The orchestrator session didn't open: claude isn't installed in this workspace." })
+  },
+  "start-no-pick": { requests: { ...withEpics, "epics.open": open3(), ...skill }, persisted: form({ phase: "nopick" }) },
+  "start-load-failed": { requests: { ...empty2, "epics.open": { error: "failed", reason: "gh: could not reach github.com" } }, persisted: form({}) },
+  "start-no-task-manager": { requests: { ...empty2, "epics.open": { error: "not_found", reason: "CLI not found: tried gh" } } },
+  // shortcut: the palette command posts a host toast, which a panel frame cannot draw; the frame is the panel the toast points at, and the toast is a Mac step.
+  "start-palette-notification": { requests: { ...empty2, "epics.open": open3(), ...skill } }
+};
+
 // src/panel.check.ts
-var panel_check_default = defineCheck({ ...empty, ...epicEnd, ...reply, ...shell, ...statusBar, ...ticketRow });
+var panel_check_default = defineCheck({ ...empty, ...epicEnd, ...reply, ...shell, ...startEpic, ...statusBar, ...ticketRow });
 export {
   panel_check_default as default
 };

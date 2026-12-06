@@ -116,7 +116,7 @@ declare module 'orca' {
     'epics.refresh': { input: Record<string, never>; output: Model }
     'epics.open': {
       input: Record<string, never>
-      output: { epics: { id: string; title: string; ticketCount: number }[]; running: string[] } | { error: string; reason: string }
+      output: { epics: { id: string; title: string; ticketCount: number }[]; running: string[]; repo?: string } | { error: string; reason: string }
     }
     'epic.start': { input: { epicId: string; notes?: string }; output: { started: true } | { error: StartError; reason: string } }
     'epic.remove': { input: { epicId: string }; output: { removed: true } }
