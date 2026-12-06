@@ -1,5 +1,18 @@
-import { Stack } from 'orca'
+import { plugin, set } from 'orca'
+import type { PanelContext } from 'orca'
+import type { Model } from './model/types'
+import { Shell } from './panel/shell'
+import { modelAtom } from './panel/shell-state'
+
+export function setup(ctx: PanelContext): void {
+  ctx.subscriptions.push(plugin.on('epics.changed', (model: Model) => set(modelAtom, model)))
+  plugin.request('epics.get', {}).then(
+    (model) => ctx.signal.aborted || set(modelAtom, model),
+    // shortcut: a failed first read shows no epics; the read-error states are #17's.
+    () => ctx.signal.aborted || set(modelAtom, { epics: [], activity: [] })
+  )
+}
 
 export default function Panel() {
-  return <Stack gap="md" />
+  return <Shell />
 }
