@@ -17,13 +17,13 @@
         "activeLanes": 0,
         "cap": 3
       },
-      "startedAt": "2026-12-06T03:54:38.882Z",
+      "startedAt": "2026-12-06T04:05:17.175Z",
       "startedBy": "prompt",
       "hasOrchestrator": false,
       "end": "running",
       "mergeReadyPrs": [],
       "failed": null,
-      "lastReadAt": "2026-12-06T03:54:39.732Z",
+      "lastReadAt": "2026-12-06T04:05:18.103Z",
       "readError": null,
       "tickets": [
         {
@@ -310,7 +310,7 @@
       "type": "Epic started",
       "epicId": "wedgey/orca-plugins#11",
       "ticketId": null,
-      "at": "2026-12-06T03:54:38.882Z"
+      "at": "2026-12-06T04:05:17.175Z"
     }
   ]
 }

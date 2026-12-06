@@ -57,11 +57,11 @@ function reviewState(pr: TrackerPr): LaneState {
 }
 
 /** The current try's asks, newest first: an earlier try's question was asked of a lane that is gone. */
-export const asksOf = (run: OrcaRunState, worker: OrcaWorker) =>
+export const currentAsks = (run: OrcaRunState, worker: OrcaWorker) =>
   run.asks.filter((a) => a.dispatchId === worker.dispatchId).sort((a, b) => b.at.localeCompare(a.at))
 
 function questionOf(run: OrcaRunState, worker: OrcaWorker): Question | null {
-  const mine = asksOf(run, worker)
+  const mine = currentAsks(run, worker)
   if (worker.attention.includes('input')) {
     const q = mine.find((a) => a.kind === 'question')
     if (q) return { text: q.text, askedAt: q.at, replySupported: run.run.coordinator !== null }
@@ -92,8 +92,9 @@ function buildTicket(t: TrackerTicket, run: OrcaRunState | null, sessions: Reado
   const lastOut = run && worker ? lastActivity(run, worker) : null
   const planned = task ? plannedProfile(task.spec) : null
   const state = laneState({ ticket: t, task, tries: tries.length, live: !!worker?.live, needsYou: !!question, idleMs: lastOut === null ? null : now - lastOut })
-  const firstFailed = tries.length > 1 || (tries.length === 1 && task?.status === 'failed')
-  const firstError = firstFailed ? (run?.dispatches[tries[0].dispatchId]?.failure ?? (tries.length === 1 ? task?.result : null) ?? 'Failed') : null
+  const firstFailure = tries.length ? run?.dispatches[tries[0].dispatchId]?.failure ?? null : null
+  const firstFailed = tries.length > 1 || (tries.length === 1 && (task?.status === 'failed' || (!tries[0].live && !!firstFailure)))
+  const firstError = !firstFailed ? null : tries.length === 1 ? (task?.result ?? firstFailure ?? 'Failed') : (firstFailure ?? 'Failed')
   return {
     id: t.id,
     number: t.number,

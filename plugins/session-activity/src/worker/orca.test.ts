@@ -79,3 +79,17 @@ test('recorded: a stopped lane is not live, and its worker-show is read again fo
   await readRun(stopped, run, {}, cache)
   assert.equal(stopped.calls.filter((c) => c[2] === 'worker-show').length, 1, 'a stopped dispatch is read once more, then kept')
 })
+
+test('a stopped lane whose dispatch has not settled is read again', async () => {
+  const [run] = await readRuns(recorded())
+  const cache = new Map<string, OrcaDispatch>()
+  const unsettled = fakeCli({
+    'orca orchestration task-list': fixture('orca-task-list-full.json'),
+    'orca orchestration worker-list': fixture('orca-worker-list-stopped.json'),
+    'orca orchestration inbox': fixture('orca-inbox.json'),
+    'orca orchestration worker-show': fixture('orca-worker-show-full.json')
+  })
+  await readRun(unsettled, run, {}, cache)
+  await readRun(unsettled, run, {}, cache)
+  assert.equal(unsettled.calls.filter((c) => c[2] === 'worker-show').length, 2)
+})

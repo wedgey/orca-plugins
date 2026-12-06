@@ -99,6 +99,13 @@ test('a first failed try shows its reason while the retry is pending', () => {
   assert.equal(t.holdsLane, false)
 })
 
+test('a single stopped try shows the task result first, then the dispatch failure', () => {
+  const stopped = build(runOf([{ agent: 'a', failure: 'stopped' }])).tickets[0]
+  assert.equal(stopped.retry.firstError, 'stopped')
+  const both = build(runOf([{ agent: 'a', failure: 'stopped' }], 'failed', 'seed script timed out')).tickets[0]
+  assert.equal(both.retry.firstError, 'seed script timed out')
+})
+
 test('hasSession: the lane terminal is open, or a session is stored for its pane', () => {
   const run = runOf([{ agent: 'a' }])
   delete run.terminals.term_0

@@ -188,6 +188,39 @@ test('epic.start: two starts at once launch one orchestrator', async () => {
   await w.deactivate()
 })
 
+test('epic.start restarts a stopped epic once, until the new run shows', async () => {
+  const answers = recorded(true)
+  ;(answers['orca orchestration run-list'] as { result: { runs: { coordinator_handle: string }[] } }).result.runs[0].coordinator_handle = 'term_gone'
+  const { w } = await mount(answers, { results: { ...workspace, 'agent.launch': { terminalId: 'term_new' } } })
+  assert.deepEqual(await w.request('epic.start', { epicId: EPIC }), { started: true })
+  assert.deepEqual(await w.request('epic.start', { epicId: EPIC }), { error: 'already_running', reason: `${EPIC} was started a moment ago.` })
+  assert.equal(w.host.calls.filter((c) => c.method === 'agent.launch').length, 1, 'the old run does not end the grace')
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+test('epic.start after epic.remove shows the epic without the removed run', async () => {
+  const { w } = await mount(recorded(), { results: { ...workspace, 'agent.launch': { terminalId: 'term_new' } } })
+  await w.request('epic.remove', { epicId: EPIC })
+  assert.deepEqual(await w.request('epic.start', { epicId: EPIC }), { started: true })
+  const stored = (w.host.data().storage as { epics: Record<string, { removed?: string; startedAt?: string }> }).epics[EPIC]
+  assert.equal(stored.removed, new Date(NOW).toISOString())
+  assert.equal(stored.startedAt, new Date(NOW).toISOString())
+  const model = (await w.request('epics.get', {})) as Model
+  assert.equal(model.epics[0].id, EPIC)
+  assert.equal(model.epics[0].hasOrchestrator, false, 'the removed run stays hidden')
+  assert.notEqual(ticketOf(model).state, 'Needs you')
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+test('epic.start matches the repo whatever its case', async () => {
+  const { w } = await mount({ ...recorded(false), 'gh repo view': { nameWithOwner: 'Acme/App' } }, { results: { ...workspace, 'agent.launch': { terminalId: 'term_new' } } })
+  assert.deepEqual(await w.request('epic.start', { epicId: EPIC_URL }), { started: true })
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
 test('epic.start refuses when the focused workspace is another repo', async () => {
   const { w } = await mount({ ...recorded(false), 'gh repo view': { nameWithOwner: 'acme/other' } }, { results: { ...workspace, 'agent.launch': { terminalId: 'term_new' } } })
   assert.deepEqual(await w.request('epic.start', { epicId: EPIC_URL }), { error: 'no_workspace', reason: 'The focused workspace is acme/other. Open a workspace of acme/app first.' })
@@ -202,6 +235,7 @@ test('epic.start answers each refusal and source error', async () => {
     [EPIC_URL, { ...recorded(false), 'gh api graphql': throws(new CliError('failed', 'Could not resolve to an Issue')) }, workspace, 'invalid_epic'],
     [EPIC_URL, recorded(true), workspace, 'already_running'],
     [EPIC_URL, recorded(false), { 'workspace.readContext': null }, 'no_workspace'],
+    [EPIC_URL, { ...recorded(false), 'gh repo view': throws(new CliError('rate_limited', 'API rate limit exceeded')) }, workspace, 'rate_limited'],
     [EPIC_URL, recorded(false), { ...workspace, 'agent.launch': throws(hostError('launch_failed', 'no agent')) }, 'launch_failed']
   ]
   for (const [epicId, answers, results, error] of cases) {

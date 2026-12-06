@@ -2,7 +2,7 @@ import type { PluginRequests } from 'orca'
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { ActivityEvent, Epic, Model, ReadError } from '../model/types'
 import { appendActivity, diffActivity, type Snapshot } from './activity'
-import { asksOf, buildEpic, laneOf, type StoredEpic } from './build'
+import { buildEpic, currentAsks, laneOf, type StoredEpic } from './build'
 import { CliError, type Cli } from './cli'
 import { CONTRACT } from './contract-copy'
 import { gitHub, type TaskManager, type TrackerEpic } from './github'
@@ -80,8 +80,9 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli) }: Deps)
   })()
 
   const visible = (id: string) => {
-    const removed = stored[id]?.removed
-    return !removed || (runs.get(id)?.run.createdAt ?? '') > removed
+    const { removed, startedAt } = stored[id] ?? {}
+    // epic.remove drops startedAt, so a startedAt beside removed is a start made after it.
+    return !removed || !!startedAt || (runs.get(id)?.run.createdAt ?? '') > removed
   }
 
   async function readOrca() {
@@ -132,7 +133,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli) }: Deps)
       const ids = [...new Set([...runs.keys(), ...Object.keys(stored)])].filter(visible)
       await readGitHub(ids, forceGh)
       const cap = await laneCap()
-      const sessionKeys = new Set(Object.keys(sessions))
+      const sessionKeys = new Set(Object.keys(sessions).filter((k) => sessions[k].workspaceId))
       const epics: Epic[] = ids.map((id) => {
         const read = trackers.get(id)
         const tracker = read?.epic ?? { id, title: id, url: tm.parse(id)?.url ?? '', kind: tm.kind, tickets: [] }
@@ -265,7 +266,8 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli) }: Deps)
     if (!epic.tickets.length) return { error: 'invalid_epic', reason: `${parsed.id} has no sub-issues.` }
     if (model.epics.some((e) => e.id === parsed.id && isRunning(e))) return { error: 'already_running', reason: `${parsed.id} already has an orchestrator.` }
     const mine = stored[parsed.id]
-    if (mine?.startedAt && !mine.removed && !runs.has(parsed.id) && now() - Date.parse(mine.startedAt) < START_GRACE_MS)
+    const run = runs.get(parsed.id)
+    if (mine?.startedAt && now() - Date.parse(mine.startedAt) < START_GRACE_MS && !(run && run.run.createdAt >= mine.startedAt))
       return { error: 'already_running', reason: `${parsed.id} was started a moment ago.` }
     let ws: Awaited<ReturnType<typeof focused>> = null
     try {
@@ -276,10 +278,13 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli) }: Deps)
     let here: string | null = null
     try {
       here = ws.path ? await tm.repoOf(ws.path) : null
-    } catch {}
-    if (here !== repo) return { error: 'no_workspace', reason: `The focused workspace is ${here ?? 'not a GitHub repo'}. Open a workspace of ${repo} first.` }
+    } catch (e) {
+      if (e instanceof CliError && e.code !== 'failed') return { error: e.code, reason: message(e) }
+    }
+    if (here?.toLowerCase() !== repo.toLowerCase()) return { error: 'no_workspace', reason: `The focused workspace is ${here ?? 'not a GitHub repo'}. Open a workspace of ${repo} first.` }
     const { workspaceId } = ws
     const skill = String((await setting('orchestratorSkill')) ?? '') || null
+    const at = iso()
     try {
       const prompt = promptFor(epic.url, { skill, cap: await laneCap(), notes })
       await orca.host.call('agent.launch', { workspaceId, agent: 'claude', prompt })
@@ -288,7 +293,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli) }: Deps)
     }
     trackers.set(parsed.id, { epic, at: iso() })
     ghErrors.delete(parsed.id)
-    stored[parsed.id] = { startedAt: iso(), startedBy: 'start-epic' }
+    stored[parsed.id] = { startedAt: at, startedBy: 'start-epic', ...(mine?.removed ? { removed: mine.removed } : {}) }
     await save('epics', stored)
     await refresh()
     return { started: true }
@@ -309,14 +314,14 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli) }: Deps)
     if (!found?.run || !found.ticket.question?.replySupported) return { sent: false, reason: 'This ticket has no question to answer.' }
     const { run, ticket } = found
     const worker = laneOf(run, ticket.number).worker
-    const ask = worker ? asksOf(run, worker).find((a) => a.kind === 'question') : undefined
+    const ask = worker ? currentAsks(run, worker).find((a) => a.kind === 'question') : undefined
     if (!ask || !run.run.coordinator) return { sent: false, reason: 'This ticket has no question to answer.' }
     try {
       await orcaCli(cli, ['orchestration', 'reply', '--id', ask.id, '--body', text, '--from', run.run.coordinator])
     } catch (e) {
       return { sent: false, reason: message(e) }
     }
-    await refresh(true)
+    await refresh()
     return { sent: true }
   })
 

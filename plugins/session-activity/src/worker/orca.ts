@@ -87,14 +87,23 @@ export async function readRun(cli: Cli, run: OrcaRun, terminals: Record<string, 
     terminal: x.terminal ?? null
   }))
   const keyOf = (x: OrcaWorker) => x.dispatchId + (x.live ? '' : ':final')
+  const dispatches: Record<string, OrcaDispatch> = {}
   for (const x of workers) {
-    if (!cache.has(keyOf(x))) cache.set(keyOf(x), dispatchOf(await orca(cli, ['orchestration', 'worker-show', '--dispatch', x.dispatchId, '--full'])))
+    let d = cache.get(keyOf(x))
+    if (!d) {
+      const show = await orca(cli, ['orchestration', 'worker-show', '--dispatch', x.dispatchId, '--full'])
+      d = dispatchOf(show)
+      const status = show?.dispatch?.status
+      // A stopped lane's dispatch can lag its worker; keep its read only once it has settled with its failure.
+      if (x.live || (status !== 'dispatched' && (status !== 'failed' || d.failure))) cache.set(keyOf(x), d)
+    }
+    dispatches[x.dispatchId] = d
   }
   return {
     run,
     tasks: (t.tasks as any[]).map((x) => ({ id: x.id, title: x.task_title ?? '', spec: x.spec ?? '', status: x.status, result: x.result ?? null, dispatchId: x.dispatch_id ?? null })),
     workers,
-    dispatches: Object.fromEntries(workers.map((x) => [x.dispatchId, cache.get(keyOf(x))!])),
+    dispatches,
     asks: asksOf(inbox.messages ?? []),
     terminals
   }

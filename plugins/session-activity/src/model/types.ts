@@ -105,7 +105,7 @@ export type ActivityEvent = { type: ActivityType; epicId: string; ticketId: stri
 
 export type Model = { epics: Epic[]; activity: ActivityEvent[] }
 
-export type StartError = 'invalid_epic' | 'already_running' | 'no_workspace' | 'launch_failed'
+export type StartError = 'invalid_epic' | 'already_running' | 'no_workspace' | 'launch_failed' | 'rate_limited' | 'not_found'
 
 declare module 'orca' {
   interface PluginRequests {
