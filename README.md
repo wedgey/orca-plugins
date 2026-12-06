@@ -13,14 +13,13 @@ Add this repository as a catalog in Orca (it serves `orca-catalog.json` from the
 **Session Activity** or **Command Queue** from the plugin list. Orca installs each plugin from its committed files, so no
 build is needed on your machine.
 
-## Install the orchestrator skill
+## The orchestrator skill
 
-Session Activity's `plugins/session-activity/skill/` folder is the skill that drives its worker. Copy it
-into your agent's skills folder:
-
-```sh
-cp -r plugins/session-activity/skill ~/.claude/skills/session-activity
-```
+Session Activity installs its `run-epic` skill when its worker starts, the same way Orca installs its
+own skills: the file goes to `~/.agents/skills/run-epic/`, with a link in each agent skills folder
+that already exists (such as `~/.claude/skills`). A new plugin version updates the file. If you
+edit the file, the plugin leaves it alone. The Start epic button does not need the skill; it puts
+the same instructions in the prompt.
 
 ## Develop
 

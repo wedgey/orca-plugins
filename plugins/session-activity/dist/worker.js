@@ -1,3 +1,6 @@
+// src/worker.ts
+import { homedir as homedir2 } from "node:os";
+
 // src/worker/start-epic.ts
 var PALETTE_TOAST = "Session Activity: pick an epic in the Session Activity tab.";
 function registerStartEpic(orca2) {
@@ -223,6 +226,7 @@ var nodeCli = (tool, args, options) => runJson(candidates(tool), args, options?.
 
 // src/worker/contract-copy.ts
 var CONTRACT = "# Epic contract\n\nYou are the orchestrator of one epic. The Session Activity panel reads Orca and the task manager to show the owner where every ticket stands, so follow these rules exactly: the panel only sees what they produce.\n\n## Run and tasks\n\n1. Read the epic and its sub-issues. Each sub-issue is one ticket. Read each ticket's \"Blocked by\" links.\n2. Create one run for the epic: `orca orchestration run-create --objective \"<epic link> <epic title>\" --json`. The epic link comes first. One run per epic; never start a second run for the same epic.\n3. Create one task per ticket: `orca orchestration task-create --run <run> --task-title \"#<n> <ticket title>\" --deps '<json array of the task ids it waits on>' --spec-file - --json`. The title starts with `#<n>`, the ticket number. The spec's first line is the planned profile, `profile: <agent> \xB7 <model> \xB7 <effort>`, then the ticket link and what the lane must do.\n4. Pick the profile from the tier table below. Start at most the owner's lane cap of lanes at once (3 unless the owner says otherwise).\n\n| Ticket | Profile |\n|---|---|\n| Mechanical: a rename, a copy change, a config value | `claude \xB7 haiku \xB7 low` |\n| Ordinary: a feature or fix with a clear spec | `claude \xB7 sonnet \xB7 medium` |\n| Hard: design choices left open, many files, a spike | `claude \xB7 opus \xB7 high` |\n\n## Lanes\n\n5. Start each lane when its deps are merged: `orca orchestration worker-start --run <run> --task <task> --agent <agent> --model <model> --effort <effort> --worktree new-top-level --json`, with the profile from its spec line.\n6. Tell every lane to:\n   - work only on its ticket, in its own worktree and branch;\n   - open one PR whose body contains `Closes #<n>` for its ticket, and link it in Orca with `orca worktree set --worktree current --issue <n> --pr <pr number> --json`;\n   - ask with `orca orchestration ask --question \"<question>\" --json` only for a real unknown it cannot settle from the ticket, the code or the repo's rules, then end its turn and wait for the answer;\n   - mark its task done with `orca orchestration task-update` when its PR is merge-ready or merged, or failed with the reason when it cannot finish.\n7. Answer a lane's question yourself when the ticket or the repo settles it. Otherwise leave it for the owner, who answers from the panel.\n\n## Retry and stuck\n\n8. A lane that fails gets one retry, one tier higher: `orca orchestration worker-start --task <task> --retry-of <dispatch id> --agent <agent> --model <model> --effort <effort> --json`. A second failure ends the ticket as failed; do not retry again.\n9. A lane with no activity for 30 minutes is stuck. Read it with `orca orchestration worker-read`; if it waits on something the owner must do, ask the owner, otherwise stop it and retry it as a failure.\n\n## Review and merge\n\n10. Every PR gets a fresh reviewer, a new agent that did not write it. The reviewer posts one PR comment whose first line is `Reviewer: <reviewing|changes requested|approved> \xB7 <N> findings`, and a new comment in that form for every round. The lane fixes the findings and asks for the next round.\n11. A PR is merge-ready when the reviewer approved it and its checks pass. Merge it the way the repo's own rules say (its AGENTS.md, CONTRIBUTING.md or the owner's notes). When they do not allow you to merge, stop at merge-ready and tell the owner which PRs are ready.\n12. The epic is done when every ticket is merged. Close the epic issue only then.\n";
+var SKILL_MD = "---\nname: run-epic\ndescription: Runs one epic as its orchestrator under the Session Activity contract, so the panel can follow every ticket. Use when asked to \"run epic <id or link>\" or to orchestrate a GitHub epic's sub-issues with Orca lanes.\n---\n\n# Epic contract\n\nYou are the orchestrator of one epic. The Session Activity panel reads Orca and the task manager to show the owner where every ticket stands, so follow these rules exactly: the panel only sees what they produce.\n\n## Run and tasks\n\n1. Read the epic and its sub-issues. Each sub-issue is one ticket. Read each ticket's \"Blocked by\" links.\n2. Create one run for the epic: `orca orchestration run-create --objective \"<epic link> <epic title>\" --json`. The epic link comes first. One run per epic; never start a second run for the same epic.\n3. Create one task per ticket: `orca orchestration task-create --run <run> --task-title \"#<n> <ticket title>\" --deps '<json array of the task ids it waits on>' --spec-file - --json`. The title starts with `#<n>`, the ticket number. The spec's first line is the planned profile, `profile: <agent> \xB7 <model> \xB7 <effort>`, then the ticket link and what the lane must do.\n4. Pick the profile from the tier table below. Start at most the owner's lane cap of lanes at once (3 unless the owner says otherwise).\n\n| Ticket | Profile |\n|---|---|\n| Mechanical: a rename, a copy change, a config value | `claude \xB7 haiku \xB7 low` |\n| Ordinary: a feature or fix with a clear spec | `claude \xB7 sonnet \xB7 medium` |\n| Hard: design choices left open, many files, a spike | `claude \xB7 opus \xB7 high` |\n\n## Lanes\n\n5. Start each lane when its deps are merged: `orca orchestration worker-start --run <run> --task <task> --agent <agent> --model <model> --effort <effort> --worktree new-top-level --json`, with the profile from its spec line.\n6. Tell every lane to:\n   - work only on its ticket, in its own worktree and branch;\n   - open one PR whose body contains `Closes #<n>` for its ticket, and link it in Orca with `orca worktree set --worktree current --issue <n> --pr <pr number> --json`;\n   - ask with `orca orchestration ask --question \"<question>\" --json` only for a real unknown it cannot settle from the ticket, the code or the repo's rules, then end its turn and wait for the answer;\n   - mark its task done with `orca orchestration task-update` when its PR is merge-ready or merged, or failed with the reason when it cannot finish.\n7. Answer a lane's question yourself when the ticket or the repo settles it. Otherwise leave it for the owner, who answers from the panel.\n\n## Retry and stuck\n\n8. A lane that fails gets one retry, one tier higher: `orca orchestration worker-start --task <task> --retry-of <dispatch id> --agent <agent> --model <model> --effort <effort> --json`. A second failure ends the ticket as failed; do not retry again.\n9. A lane with no activity for 30 minutes is stuck. Read it with `orca orchestration worker-read`; if it waits on something the owner must do, ask the owner, otherwise stop it and retry it as a failure.\n\n## Review and merge\n\n10. Every PR gets a fresh reviewer, a new agent that did not write it. The reviewer posts one PR comment whose first line is `Reviewer: <reviewing|changes requested|approved> \xB7 <N> findings`, and a new comment in that form for every round. The lane fixes the findings and asks for the next round.\n11. A PR is merge-ready when the reviewer approved it and its checks pass. Merge it the way the repo's own rules say (its AGENTS.md, CONTRIBUTING.md or the owner's notes). When they do not allow you to merge, stop at merge-ready and tell the owner which PRs are ready.\n12. The epic is done when every ticket is merged. Close the epic issue only then.\n";
 
 // src/worker/github.ts
 var EPIC_QUERY = `query($owner: String!, $repo: String!, $n: Int!) {
@@ -838,10 +842,67 @@ function start(orca2, { cli, now, tm = gitHub(cli) }) {
   };
 }
 
+// src/worker/skill-install.ts
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join as join2, relative } from "node:path";
+var NAME = "run-epic";
+var HASH_KEY = "skill.runEpic.sha256";
+var AGENT_SKILL_DIRS = [
+  [".claude", "skills"],
+  [".cursor", "skills"],
+  [".factory", "skills"],
+  [".continue", "skills"],
+  [".trae-cn", "skills"],
+  [".grok", "skills"],
+  [".augment", "skills"],
+  [".zcode", "skills"],
+  [".codebuddy", "skills"],
+  [".kiro", "skills"],
+  [".gemini", "config", "skills"],
+  [".openclaude", "skills"]
+];
+var sha = (text) => createHash("sha256").update(text).digest("hex");
+var present = (path) => {
+  try {
+    lstatSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+};
+async function syncSkill(host, home, text = SKILL_MD) {
+  const dir = join2(home, ".agents", "skills", NAME);
+  const file = join2(dir, "SKILL.md");
+  try {
+    const current = existsSync(file) ? readFileSync(file, "utf8") : null;
+    if (current !== text) {
+      const last = await host.storage.get(HASH_KEY);
+      if (current !== null && sha(current) !== last) {
+        host.log(`run-epic skill: ${file} differs from the copy this plugin wrote, so it stays as it is`);
+        return;
+      }
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(file, text);
+    }
+    await host.storage.set(HASH_KEY, sha(text));
+    for (const segments of AGENT_SKILL_DIRS) {
+      const link = join2(home, ...segments, NAME);
+      if (!existsSync(join2(home, segments[0])) || present(link)) continue;
+      mkdirSync(dirname(link), { recursive: true });
+      if (process.platform === "win32") symlinkSync(dir, link, "junction");
+      else symlinkSync(relative(dirname(link), dir), link, "dir");
+    }
+  } catch (e) {
+    host.log(`run-epic skill: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
 // src/worker.ts
 var app;
 function activate(orca2) {
   app = start(orca2, { cli: nodeCli, now: Date.now });
+  if (!process.env.ORCA_PLUGIN_CHECK_PANELS) void syncSkill(orca2, homedir2());
 }
 function deactivate() {
   app?.stop();
