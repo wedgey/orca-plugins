@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Shoots every scenario in src/panel.check.ts (mock data only: no real repos, runs or agents) at 350 and 220 px, dark and light,
-# then the catalog listing screenshots. Writes .orca/shots/proof/index.html to look through them all.
+# into plugins/session-activity/.orca/shots/proof/ with an index.html, then the catalog listing screenshots into assets/screenshots/.
+# Run `npm run build` first: orca plugin check reads the scenarios from dist/.
 # macOS only: hides Orca while it shoots (scenario shots refuse a visible window) and pads with `sips`.
 # You can run it from Orca's own terminal. macOS may ask once to let your terminal control System Events.
 # Usage: scripts/capture-screenshots.sh [scenario-regex]   e.g. 'start-|reply-'
@@ -10,20 +11,24 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PROOF="$ROOT/.orca/shots/proof"
 OUT="$ROOT/assets/screenshots"
 FILTER="${1:-.}"
-mkdir -p "$PROOF" "$OUT"
 command -v orca >/dev/null || { echo "orca CLI not on PATH" >&2; exit 1; }
 command -v node >/dev/null || { echo "node not on PATH" >&2; exit 1; }
+rm -rf "$PROOF"
+mkdir -p "$PROOF" "$OUT"
 
 echo "Reading the scenario list from orca plugin check..."
+LIST="$(orca plugin check "$ROOT" --json | node -e '
+  let s = ""; process.stdin.on("data", d => (s += d)).on("end", () => {
+    const r = JSON.parse(s).result
+    if (!r.valid) { console.error(JSON.stringify(r.errors, null, 2)); process.exit(1) }
+    const re = new RegExp(process.argv[1])
+    for (const n of new Set(r.panels.map(p => p.scenario))) {
+      if (!/^[a-z0-9-]+$/.test(n)) { console.error("unsafe scenario name: " + n); process.exit(1) }
+      if (re.test(n)) console.log(n)
+    }
+  })' -- "$FILTER")" || { echo "orca plugin check failed (see above)" >&2; exit 1; }
 SCENARIOS=()
-while IFS= read -r s; do SCENARIOS+=("$s"); done < <(
-  orca plugin check "$ROOT" --json | node -e '
-    let s = ""; process.stdin.on("data", d => (s += d)).on("end", () => {
-      const r = JSON.parse(s).result
-      if (!r.valid) { console.error(JSON.stringify(r.errors, null, 2)); process.exit(1) }
-      for (const n of new Set(r.panels.map(p => p.scenario))) if (new RegExp(process.argv[1]).test(n)) console.log(n)
-    })' "$FILTER"
-)
+while IFS= read -r s; do [ -n "$s" ] && SCENARIOS+=("$s"); done <<< "$LIST"
 [ "${#SCENARIOS[@]}" -gt 0 ] || { echo "No scenario matches '$FILTER'" >&2; exit 1; }
 echo "${#SCENARIOS[@]} scenarios, 4 shots each."
 
@@ -34,12 +39,14 @@ orca_visible false
 sleep 1
 
 FAILED=()
-shot() { # scenario theme width out
+ERR="$PROOF/.shot.err"
+shot() { # scenario theme width out [height]
   local res
-  if ! res="$(orca plugin shot "$ROOT" --scenario "$1" --theme "$2" --width "$3" --out "$4" --json 2>&1)"; then
-    FAILED+=("$1 $2 $3"); echo "   FAILED: $res" >&2; return 0
+  rm -f "$4"
+  if ! res="$(orca plugin shot "$ROOT" --scenario "$1" --theme "$2" --width "$3" ${5:+--height "$5"} --out "$4" --json 2>"$ERR")"; then
+    FAILED+=("$1 $2 $3"); echo "   FAILED: $res $(cat "$ERR")" >&2; return 0
   fi
-  if ! node -e 'const r=JSON.parse(process.argv[1]); const x=r.result??r; if (r.ok===false || x.errors?.length || x.settled===false) process.exit(1)' "$res" 2>/dev/null; then
+  if ! node -e 'const r=JSON.parse(process.argv[1]); const x=r.result??r; if (r.ok===false || x.errors?.length || x.settled===false) process.exit(1)' -- "$res" 2>/dev/null; then
     FAILED+=("$1 $2 $3 (errors or not settled)"); echo "   ERRORS: $res" >&2
   fi
 }
@@ -64,10 +71,10 @@ done
 
 # Catalog listing screenshots must be at least 1280x800, so the panel sits centred on a 1920x1200 canvas.
 listing() { # scenario theme bg
-  local panel="$OUT/panel-$1-$2.png" out="$OUT/listing-$1-$2.png"
-  shot "$1" "$2" 350 "$panel"
+  local panel="$PROOF/listing-panel-$1-$2.png" out="$OUT/listing-$1-$2.png"
+  shot "$1" "$2" 560 "$panel" 940
   [ -f "$panel" ] || return 0
-  sips --padToHeightWidth 1200 1920 --padColor "$3" "$panel" --out "$out" >/dev/null
+  sips --padToHeightWidth 1200 1920 --padColor "$3" "$panel" --out "$out" >/dev/null || FAILED+=("listing $1 $2 (sips)")
 }
 if [ "$FILTER" = "." ]; then
   echo "-> listing screenshots"
@@ -80,7 +87,10 @@ fi
 
 echo
 echo "Proof shots: $PROOF (open index.html)"
-[ "$FILTER" = "." ] && echo "Listing shots: $OUT (each listing-*.png must be at most 1536 KB)" && ls -l "$OUT"/listing-*.png
+if [ "$FILTER" = "." ]; then
+  echo "Listing shots: $OUT (each listing-*.png must be at most 1536 KB)"
+  ls -l "$OUT"/listing-*.png || true
+fi
 open "$PROOF/index.html" 2>/dev/null || true
 if [ "${#FAILED[@]}" -gt 0 ]; then
   echo; echo "${#FAILED[@]} shots failed:" >&2; printf '  %s\n' "${FAILED[@]}" >&2; exit 1
