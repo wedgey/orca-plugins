@@ -59,7 +59,8 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
   /** When a lookup that no Orca answered may run again, so a poll does not probe on every tick. */
   const lostUntil = new Map<string, number>()
   const cliFor = (environment: string | null | undefined): Cli =>
-    environment ? (tool, args, options) => cli(tool, tool === 'orca' ? [...args, '--environment', environment] : args, options) : cli
+    environment ? (tool, args, options) => (tool === 'orca' ? cli(tool, [...args, '--environment', environment], options) : cli(tool, args, { ...options, environment })) : cli
+  const tmFor = (environment: string | null | undefined): TaskManager => (environment ? gitHub(cliFor(environment)) : tm)
   let model: Model = { epics: [], activity: [] }
   let posted = ''
   let stopped = false
@@ -155,7 +156,8 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     await Promise.all(
       ids.map(async (id) => {
         try {
-          trackers.set(id, { epic: await tm.epic(id), at: iso() })
+          const env = runs.get(id)?.environment ?? stored[id]?.environment
+          trackers.set(id, { epic: await (env ? within(READ_MS, tmFor(env).epic(id)) : tm.epic(id)), at: iso() })
           ghErrors.delete(id)
         } catch (e) {
           rateLimited ||= e instanceof CliError && e.code === 'rate_limited'
@@ -321,7 +323,8 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
       if (!ws) return { error: 'no_workspace', reason: 'No workspace is focused.' }
       const repo = await repoHere(ws)
       if (!repo) return { error: 'no_workspace', reason: 'The focused workspace is not a GitHub repo.' }
-      return { epics: await tm.openEpics(repo), running: model.epics.filter(isRunning).map((e) => e.id), repo }
+      const env = onThisComputer(ws) ? null : (located.get(ws.workspaceId)?.environment ?? null)
+      return { epics: await tmFor(env).openEpics(repo), running: model.epics.filter(isRunning).map((e) => e.id), repo }
     } catch (e) {
       return { error: e instanceof CliError ? e.code : 'failed', reason: message(e) }
     }
@@ -341,11 +344,25 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
   })
 
   async function startEpic(parsed: { id: string; url: string }, notes: string | undefined): Out<'epic.start'> {
+    let ws: Awaited<ReturnType<typeof focused>> = null
+    try {
+      ws = await focused()
+    } catch {}
+    if (!ws) return { error: 'no_workspace', reason: 'Open a workspace of the epic’s repo first.' }
+    let env: string | null = null
+    if (!onThisComputer(ws)) {
+      // Without its environment, the read would use this computer's gh and GitHub login.
+      try {
+        env = (await where(ws.workspaceId)).environment
+      } catch (e) {
+        return { error: 'no_workspace', reason: message(e) }
+      }
+    }
     let epic: TrackerEpic
     try {
-      epic = await tm.epic(parsed.id)
+      epic = await tmFor(env).epic(parsed.id)
     } catch (e) {
-      return { error: 'invalid_epic', reason: message(e) }
+      return { error: e instanceof CliError && e.code === 'rate_limited' ? 'rate_limited' : 'invalid_epic', reason: message(e) }
     }
     if (!epic.tickets.length) return { error: 'invalid_epic', reason: `${parsed.id} has no sub-issues.` }
     if (model.epics.some((e) => e.id === parsed.id && isRunning(e))) return { error: 'already_running', reason: `${parsed.id} already has an orchestrator.` }
@@ -353,11 +370,6 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     const run = runs.get(parsed.id)
     if (mine?.startedAt && now() - Date.parse(mine.startedAt) < START_GRACE_MS && !(run && run.run.createdAt >= mine.startedAt))
       return { error: 'already_running', reason: `${parsed.id} was started a moment ago.` }
-    let ws: Awaited<ReturnType<typeof focused>> = null
-    try {
-      ws = await focused()
-    } catch {}
-    if (!ws) return { error: 'no_workspace', reason: 'Open a workspace of the epic’s repo first.' }
     const repo = parsed.id.slice(0, parsed.id.lastIndexOf('#'))
     let here: string | null = null
     try {
@@ -378,7 +390,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     }
     trackers.set(parsed.id, { epic, at: iso() })
     ghErrors.delete(parsed.id)
-    stored[parsed.id] = { startedAt: at, startedBy: 'start-epic', ...(mine?.removed ? { removed: mine.removed } : {}) }
+    stored[parsed.id] = { startedAt: at, startedBy: 'start-epic', ...(mine?.removed ? { removed: mine.removed } : {}), ...(env ? { environment: env } : {}) }
     await save('epics', stored)
     await refresh()
     return { started: true }

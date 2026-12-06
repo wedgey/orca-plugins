@@ -267,8 +267,10 @@ test('epic.start launches in a workspace on another computer without reading its
 
 test('epic.start on another computer keeps the reason when Orca fails', async () => {
   const answers = { ...onSsh('github:acme/app'), 'orca worktree show': { ok: false, error: { message: 'unknown worktree' } } }
-  const { w } = await mount(answers, { results: { ...sshWorkspace, 'agent.launch': { terminalId: 'term_new' } } })
+  const { w, cli } = await mount(answers, { results: { ...sshWorkspace, 'agent.launch': { terminalId: 'term_new' } } })
+  const before = cli.calls.length
   assert.deepEqual(await w.request('epic.start', { epicId: EPIC_URL }), { error: 'no_workspace', reason: 'unknown worktree' })
+  assert.ok(!cli.calls.slice(before).some((c) => c[0] === 'gh'))
   assert.deepEqual(w.refusals, [])
   await w.deactivate()
 })
@@ -346,6 +348,39 @@ test('a devcontainer that stops answering keeps its run and shows its error, pol
   assert.equal(epic.hasOrchestrator, true)
   assert.equal(ticketOf(model).state, 'Needs you')
   assert.deepEqual(epic.readError, { source: 'orca', message: 'connection lost' })
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+const ghVia = (cli: { calls: string[][]; via: (string | null)[] }) => cli.calls.flatMap((c, i) => (c[0] === 'gh' ? [cli.via[i]] : []))
+
+test('every GitHub read for a devcontainer run goes through that environment', async () => {
+  const { w, cli } = await mount(runIn('env_dev'), { results: sshWorkspace })
+  assert.equal(((await w.request('epics.open', {})) as { repo: string }).repo, 'acme/app')
+  await w.request('epics.refresh', {})
+  const open = cli.calls.findIndex((c) => c.join(' ').startsWith(OPEN_EPICS))
+  assert.equal(cli.via[open], 'env_dev')
+  assert.deepEqual([...new Set(ghVia(cli))], ['env_dev'])
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+test('a workspace on this computer runs every GitHub read here', async () => {
+  const { w, cli } = await mount(recorded(), { results: { ...workspace, 'agent.launch': { terminalId: 'term_new' } } })
+  assert.equal(((await w.request('epics.open', {})) as { repo: string }).repo, 'acme/app')
+  await w.request('epic.start', { epicId: EPIC_URL })
+  await w.request('epics.refresh', {})
+  assert.ok(cli.calls.some((c) => c.join(' ').startsWith(OPEN_EPICS)))
+  assert.deepEqual([...new Set(ghVia(cli))], [null])
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+test('an epic started in a devcontainer reads GitHub there, also when it has no run yet', async () => {
+  const { w, cli } = await mount(runIn('nowhere'), { results: { ...sshWorkspace, 'agent.launch': { terminalId: 'term_new' } } })
+  assert.deepEqual(await w.request('epic.start', { epicId: EPIC_URL }), { started: true })
+  await w.request('epics.refresh', {})
+  assert.deepEqual([...new Set(ghVia(cli))], ['env_dev'])
   assert.deepEqual(w.refusals, [])
   await w.deactivate()
 })
