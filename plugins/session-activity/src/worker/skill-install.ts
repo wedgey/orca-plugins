@@ -55,7 +55,9 @@ export async function syncSkill(host: SkillHost, home?: string, text = SKILL_MD,
     const file = join(dir, 'SKILL.md')
     const current = existsSync(file) ? readFileSync(file, 'utf8') : null
     if (current !== text) {
-      const foreign = current === null ? existsSync(dir) && readdirSync(dir).some((f) => f !== 'SKILL.md.tmp') : sha(current) !== (await host.storage.get(HASH_KEY))
+      // A stored hash means this plugin owns the folder, even when the person added a file and remove kept it.
+      const stored = await host.storage.get(HASH_KEY)
+      const foreign = current === null ? stored == null && existsSync(dir) && readdirSync(dir).some((f) => f !== 'SKILL.md.tmp') : sha(current) !== stored
       if (foreign) {
         host.log(`run-epic skill: ${dir} is not the copy this plugin wrote, so it stays as it is`)
         return

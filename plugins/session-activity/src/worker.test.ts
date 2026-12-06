@@ -1,10 +1,20 @@
-import { existsSync, mkdirSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, lstatSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { assert, mountWorker, test } from 'orca/testing'
+import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import * as worker from './worker'
 import { withTempHome } from './worker/temp-home'
 
 const skillIn = (home: string) => join(home, '.agents', 'skills', 'run-epic', 'SKILL.md')
+const linkIn = (home: string) => join(home, '.claude', 'skills', 'run-epic')
+const present = (path: string) => {
+  try {
+    lstatSync(path)
+    return true
+  } catch {
+    return false
+  }
+}
 const settle = async (done: () => boolean) => {
   for (let i = 0; i < 50 && !done(); i++) await new Promise((r) => setTimeout(r, 10))
 }
@@ -20,17 +30,20 @@ test('the worker activates and installs the run-epic skill', () =>
     await new Promise((r) => setTimeout(r, 20))
     assert.deepEqual(w.refusals, [])
     await w.deactivate()
-    assert.equal(existsSync(skillIn(home)), false)
-    assert.equal(existsSync(join(home, '.claude', 'skills', 'run-epic')), false)
+    assert.equal(present(skillIn(home)), false)
+    assert.equal(present(linkIn(home)), false)
   }))
 
-test('a worker stopped at once removes the skill it was still installing', () =>
+test('a worker stopped at once waits for the install, then removes the skill', () =>
   withTempHome(async (home) => {
     mkdirSync(join(home, '.claude'))
-    const w = await mountWorker(worker)
+    mkdirSync(join(home, '.agents', 'skills', 'run-epic'), { recursive: true })
+    writeFileSync(skillIn(home), 'old')
+    const oldHash = createHash('sha256').update('old').digest('hex')
+    const w = await mountWorker(worker, { host: mockHost({ storage: { 'skill.runEpic.sha256': oldHash } }) })
     await w.deactivate()
-    assert.equal(existsSync(skillIn(home)), false)
-    assert.equal(existsSync(join(home, '.claude', 'skills', 'run-epic')), false)
+    assert.equal(present(skillIn(home)), false)
+    assert.equal(present(linkIn(home)), false)
   }))
 
 test('under orca plugin check the worker installs nothing', () =>

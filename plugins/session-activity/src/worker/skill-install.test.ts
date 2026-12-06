@@ -178,6 +178,28 @@ test('remove keeps other files in the skill folder', async () => {
   assert.equal(readFileSync(join(skillDir(home), 'notes.md'), 'utf8'), 'mine')
 })
 
+test('after remove kept another file, the next start installs the skill again', async () => {
+  const home = newHome('.claude')
+  const { host, logs } = fakeHost()
+  await syncSkill(host, home, SKILL_MD, noEnv)
+  writeFileSync(join(skillDir(home), '.DS_Store'), '')
+  removeSkill(host, home, SKILL_MD, noEnv)
+  await syncSkill(host, home, SKILL_MD, noEnv)
+  assert.equal(readFileSync(skillFile(home), 'utf8'), SKILL_MD)
+  assert.equal(readFileSync(join(home, '.claude', 'skills', 'run-epic', 'SKILL.md'), 'utf8'), SKILL_MD)
+  assert.deepEqual(logs, [])
+})
+
+test('remove keeps an agent link named run-epic that points at another skill', async () => {
+  const home = newHome('.claude/skills', 'elsewhere')
+  writeFileSync(join(home, 'elsewhere', 'SKILL.md'), 'theirs')
+  symlinkSync(join(home, 'elsewhere'), join(home, '.claude', 'skills', 'run-epic'), 'dir')
+  await syncSkill(fakeHost().host, home, SKILL_MD, noEnv)
+  removeSkill(fakeHost().host, home, SKILL_MD, noEnv)
+  assert.equal(readFileSync(join(home, '.claude', 'skills', 'run-epic', 'SKILL.md'), 'utf8'), 'theirs')
+  assert.equal(existsSync(skillDir(home)), false)
+})
+
 test('remove with nothing installed does nothing', () => {
   const { host, logs } = fakeHost()
   removeSkill(host, newHome('.claude'), SKILL_MD, noEnv)
