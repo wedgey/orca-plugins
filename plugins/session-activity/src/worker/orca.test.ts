@@ -47,7 +47,8 @@ test('recorded: a run reads its task, its asking lane with the launch profile, a
   assert.deepEqual(state.dispatches[DISPATCH], {
     profile: { agent: 'claude', model: 'claude-haiku-4-5', effort: 'low' },
     dispatchedAt: '2026-12-06T01:35:54.000Z',
-    paneKey: '9af2319b-237c-4ee8-a2f0-c76aa4f05283:c351512b-95f2-4eaf-97a9-4c9c2cfd2efc'
+    paneKey: '9af2319b-237c-4ee8-a2f0-c76aa4f05283:c351512b-95f2-4eaf-97a9-4c9c2cfd2efc',
+    failure: null
   })
   const question = state.asks.find((a) => a.kind === 'question')
   assert.deepEqual(question, { kind: 'question', id: 'msg_9f6afae3772d', dispatchId: DISPATCH, text: 'spike18: did this question reach the coordinator?', at: '2026-12-06T01:38:25.000Z' })
@@ -60,10 +61,21 @@ test('recorded: a run reads its task, its asking lane with the launch profile, a
   assert.equal(cli.calls.filter((c) => c[2] === 'worker-show').length, 1, 'worker-show runs once per dispatch')
 })
 
-test('recorded: a stopped lane is not live', async () => {
-  const cli = recorded('orca-worker-list-stopped.json')
-  const [run] = await readRuns(cli)
-  const state = await readRun(cli, run, {}, new Map())
+test('recorded: a stopped lane is not live, and its worker-show is read again for its failure', async () => {
+  const live = recorded()
+  const [run] = await readRuns(live)
+  const cache = new Map<string, OrcaDispatch>()
+  await readRun(live, run, {}, cache)
+  const stopped = fakeCli({
+    'orca orchestration task-list': fixture('orca-task-list-full.json'),
+    'orca orchestration worker-list': fixture('orca-worker-list-stopped.json'),
+    'orca orchestration inbox': fixture('orca-inbox.json'),
+    'orca orchestration worker-show': fixture('orca-worker-show-stopped.json')
+  })
+  const state = await readRun(stopped, run, {}, cache)
   assert.equal(state.workers[0].live, false)
   assert.deepEqual(state.workers[0].attention, [])
+  assert.equal(state.dispatches[state.workers[0].dispatchId].failure, 'stopped')
+  await readRun(stopped, run, {}, cache)
+  assert.equal(stopped.calls.filter((c) => c[2] === 'worker-show').length, 1, 'a stopped dispatch is read once more, then kept')
 })

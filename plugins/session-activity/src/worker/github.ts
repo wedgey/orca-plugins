@@ -13,6 +13,8 @@ export interface TaskManager {
   /** The epic id (`owner/repo#11`) and link for an id or a link, or null when it is not this manager's. */
   parse(idOrUrl: string): { id: string; url: string } | null
   epic(id: string): Promise<TrackerEpic>
+  /** The repo at `cwd`, in the epic id's form (`owner/repo`). */
+  repoOf(cwd: string): Promise<string>
   /** Open issues with sub-issues in the repo at `cwd`. */
   openEpics(cwd: string): Promise<OpenEpic[]>
 }
@@ -73,7 +75,7 @@ type GhPr = {
   createdAt: string
   headRefName: string
   reviewDecision: 'APPROVED' | 'CHANGES_REQUESTED' | 'REVIEW_REQUIRED' | null
-  reviews: Node<{ body: string; submittedAt: string }>
+  reviews: Node<{ body: string; submittedAt: string | null }>
   comments: Node<{ body: string; createdAt: string }>
   commits: Node<{ commit: { statusCheckRollup: { contexts: Node<GhContext> } | null } }>
 }
@@ -99,7 +101,9 @@ export function verdictOf(pr: Pick<GhPr, 'reviews' | 'comments'>): Verdict | nul
   const posts = [
     ...pr.reviews.nodes.map((r) => ({ body: r.body, at: r.submittedAt })),
     ...pr.comments.nodes.map((c) => ({ body: c.body, at: c.createdAt }))
-  ].sort((a, b) => b.at.localeCompare(a.at))
+  ]
+    .filter((p): p is { body: string; at: string } => !!p.at)
+    .sort((a, b) => b.at.localeCompare(a.at))
   for (const p of posts) {
     const m = VERDICT.exec(p.body ?? '')
     if (m) return { state: m[1] as Verdict['state'], findings: m[2] ? Number(m[2]) : null }
@@ -147,6 +151,7 @@ export function parseEpic(res: GhEpicResponse): TrackerEpic {
 }
 
 export function gitHub(cli: Cli): TaskManager {
+  const repoOf = async (cwd: string) => ((await cli('gh', ['repo', 'view', '--json', 'nameWithOwner'], { cwd })) as { nameWithOwner: string }).nameWithOwner
   return {
     kind: 'github',
     parse: (s) => {
@@ -156,13 +161,14 @@ export function gitHub(cli: Cli): TaskManager {
     async epic(id) {
       const p = parseGitHubIssue(id)
       if (!p) throw new Error(`Not a GitHub issue: ${id}`)
-      const args = ['api', 'graphql', '-f', `query=${EPIC_QUERY}`, '-F', `owner=${p.owner}`, '-F', `repo=${p.repo}`, '-F', `n=${p.n}`]
+      const args = ['api', 'graphql', '-f', `query=${EPIC_QUERY}`, '-f', `owner=${p.owner}`, '-f', `repo=${p.repo}`, '-F', `n=${p.n}`]
       return parseEpic((await cli('gh', args)) as GhEpicResponse)
     },
+    repoOf,
     async openEpics(cwd) {
-      const { nameWithOwner } = (await cli('gh', ['repo', 'view', '--json', 'nameWithOwner'], { cwd })) as { nameWithOwner: string }
+      const nameWithOwner = await repoOf(cwd)
       const [owner, repo] = nameWithOwner.split('/')
-      const res = (await cli('gh', ['api', 'graphql', '-f', `query=${OPEN_EPICS_QUERY}`, '-F', `owner=${owner}`, '-F', `repo=${repo}`])) as Gql<{
+      const res = (await cli('gh', ['api', 'graphql', '-f', `query=${OPEN_EPICS_QUERY}`, '-f', `owner=${owner}`, '-f', `repo=${repo}`])) as Gql<{
         repository: { issues: Node<{ number: number; title: string; url: string; subIssuesSummary: { total: number } }> }
       }>
       if (res.errors?.length) throw new Error(res.errors[0].message)

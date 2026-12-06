@@ -17,13 +17,13 @@
         "activeLanes": 0,
         "cap": 3
       },
-      "startedAt": "2026-12-06T03:37:52.326Z",
+      "startedAt": "2026-12-06T03:54:38.882Z",
       "startedBy": "prompt",
       "hasOrchestrator": false,
       "end": "running",
       "mergeReadyPrs": [],
       "failed": null,
-      "lastReadAt": "2026-12-06T03:37:53.402Z",
+      "lastReadAt": "2026-12-06T03:54:39.732Z",
       "readError": null,
       "tickets": [
         {
@@ -37,7 +37,8 @@
           "retry": {
             "count": 0,
             "max": 1,
-            "firstProfile": null
+            "firstProfile": null,
+            "firstError": null
           },
           "prs": [],
           "verdict": null,
@@ -49,6 +50,7 @@
           "lastActivityAt": null,
           "error": null,
           "hasSession": false,
+          "holdsLane": false,
           "question": null
         },
         {
@@ -62,7 +64,8 @@
           "retry": {
             "count": 0,
             "max": 1,
-            "firstProfile": null
+            "firstProfile": null,
+            "firstError": null
           },
           "prs": [],
           "verdict": null,
@@ -74,6 +77,7 @@
           "lastActivityAt": null,
           "error": null,
           "hasSession": false,
+          "holdsLane": false,
           "question": null
         },
         {
@@ -87,7 +91,8 @@
           "retry": {
             "count": 0,
             "max": 1,
-            "firstProfile": null
+            "firstProfile": null,
+            "firstError": null
           },
           "prs": [],
           "verdict": null,
@@ -99,6 +104,7 @@
           "lastActivityAt": null,
           "error": null,
           "hasSession": false,
+          "holdsLane": false,
           "question": null
         },
         {
@@ -112,7 +118,8 @@
           "retry": {
             "count": 0,
             "max": 1,
-            "firstProfile": null
+            "firstProfile": null,
+            "firstError": null
           },
           "prs": [],
           "verdict": null,
@@ -124,6 +131,7 @@
           "lastActivityAt": null,
           "error": null,
           "hasSession": false,
+          "holdsLane": false,
           "question": null
         },
         {
@@ -137,7 +145,8 @@
           "retry": {
             "count": 0,
             "max": 1,
-            "firstProfile": null
+            "firstProfile": null,
+            "firstError": null
           },
           "prs": [],
           "verdict": null,
@@ -149,6 +158,7 @@
           "lastActivityAt": null,
           "error": null,
           "hasSession": false,
+          "holdsLane": false,
           "question": null
         },
         {
@@ -162,7 +172,8 @@
           "retry": {
             "count": 0,
             "max": 1,
-            "firstProfile": null
+            "firstProfile": null,
+            "firstError": null
           },
           "prs": [],
           "verdict": null,
@@ -174,6 +185,7 @@
           "lastActivityAt": null,
           "error": null,
           "hasSession": false,
+          "holdsLane": false,
           "question": null
         },
         {
@@ -187,7 +199,8 @@
           "retry": {
             "count": 0,
             "max": 1,
-            "firstProfile": null
+            "firstProfile": null,
+            "firstError": null
           },
           "prs": [
             {
@@ -210,6 +223,7 @@
           "lastActivityAt": null,
           "error": null,
           "hasSession": false,
+          "holdsLane": false,
           "question": null
         },
         {
@@ -223,7 +237,8 @@
           "retry": {
             "count": 0,
             "max": 1,
-            "firstProfile": null
+            "firstProfile": null,
+            "firstError": null
           },
           "prs": [
             {
@@ -246,6 +261,7 @@
           "lastActivityAt": null,
           "error": null,
           "hasSession": false,
+          "holdsLane": false,
           "question": null
         },
         {
@@ -253,22 +269,37 @@
           "number": 20,
           "title": "Worker data path: epic state, requests and pushes for the panel and status bar",
           "url": "https://github.com/wedgey/orca-plugins/issues/20",
-          "state": "Queued",
+          "state": "PR open",
           "profile": null,
           "planned": false,
           "retry": {
             "count": 0,
             "max": 1,
-            "firstProfile": null
+            "firstProfile": null,
+            "firstError": null
           },
-          "prs": [],
+          "prs": [
+            {
+              "number": 23,
+              "url": "https://github.com/wedgey/orca-plugins/pull/23",
+              "state": "Open",
+              "checks": {
+                "done": 0,
+                "total": 0,
+                "failing": 0,
+                "running": false
+              },
+              "review": null
+            }
+          ],
           "verdict": null,
           "blockers": [],
-          "branch": null,
+          "branch": "feat/20-worker-data-path",
           "startedAt": null,
           "lastActivityAt": null,
           "error": null,
           "hasSession": false,
+          "holdsLane": false,
           "question": null
         }
       ]
@@ -279,7 +310,7 @@
       "type": "Epic started",
       "epicId": "wedgey/orca-plugins#11",
       "ticketId": null,
-      "at": "2026-12-06T03:37:52.326Z"
+      "at": "2026-12-06T03:54:38.882Z"
     }
   ]
 }

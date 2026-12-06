@@ -1,6 +1,6 @@
 import { assert, test } from 'orca/testing'
 import { fakeCli, fixture } from './fixtures'
-import { EPIC_QUERY, gitHub, parseEpic, parseGitHubIssue } from './github'
+import { EPIC_QUERY, gitHub, parseEpic, parseGitHubIssue, verdictOf } from './github'
 
 test('parses an issue URL and an owner/repo#n id to the same epic', () => {
   const want = { owner: 'wedgey', repo: 'orca-plugins', n: 11, id: 'wedgey/orca-plugins#11', url: 'https://github.com/wedgey/orca-plugins/issues/11' }
@@ -14,7 +14,7 @@ test('recorded: epic #11 reads its sub-issues, closed blockers dropped and close
   const cli = fakeCli({ 'gh api graphql': fixture('gh-epic-11.json') })
   const epic = await gitHub(cli).epic('https://github.com/wedgey/orca-plugins/issues/11')
   assert.deepEqual(cli.calls[0].slice(0, 5), ['gh', 'api', 'graphql', '-f', `query=${EPIC_QUERY}`])
-  assert.deepEqual(cli.calls[0].slice(5), ['-F', 'owner=wedgey', '-F', 'repo=orca-plugins', '-F', 'n=11'])
+  assert.deepEqual(cli.calls[0].slice(5), ['-f', 'owner=wedgey', '-f', 'repo=orca-plugins', '-F', 'n=11'])
   assert.equal(epic.id, 'wedgey/orca-plugins#11')
   assert.equal(epic.kind, 'github')
   assert.deepEqual(epic.tickets.map((t) => t.number), [12, 13, 14, 15, 16, 17, 18, 19, 20])
@@ -43,6 +43,14 @@ test('hand-written: PR state, checks, review decision and the Reviewer line', ()
   assert.deepEqual(t4.blockers, ['acme/app#1'])
 })
 
+test('a pending review with no submittedAt is skipped, not sorted', () => {
+  const pr = {
+    reviews: { nodes: [{ body: 'Reviewer: approved', submittedAt: null }, { body: 'Reviewer: changes requested · 2 findings', submittedAt: '2026-12-01T10:00:00Z' }] },
+    comments: { nodes: [{ body: 'Reviewer: reviewing', createdAt: '2026-12-01T09:00:00Z' }] }
+  }
+  assert.deepEqual(verdictOf(pr), { state: 'changes requested', findings: 2 })
+})
+
 test('a GraphQL error or a missing issue throws', () => {
   assert.throws(() => parseEpic({ errors: [{ message: 'Could not resolve to an Issue' }] } as any), /Could not resolve/)
   assert.throws(() => parseEpic({ data: { repository: { issue: null } } } as any), /not found/)
@@ -57,4 +65,6 @@ test('openEpics lists only issues with sub-issues, in the workspace repo', async
     ] } } } }
   })
   assert.deepEqual(await gitHub(cli).openEpics('/repo'), [{ id: 'wedgey/orca-plugins#11', title: 'Epic', ticketCount: 9 }])
+  assert.deepEqual(cli.calls.at(-1)!.slice(-4), ['-f', 'owner=wedgey', '-f', 'repo=orca-plugins'], 'a numeric-looking name stays a string')
+  assert.equal(await gitHub(cli).repoOf('/repo'), 'wedgey/orca-plugins')
 })

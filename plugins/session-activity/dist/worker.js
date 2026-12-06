@@ -36,7 +36,6 @@ function diffActivity(prev, epics, at) {
 var appendActivity = (log, events) => [...events, ...log].slice(0, MAX_EVENTS);
 
 // src/model/count.ts
-var ACTIVE_STATES = ["Running", "Needs you", "In review"];
 function countEpic(tickets, cap) {
   const n = (s) => tickets.filter((t) => t.state === s).length;
   return {
@@ -46,7 +45,7 @@ function countEpic(tickets, cap) {
     needsYou: n("Needs you"),
     stuck: n("Stuck"),
     failed: n("Failed"),
-    activeLanes: tickets.filter((t) => ACTIVE_STATES.includes(t.state)).length,
+    activeLanes: tickets.filter((t) => t.holdsLane).length,
     cap
   };
 }
@@ -61,13 +60,14 @@ var plannedProfile = (spec) => {
   const m = PROFILE_LINE.exec(spec);
   return m ? { agent: m[1], model: m[2], effort: m[3] } : null;
 };
-function laneState({ ticket, task, live, needsYou, idleMs }) {
+function laneState({ ticket, task, tries, live, needsYou, idleMs }) {
   if (!ticket.open || ticket.prs.some((p) => p.state === "Merged")) return "Merged";
-  if (task?.status === "failed") return "Failed";
+  if (task?.status === "failed" && tries > MAX_RETRIES) return "Failed";
   if (needsYou) return "Needs you";
+  if (live && idleMs !== null && idleMs > STUCK_MS) return "Stuck";
   const pr = ticket.prs.find((p) => p.state === "Open" || p.state === "Draft");
   if (pr?.state === "Open") return reviewState(pr);
-  if (live) return idleMs !== null && idleMs > STUCK_MS ? "Stuck" : "Running";
+  if (live) return "Running";
   if (pr) return "PR open";
   return ticket.blockers.length ? "Blocked" : "Queued";
 }
@@ -78,9 +78,10 @@ function reviewState(pr) {
   const inReview = pr.verdict ? pr.verdict.state !== "approved" : pr.review === "Changes requested";
   return inReview ? "In review" : "PR open";
 }
-function questionOf(run2, dispatchIds, worker) {
-  const mine = run2.asks.filter((a) => dispatchIds.has(a.dispatchId)).sort((a, b) => b.at.localeCompare(a.at));
-  if (worker?.attention.includes("input")) {
+var asksOf = (run2, worker) => run2.asks.filter((a) => a.dispatchId === worker.dispatchId).sort((a, b) => b.at.localeCompare(a.at));
+function questionOf(run2, worker) {
+  const mine = asksOf(run2, worker);
+  if (worker.attention.includes("input")) {
     const q = mine.find((a) => a.kind === "question");
     if (q) return { text: q.text, askedAt: q.at, replySupported: run2.run.coordinator !== null };
   }
@@ -99,14 +100,16 @@ function laneOf(run2, n) {
   const worker = tries.find((w) => w.dispatchId === task?.dispatchId) ?? tries.at(-1) ?? null;
   return { task, tries, worker };
 }
-function buildTicket(t, run2, now) {
+function buildTicket(t, run2, sessions, now) {
   const { task, tries, worker } = run2 ? laneOf(run2, t.number) : { task: null, tries: [], worker: null };
   const at = (w) => run2?.dispatches[w.dispatchId]?.dispatchedAt ?? "";
   const dispatch = worker && run2?.dispatches[worker.dispatchId];
-  const question = run2 && task ? questionOf(run2, new Set(tries.map((w) => w.dispatchId)), worker ?? void 0) : null;
+  const question = run2 && worker ? questionOf(run2, worker) : null;
   const lastOut = run2 && worker ? lastActivity(run2, worker) : null;
   const planned = task ? plannedProfile(task.spec) : null;
-  const state = laneState({ ticket: t, task, live: !!worker?.live, needsYou: !!question, idleMs: lastOut === null ? null : now - lastOut });
+  const state = laneState({ ticket: t, task, tries: tries.length, live: !!worker?.live, needsYou: !!question, idleMs: lastOut === null ? null : now - lastOut });
+  const firstFailed = tries.length > 1 || tries.length === 1 && task?.status === "failed";
+  const firstError = firstFailed ? run2?.dispatches[tries[0].dispatchId]?.failure ?? (tries.length === 1 ? task?.result : null) ?? "Failed" : null;
   return {
     id: t.id,
     number: t.number,
@@ -118,7 +121,8 @@ function buildTicket(t, run2, now) {
     retry: {
       count: Math.max(0, tries.length - 1),
       max: MAX_RETRIES,
-      firstProfile: tries.length > 1 ? run2?.dispatches[tries[0].dispatchId]?.profile ?? null : null
+      firstProfile: tries.length > 1 ? run2?.dispatches[tries[0].dispatchId]?.profile ?? null : null,
+      firstError
     },
     prs: t.prs.map(({ number, url, state: state2, checks, review }) => ({ number, url, state: state2, checks, review })),
     verdict: t.prs.find((p) => p.verdict)?.verdict ?? null,
@@ -126,13 +130,14 @@ function buildTicket(t, run2, now) {
     branch: t.prs[0]?.branch ?? null,
     startedAt: tries[0] ? at(tries[0]) || null : null,
     lastActivityAt: lastOut ? new Date(lastOut).toISOString() : null,
-    error: task?.status === "failed" ? task.result || "Failed" : null,
-    hasSession: !!worker,
+    error: state === "Failed" ? task?.result || "Failed" : null,
+    hasSession: !!worker && (!!worker.terminal && worker.terminal in run2.terminals || !!dispatch?.paneKey && sessions.has(dispatch.paneKey)),
+    holdsLane: !!worker?.live,
     question
   };
 }
-function buildEpic({ tracker, run: run2, stored, now, cap, lastReadAt, readError }) {
-  const tickets = tracker.tickets.map((t) => buildTicket(t, run2, now));
+function buildEpic({ tracker, run: run2, stored, sessions, now, cap, lastReadAt, readError }) {
+  const tickets = tracker.tickets.map((t) => buildTicket(t, run2, sessions, now));
   const counts = countEpic(tickets, cap);
   const hasOrchestrator = !!run2?.run.coordinator && run2.run.coordinator in run2.terminals;
   const mergeReady = tickets.filter((t) => t.state === "Merge-ready");
@@ -257,7 +262,7 @@ function verdictOf(pr) {
   const posts = [
     ...pr.reviews.nodes.map((r) => ({ body: r.body, at: r.submittedAt })),
     ...pr.comments.nodes.map((c) => ({ body: c.body, at: c.createdAt }))
-  ].sort((a, b) => b.at.localeCompare(a.at));
+  ].filter((p) => !!p.at).sort((a, b) => b.at.localeCompare(a.at));
   for (const p of posts) {
     const m = VERDICT.exec(p.body ?? "");
     if (m) return { state: m[1], findings: m[2] ? Number(m[2]) : null };
@@ -300,6 +305,7 @@ function parseEpic(res) {
   };
 }
 function gitHub(cli) {
+  const repoOf = async (cwd) => (await cli("gh", ["repo", "view", "--json", "nameWithOwner"], { cwd })).nameWithOwner;
   return {
     kind: "github",
     parse: (s) => {
@@ -309,13 +315,14 @@ function gitHub(cli) {
     async epic(id) {
       const p = parseGitHubIssue(id);
       if (!p) throw new Error(`Not a GitHub issue: ${id}`);
-      const args = ["api", "graphql", "-f", `query=${EPIC_QUERY}`, "-F", `owner=${p.owner}`, "-F", `repo=${p.repo}`, "-F", `n=${p.n}`];
+      const args = ["api", "graphql", "-f", `query=${EPIC_QUERY}`, "-f", `owner=${p.owner}`, "-f", `repo=${p.repo}`, "-F", `n=${p.n}`];
       return parseEpic(await cli("gh", args));
     },
+    repoOf,
     async openEpics(cwd) {
-      const { nameWithOwner } = await cli("gh", ["repo", "view", "--json", "nameWithOwner"], { cwd });
+      const nameWithOwner = await repoOf(cwd);
       const [owner, repo] = nameWithOwner.split("/");
-      const res = await cli("gh", ["api", "graphql", "-f", `query=${OPEN_EPICS_QUERY}`, "-F", `owner=${owner}`, "-F", `repo=${repo}`]);
+      const res = await cli("gh", ["api", "graphql", "-f", `query=${OPEN_EPICS_QUERY}`, "-f", `owner=${owner}`, "-f", `repo=${repo}`]);
       if (res.errors?.length) throw new Error(res.errors[0].message);
       return (res.data?.repository.issues.nodes ?? []).filter((i) => i.subIssuesSummary.total > 0).map((i) => ({ id: `${nameWithOwner}#${i.number}`, title: i.title, ticketCount: i.subIssuesSummary.total }));
     }
@@ -344,7 +351,7 @@ var parseJson = (s) => {
     return {};
   }
 };
-function asksOf(messages) {
+function asksOf2(messages) {
   return messages.flatMap((m) => {
     const p = parseJson(m.payload);
     const at = isoOf(m.created_at);
@@ -362,7 +369,8 @@ function dispatchOf(show) {
   return {
     profile: e?.agent ? { agent: e.agent, model: e.model ?? null, effort: e.effort ?? null } : null,
     dispatchedAt: isoOf(show?.dispatch?.dispatchedAt),
-    paneKey: show?.dispatch?.assigneePaneKey ?? null
+    paneKey: show?.dispatch?.assigneePaneKey ?? null,
+    failure: show?.dispatch?.lastFailure ?? show?.dispatch?.terminationReason ?? null
   };
 }
 async function readRun(cli, run2, terminals, cache) {
@@ -379,25 +387,27 @@ async function readRun(cli, run2, terminals, cache) {
     attention: x.attention ?? [],
     terminal: x.terminal ?? null
   }));
+  const keyOf = (x) => x.dispatchId + (x.live ? "" : ":final");
   for (const x of workers) {
-    if (!cache.has(x.dispatchId)) cache.set(x.dispatchId, dispatchOf(await orca(cli, ["orchestration", "worker-show", "--dispatch", x.dispatchId, "--full"])));
+    if (!cache.has(keyOf(x))) cache.set(keyOf(x), dispatchOf(await orca(cli, ["orchestration", "worker-show", "--dispatch", x.dispatchId, "--full"])));
   }
   return {
     run: run2,
     tasks: t.tasks.map((x) => ({ id: x.id, title: x.task_title ?? "", spec: x.spec ?? "", status: x.status, result: x.result ?? null, dispatchId: x.dispatch_id ?? null })),
     workers,
-    dispatches: Object.fromEntries(workers.map((x) => [x.dispatchId, cache.get(x.dispatchId)])),
-    asks: asksOf(inbox.messages ?? []),
+    dispatches: Object.fromEntries(workers.map((x) => [x.dispatchId, cache.get(keyOf(x))])),
+    asks: asksOf2(inbox.messages ?? []),
     terminals
   };
 }
 
 // src/worker/app.ts
 var POLL_MS = 3e4;
-var GITHUB_MS = 6e4;
+var GITHUB_MS = 3e4;
 var MAX_POLL_MS = 48e4;
 var DEFAULT_CAP = 3;
 var MAX_SESSIONS = 100;
+var START_GRACE_MS = 10 * 6e4;
 var nextDelay = (current, rateLimited) => rateLimited ? Math.min(current * 2, MAX_POLL_MS) : GITHUB_MS;
 var promptFor = (url, { skill, cap, notes }) => [skill && `Load skill ${skill} first.`, CONTRACT.trim(), `Epic: ${url}`, `Lane cap: ${cap}`, notes?.trim() && `Notes:
 ${notes.trim()}`].filter(Boolean).join("\n\n");
@@ -460,6 +470,7 @@ function start(orca2, { cli, now, tm = gitHub(cli) }) {
         const id = r.objective.split(/\s+/).map((w) => tm.parse(w)?.id).find(Boolean);
         if (id && (!newest.has(id) || newest.get(id).createdAt < r.createdAt)) newest.set(id, r);
       }
+      for (const [id, r] of newest) if (stored[id]?.removed && r.createdAt <= stored[id].removed) newest.delete(id);
       const read = await Promise.all([...newest].map(async ([id, r]) => [id, await readRun(cli, r, terminals, dispatchCache)]));
       runs.clear();
       for (const [id, state] of read) runs.set(id, state);
@@ -470,7 +481,7 @@ function start(orca2, { cli, now, tm = gitHub(cli) }) {
   }
   async function readGitHub(ids, all) {
     const t = now();
-    if (!all && t < ghNext) ids = ids.filter((id) => !trackers.has(id));
+    if (!all && t < ghNext) ids = ids.filter((id) => !trackers.has(id) && !ghErrors.has(id));
     if (!ids.length) return;
     let rateLimited = false;
     await Promise.all(
@@ -484,7 +495,7 @@ function start(orca2, { cli, now, tm = gitHub(cli) }) {
         }
       })
     );
-    if (all || t >= ghNext) {
+    if (all || t >= ghNext || rateLimited) {
       ghDelay = nextDelay(ghDelay, rateLimited);
       ghNext = t + ghDelay;
     }
@@ -496,13 +507,15 @@ function start(orca2, { cli, now, tm = gitHub(cli) }) {
       const ids = [.../* @__PURE__ */ new Set([...runs.keys(), ...Object.keys(stored)])].filter(visible);
       await readGitHub(ids, forceGh);
       const cap = await laneCap();
+      const sessionKeys = new Set(Object.keys(sessions));
       const epics = ids.map((id) => {
         const read = trackers.get(id);
         const tracker = read?.epic ?? { id, title: id, url: tm.parse(id)?.url ?? "", kind: tm.kind, tickets: [] };
-        return buildEpic({ tracker, run: runs.get(id) ?? null, stored: stored[id], now: now(), cap, lastReadAt: read?.at ?? null, readError: ghErrors.get(id) ?? orcaError });
+        return buildEpic({ tracker, run: runs.get(id) ?? null, stored: stored[id], sessions: sessionKeys, now: now(), cap, lastReadAt: read?.at ?? null, readError: ghErrors.get(id) ?? orcaError });
       });
       epics.sort((a, b) => (b.startedAt ?? "").localeCompare(a.startedAt ?? ""));
       const { events, next } = diffActivity(snapshot, epics.filter((e) => trackers.has(e.id)), iso());
+      for (const id of Object.keys(next)) if (!visible(id)) delete next[id];
       if (JSON.stringify(next) !== JSON.stringify(snapshot)) {
         snapshot = next;
         await save("snapshot", snapshot);
@@ -573,22 +586,36 @@ function start(orca2, { cli, now, tm = gitHub(cli) }) {
     await refresh(true);
     return model;
   });
+  const focused = async () => {
+    const ctx = await orca2.host.call("workspace.readContext", {});
+    if (!ctx?.workspaceId) return null;
+    const { workspaces } = await orca2.host.call("workspace.list", {});
+    const row = workspaces.find((w) => w.id === ctx.workspaceId) ?? workspaces.find((w) => w.branch === ctx.branch && w.name === ctx.displayName);
+    return { workspaceId: ctx.workspaceId, path: row?.path ?? ctx.workspaceId.split("::")[1] ?? null };
+  };
   orca2.panels.handle("epics.open", async () => {
     try {
-      const ctx = await orca2.host.call("workspace.readContext", {});
-      if (!ctx?.workspaceId) return { error: "no_workspace", reason: "No workspace is focused." };
-      const { workspaces } = await orca2.host.call("workspace.list", {});
-      const row = workspaces.find((w) => w.id === ctx.workspaceId) ?? workspaces.find((w) => w.branch === ctx.branch && w.name === ctx.displayName);
-      const path = row?.path ?? ctx.workspaceId.split("::")[1];
-      if (!path) return { error: "no_workspace", reason: "The focused workspace has no folder." };
-      return { epics: await tm.openEpics(path), running: model.epics.filter(isRunning).map((e) => e.id) };
+      const ws = await focused();
+      if (!ws) return { error: "no_workspace", reason: "No workspace is focused." };
+      if (!ws.path) return { error: "no_workspace", reason: "The focused workspace has no folder." };
+      return { epics: await tm.openEpics(ws.path), running: model.epics.filter(isRunning).map((e) => e.id) };
     } catch (e) {
       return { error: e instanceof CliError ? e.code : "failed", reason: message(e) };
     }
   });
+  const starting = /* @__PURE__ */ new Set();
   orca2.panels.handle("epic.start", async ({ epicId, notes }) => {
     const parsed = tm.parse(epicId);
     if (!parsed) return { error: "invalid_epic", reason: `Not an epic link or id: ${epicId}` };
+    if (starting.has(parsed.id)) return { error: "already_running", reason: `${parsed.id} is starting.` };
+    starting.add(parsed.id);
+    try {
+      return await startEpic(parsed, notes);
+    } finally {
+      starting.delete(parsed.id);
+    }
+  });
+  async function startEpic(parsed, notes) {
     let epic;
     try {
       epic = await tm.epic(parsed.id);
@@ -597,12 +624,23 @@ function start(orca2, { cli, now, tm = gitHub(cli) }) {
     }
     if (!epic.tickets.length) return { error: "invalid_epic", reason: `${parsed.id} has no sub-issues.` };
     if (model.epics.some((e) => e.id === parsed.id && isRunning(e))) return { error: "already_running", reason: `${parsed.id} already has an orchestrator.` };
-    let workspaceId;
+    const mine = stored[parsed.id];
+    if (mine?.startedAt && !mine.removed && !runs.has(parsed.id) && now() - Date.parse(mine.startedAt) < START_GRACE_MS)
+      return { error: "already_running", reason: `${parsed.id} was started a moment ago.` };
+    let ws = null;
     try {
-      workspaceId = (await orca2.host.call("workspace.readContext", {}))?.workspaceId;
+      ws = await focused();
     } catch {
     }
-    if (!workspaceId) return { error: "no_workspace", reason: "Open a workspace of the epic\u2019s repo first." };
+    if (!ws) return { error: "no_workspace", reason: "Open a workspace of the epic\u2019s repo first." };
+    const repo = parsed.id.slice(0, parsed.id.lastIndexOf("#"));
+    let here = null;
+    try {
+      here = ws.path ? await tm.repoOf(ws.path) : null;
+    } catch {
+    }
+    if (here !== repo) return { error: "no_workspace", reason: `The focused workspace is ${here ?? "not a GitHub repo"}. Open a workspace of ${repo} first.` };
+    const { workspaceId } = ws;
     const skill = String(await setting("orchestratorSkill") ?? "") || null;
     try {
       const prompt = promptFor(epic.url, { skill, cap: await laneCap(), notes });
@@ -616,9 +654,9 @@ function start(orca2, { cli, now, tm = gitHub(cli) }) {
     await save("epics", stored);
     await refresh();
     return { started: true };
-  });
+  }
   orca2.panels.handle("epic.remove", async ({ epicId }) => {
-    stored[epicId] = { ...stored[epicId] ?? { startedAt: iso(), startedBy: "prompt" }, removed: iso() };
+    stored[epicId] = { removed: iso() };
     delete snapshot[epicId];
     await save("epics", stored);
     await save("snapshot", snapshot);
@@ -630,8 +668,8 @@ function start(orca2, { cli, now, tm = gitHub(cli) }) {
     const found = ticketOf(ticketId);
     if (!found?.run || !found.ticket.question?.replySupported) return { sent: false, reason: "This ticket has no question to answer." };
     const { run: run2, ticket } = found;
-    const ids = new Set(laneOf(run2, ticket.number).tries.map((w) => w.dispatchId));
-    const ask = run2.asks.filter((a) => a.kind === "question" && ids.has(a.dispatchId)).sort((a, b) => b.at.localeCompare(a.at))[0];
+    const worker = laneOf(run2, ticket.number).worker;
+    const ask = worker ? asksOf(run2, worker).find((a) => a.kind === "question") : void 0;
     if (!ask || !run2.run.coordinator) return { sent: false, reason: "This ticket has no question to answer." };
     try {
       await orca(cli, ["orchestration", "reply", "--id", ask.id, "--body", text, "--from", run2.run.coordinator]);

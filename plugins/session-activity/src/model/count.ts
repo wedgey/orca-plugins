@@ -1,10 +1,7 @@
 import type { Counts, LaneState } from './types'
 
-/** Lanes that hold a slot under the cap. */
-export const ACTIVE_STATES: readonly LaneState[] = ['Running', 'Needs you', 'In review']
-
 /** The one count function: the panel and the status bar both read its result. */
-export function countEpic(tickets: readonly { state: LaneState }[], cap: number): Counts {
+export function countEpic(tickets: readonly { state: LaneState; holdsLane: boolean }[], cap: number): Counts {
   const n = (s: LaneState) => tickets.filter((t) => t.state === s).length
   return {
     merged: n('Merged'),
@@ -13,7 +10,7 @@ export function countEpic(tickets: readonly { state: LaneState }[], cap: number)
     needsYou: n('Needs you'),
     stuck: n('Stuck'),
     failed: n('Failed'),
-    activeLanes: tickets.filter((t) => ACTIVE_STATES.includes(t.state)).length,
+    activeLanes: tickets.filter((t) => t.holdsLane).length,
     cap
   }
 }

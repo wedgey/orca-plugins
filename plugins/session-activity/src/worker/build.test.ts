@@ -9,7 +9,7 @@ const pr = (over: Partial<TrackerPr> = {}): TrackerPr => ({
   createdAt: '2026-12-01T10:00:00Z', branch: 'feat/1', verdict: null, ...over
 })
 const lane = (over: Partial<Omit<LaneInput, 'ticket'>> & { ticket?: Partial<LaneInput['ticket']> } = {}): LaneInput => ({
-  task: null, live: false, needsYou: false, idleMs: null, ...over,
+  task: null, tries: 0, live: false, needsYou: false, idleMs: null, ...over,
   ticket: { open: true, prs: [], blockers: [], ...over.ticket }
 })
 
@@ -44,8 +44,16 @@ test('Merged: a merged PR or a closed ticket', () => {
   assert.equal(laneState(lane({ ticket: { prs: [pr({ state: 'Merged' })] } })), 'Merged')
   assert.equal(laneState(lane({ ticket: { open: false } })), 'Merged')
 })
-test('Failed: the task failed, even with an open PR', () =>
-  assert.equal(laneState(lane({ task: { status: 'failed' }, ticket: { prs: [pr()] } })), 'Failed'))
+test('Failed: the task failed after its retry, even with an open PR', () =>
+  assert.equal(laneState(lane({ task: { status: 'failed' }, tries: 2, ticket: { prs: [pr()] } })), 'Failed'))
+test('a first failed try is not Failed while its retry is pending', () => {
+  assert.equal(laneState(lane({ task: { status: 'failed' }, tries: 1 })), 'Queued')
+  assert.equal(laneState(lane({ task: { status: 'failed' }, tries: 1, ticket: { prs: [pr()] } })), 'PR open')
+})
+test('Stuck: a live, silent lane is Stuck even with an open PR', () => {
+  assert.equal(laneState(lane({ live: true, idleMs: STUCK_MS + 1, ticket: { prs: [pr()] } })), 'Stuck')
+  assert.equal(laneState(lane({ live: true, idleMs: 60_000, ticket: { prs: [pr({ verdict: { state: 'reviewing', findings: null } })] } })), 'In review')
+})
 
 test('the planned profile is the spec line', () => {
   assert.deepEqual(plannedProfile('Build it.\nprofile: claude · claude-haiku-4-5 · low\n'), { agent: 'claude', model: 'claude-haiku-4-5', effort: 'low' })
@@ -58,28 +66,46 @@ const ticket = (over: Partial<TrackerTicket> = {}): TrackerTicket => ({
   id: 'acme/app#1', number: 1, title: 'One', url: 'https://github.com/acme/app/issues/1', open: true, blockers: [], prs: [], ...over
 })
 const tracker = (...tickets: TrackerTicket[]): TrackerEpic => ({ id: 'acme/app#9', title: 'Epic', url: 'https://github.com/acme/app/issues/9', kind: 'github', tickets })
-const runOf = (tries: { live?: boolean; agent: string; attention?: string[]; lastOut?: number }[], status = 'dispatched', result: string | null = null): OrcaRunState => {
+const runOf = (tries: { live?: boolean; agent: string; attention?: string[]; lastOut?: number; failure?: string }[], status = 'dispatched', result: string | null = null): OrcaRunState => {
   const workers: OrcaWorker[] = tries.map((t, i) => ({ dispatchId: `ctx_${i}`, taskId: 'task_1', live: t.live ?? false, attention: t.attention ?? [], terminal: `term_${i}` }))
   return {
     run: { id: 'run_1', objective: 'https://github.com/acme/app/issues/9', coordinator: 'term_c', createdAt: '2026-12-06T01:00:00.000Z' },
     tasks: [{ id: 'task_1', title: '#1 One', spec: 'profile: claude · claude-haiku-4-5 · low', status, result, dispatchId: `ctx_${tries.length - 1}` }],
     workers,
-    dispatches: Object.fromEntries(tries.map((t, i) => [`ctx_${i}`, { profile: { agent: t.agent, model: null, effort: null }, dispatchedAt: `2026-12-06T01:0${i + 1}:00.000Z`, paneKey: `pane_${i}` }])),
+    dispatches: Object.fromEntries(tries.map((t, i) => [`ctx_${i}`, { profile: { agent: t.agent, model: null, effort: null }, dispatchedAt: `2026-12-06T01:0${i + 1}:00.000Z`, paneKey: `pane_${i}`, failure: t.failure ?? null }])),
     asks: [],
     terminals: Object.fromEntries([['term_c', NOW], ...tries.map((t, i) => [`term_${i}`, t.lastOut ?? NOW])])
   }
 }
 const build = (run: OrcaRunState | null, ...tickets: TrackerTicket[]) =>
-  buildEpic({ tracker: tracker(...(tickets.length ? tickets : [ticket()])), run, stored: undefined, now: NOW, cap: 3, lastReadAt: null, readError: null })
+  buildEpic({ tracker: tracker(...(tickets.length ? tickets : [ticket()])), run, stored: undefined, sessions: new Set(), now: NOW, cap: 3, lastReadAt: null, readError: null })
 
 test('Retry 1 of 1: the second try counts, and the first-try profile stays', () => {
-  const t = build(runOf([{ agent: 'haiku' }, { agent: 'sonnet', live: true }])).tickets[0]
-  assert.deepEqual(t.retry, { count: 1, max: 1, firstProfile: { agent: 'haiku', model: null, effort: null } })
+  const t = build(runOf([{ agent: 'haiku', failure: 'stopped' }, { agent: 'sonnet', live: true }])).tickets[0]
+  assert.deepEqual(t.retry, { count: 1, max: 1, firstProfile: { agent: 'haiku', model: null, effort: null }, firstError: 'stopped' })
   assert.deepEqual(t.profile, { agent: 'sonnet', model: null, effort: null })
   assert.equal(t.planned, false)
   assert.equal(t.startedAt, '2026-12-06T01:01:00.000Z')
   assert.equal(t.state, 'Running')
   assert.equal(t.hasSession, true)
+  assert.equal(t.holdsLane, true)
+})
+
+test('a first failed try shows its reason while the retry is pending', () => {
+  const t = build(runOf([{ agent: 'a' }], 'failed', 'seed script timed out')).tickets[0]
+  assert.equal(t.state, 'Queued')
+  assert.equal(t.error, null)
+  assert.deepEqual(t.retry, { count: 0, max: 1, firstProfile: null, firstError: 'seed script timed out' })
+  assert.equal(t.holdsLane, false)
+})
+
+test('hasSession: the lane terminal is open, or a session is stored for its pane', () => {
+  const run = runOf([{ agent: 'a' }])
+  delete run.terminals.term_0
+  const epic = (sessions: Set<string>) =>
+    buildEpic({ tracker: tracker(ticket()), run, stored: undefined, sessions, now: NOW, cap: 3, lastReadAt: null, readError: null }).tickets[0]
+  assert.equal(epic(new Set()).hasSession, false)
+  assert.equal(epic(new Set(['pane_0'])).hasSession, true)
 })
 
 test('Stuck through buildEpic: 31 min since the lane last printed', () => {
@@ -98,9 +124,10 @@ test('a task with no lane yet shows the planned profile', () => {
 })
 
 test('a failed task carries its result as the error', () => {
-  const t = build(runOf([{ agent: 'a' }, { agent: 'b' }], 'failed', 'tests never passed')).tickets[0]
+  const t = build(runOf([{ agent: 'a', failure: 'stopped' }, { agent: 'b' }], 'failed', 'tests never passed')).tickets[0]
   assert.equal(t.state, 'Failed')
   assert.equal(t.error, 'tests never passed')
+  assert.equal(t.retry.firstError, 'stopped')
 })
 
 test('Needs you: an asking lane shows its newest question, replyable through the coordinator', () => {
@@ -114,6 +141,13 @@ test('Needs you: an asking lane shows its newest question, replyable through the
   assert.deepEqual(t.question, { text: 'new?', askedAt: '2026-12-06T01:20:00.000Z', replySupported: true })
   run.run.coordinator = null
   assert.equal(build(run).tickets[0].question!.replySupported, false)
+})
+
+test('Needs you: only the current try\'s question counts', () => {
+  const run = runOf([{ agent: 'a' }, { agent: 'b', live: true, attention: ['input'] }])
+  run.asks = [{ kind: 'question', id: 'm1', dispatchId: 'ctx_0', text: 'first try?', at: '2026-12-06T01:30:00.000Z' }]
+  assert.equal(build(run).tickets[0].question, null)
+  assert.equal(build(run).tickets[0].state, 'Running')
 })
 
 test('Needs you: only an approval whose newest message is open counts, and it cannot be replied to', () => {
@@ -132,7 +166,7 @@ test('epic end: done, merge-ready, failed, stopped and running', () => {
   const mr = build(null, merged, ready)
   assert.equal(mr.end, 'merge-ready')
   assert.deepEqual(mr.mergeReadyPrs, [{ number: 10, url: 'https://github.com/acme/app/pull/10', ticketId: 'acme/app#2' }])
-  const failed = build(runOf([{ agent: 'a' }], 'failed'))
+  const failed = build(runOf([{ agent: 'a' }, { agent: 'b' }], 'failed'))
   assert.equal(failed.end, 'failed')
   assert.deepEqual(failed.failed, { ticketId: 'acme/app#1' })
   const stopped = runOf([{ agent: 'a' }])
@@ -144,9 +178,17 @@ test('epic end: done, merge-ready, failed, stopped and running', () => {
   assert.equal(running.hasOrchestrator, true)
   assert.equal(running.startedBy, 'prompt')
   assert.equal(running.startedAt, '2026-12-06T01:00:00.000Z')
+  const removed = buildEpic({ tracker: tracker(ticket()), run: runOf([]), stored: { removed: '2026-12-06T00:00:00.000Z' }, sessions: new Set(), now: NOW, cap: 3, lastReadAt: null, readError: null })
+  assert.equal(removed.startedBy, 'prompt', 'a run after a remove shows its own start')
+  assert.equal(removed.startedAt, '2026-12-06T01:00:00.000Z')
 })
 
-test('the epic counts come from countEpic', () => {
+test('the epic counts come from countEpic; a live lane holds its slot even in review', () => {
   const e = build(runOf([{ agent: 'a', live: true }]), ticket(), ticket({ id: 'acme/app#2', number: 2, open: false }), ticket({ id: 'acme/app#3', number: 3, blockers: ['acme/app#1'] }))
   assert.deepEqual(e.counts, { merged: 1, total: 3, mergeReady: 0, needsYou: 0, stuck: 0, failed: 0, activeLanes: 1, cap: 3 })
+  const review = build(runOf([{ agent: 'a', live: true }]), ticket({ prs: [pr({ verdict: { state: 'changes requested', findings: 1 } })] }))
+  assert.equal(review.tickets[0].state, 'In review')
+  assert.equal(review.counts.activeLanes, 1)
+  const waiting = build(null, ticket({ prs: [pr({ verdict: { state: 'reviewing', findings: null } })] }))
+  assert.equal(waiting.counts.activeLanes, 0, 'In review with no live lane holds no slot')
 })

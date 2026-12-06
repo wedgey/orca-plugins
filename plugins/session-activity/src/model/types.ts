@@ -39,7 +39,8 @@ export type Ticket = {
   /** `planned` is true while the profile comes from the plan and no lane has started on it. */
   profile: Profile | null
   planned: boolean
-  retry: { count: number; max: number; firstProfile: Profile | null }
+  /** `firstError` is why the first try failed, shown while the retry runs or waits. */
+  retry: { count: number; max: number; firstProfile: Profile | null; firstError: string | null }
   /** Newest first. */
   prs: PullRequest[]
   verdict: Verdict | null
@@ -51,6 +52,8 @@ export type Ticket = {
   error: string | null
   /** A lane session `session.open { kind: 'lane', ticketId }` can show. */
   hasSession: boolean
+  /** A live lane holds one of the epic's slots under the cap, whatever its state. */
+  holdsLane: boolean
   question: Question | null
 }
 

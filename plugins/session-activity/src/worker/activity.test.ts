@@ -6,8 +6,8 @@ const T0 = '2026-12-06T01:00:00.000Z'
 const AT = '2026-12-06T02:00:00.000Z'
 const tk = (over: Partial<Ticket> = {}): Ticket => ({
   id: 'acme/app#1', number: 1, title: 'One', url: '', state: 'Queued', profile: null, planned: false,
-  retry: { count: 0, max: 1, firstProfile: null }, prs: [], verdict: null, blockers: [], branch: null,
-  startedAt: null, lastActivityAt: null, error: null, hasSession: false, question: null, ...over
+  retry: { count: 0, max: 1, firstProfile: null, firstError: null }, prs: [], verdict: null, blockers: [], branch: null,
+  startedAt: null, lastActivityAt: null, error: null, hasSession: false, holdsLane: false, question: null, ...over
 })
 const epic = (...tickets: Ticket[]): Epic => ({
   id: 'acme/app#9', title: 'Epic', url: '', source: { kind: 'github' },
@@ -32,7 +32,7 @@ test('each change logs its event once, newest first', () => {
   assert.deepEqual(one(tk({ state: 'In review', verdict: { state: 'reviewing', findings: null } })), ['Reviewer verdict'])
   assert.deepEqual(one(tk({ state: 'Merged' })), ['Merged'])
   assert.deepEqual(one(tk({ state: 'Failed' })), [], 'a first-try failure is retried, not logged')
-  assert.deepEqual(one(tk({ state: 'Failed', retry: { count: 1, max: 1, firstProfile: null } })), ['Failed after retry'])
+  assert.deepEqual(one(tk({ state: 'Failed', retry: { count: 1, max: 1, firstProfile: null, firstError: null } })), ['Failed after retry'])
 })
 
 test('a changed verdict logs again; an epic missing from a read keeps its snapshot', () => {

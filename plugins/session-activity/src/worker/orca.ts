@@ -4,8 +4,8 @@ import { CliError, type Cli } from './cli'
 export type OrcaRun = { id: string; objective: string; coordinator: string | null; createdAt: string }
 export type OrcaTask = { id: string; title: string; spec: string; status: string; result: string | null; dispatchId: string | null }
 export type OrcaWorker = { dispatchId: string; taskId: string; live: boolean; attention: string[]; terminal: string | null }
-/** From `worker-show`; fixed once the dispatch starts, so it is read once per dispatch. */
-export type OrcaDispatch = { profile: Profile | null; dispatchedAt: string | null; paneKey: string | null }
+/** From `worker-show`; read once while the dispatch is live and once more after it stops, for its failure. */
+export type OrcaDispatch = { profile: Profile | null; dispatchedAt: string | null; paneKey: string | null; failure: string | null }
 export type OrcaAsk =
   | { kind: 'question'; id: string; dispatchId: string; text: string; at: string }
   | { kind: 'approval'; id: string; dispatchId: string; approvalId: string; open: boolean; text: string; at: string }
@@ -66,7 +66,8 @@ export function dispatchOf(show: any): OrcaDispatch {
   return {
     profile: e?.agent ? { agent: e.agent, model: e.model ?? null, effort: e.effort ?? null } : null,
     dispatchedAt: isoOf(show?.dispatch?.dispatchedAt),
-    paneKey: show?.dispatch?.assigneePaneKey ?? null
+    paneKey: show?.dispatch?.assigneePaneKey ?? null,
+    failure: show?.dispatch?.lastFailure ?? show?.dispatch?.terminationReason ?? null
   }
 }
 
@@ -85,14 +86,15 @@ export async function readRun(cli: Cli, run: OrcaRun, terminals: Record<string, 
     attention: x.attention ?? [],
     terminal: x.terminal ?? null
   }))
+  const keyOf = (x: OrcaWorker) => x.dispatchId + (x.live ? '' : ':final')
   for (const x of workers) {
-    if (!cache.has(x.dispatchId)) cache.set(x.dispatchId, dispatchOf(await orca(cli, ['orchestration', 'worker-show', '--dispatch', x.dispatchId, '--full'])))
+    if (!cache.has(keyOf(x))) cache.set(keyOf(x), dispatchOf(await orca(cli, ['orchestration', 'worker-show', '--dispatch', x.dispatchId, '--full'])))
   }
   return {
     run,
     tasks: (t.tasks as any[]).map((x) => ({ id: x.id, title: x.task_title ?? '', spec: x.spec ?? '', status: x.status, result: x.result ?? null, dispatchId: x.dispatch_id ?? null })),
     workers,
-    dispatches: Object.fromEntries(workers.map((x) => [x.dispatchId, cache.get(x.dispatchId)!])),
+    dispatches: Object.fromEntries(workers.map((x) => [x.dispatchId, cache.get(keyOf(x))!])),
     asks: asksOf(inbox.messages ?? []),
     terminals
   }

@@ -14,7 +14,7 @@ export const lastActivity = (run: OrcaRunState, worker: OrcaWorker): number | nu
   (worker.terminal && run.terminals[worker.terminal]) || null
 
 /** `removed` is when the person removed the epic (ISO); a run created before it stays hidden. */
-export type StoredEpic = { startedAt: string; startedBy: 'start-epic' | 'prompt'; removed?: string }
+export type StoredEpic = { startedAt?: string; startedBy?: 'start-epic' | 'prompt'; removed?: string }
 
 const TICKET_IN_TITLE = /#(\d+)/
 const PROFILE_LINE = /^profile:\s*(\S+)\s*·\s*(\S+)\s*·\s*(\S+)/m
@@ -27,19 +27,22 @@ export const plannedProfile = (spec: string): Profile | null => {
 export type LaneInput = {
   ticket: Pick<TrackerTicket, 'open' | 'prs' | 'blockers'>
   task: Pick<OrcaTask, 'status'> | null
+  /** Dispatches of the task so far; a failed task is Failed only once its retry is spent. */
+  tries: number
   live: boolean
   needsYou: boolean
   idleMs: number | null
 }
 
 /** The one lifecycle precedence: the first rule that holds wins. */
-export function laneState({ ticket, task, live, needsYou, idleMs }: LaneInput): LaneState {
+export function laneState({ ticket, task, tries, live, needsYou, idleMs }: LaneInput): LaneState {
   if (!ticket.open || ticket.prs.some((p) => p.state === 'Merged')) return 'Merged'
-  if (task?.status === 'failed') return 'Failed'
+  if (task?.status === 'failed' && tries > MAX_RETRIES) return 'Failed'
   if (needsYou) return 'Needs you'
+  if (live && idleMs !== null && idleMs > STUCK_MS) return 'Stuck'
   const pr = ticket.prs.find((p) => p.state === 'Open' || p.state === 'Draft')
   if (pr?.state === 'Open') return reviewState(pr)
-  if (live) return idleMs !== null && idleMs > STUCK_MS ? 'Stuck' : 'Running'
+  if (live) return 'Running'
   if (pr) return 'PR open'
   return ticket.blockers.length ? 'Blocked' : 'Queued'
 }
@@ -53,9 +56,13 @@ function reviewState(pr: TrackerPr): LaneState {
   return inReview ? 'In review' : 'PR open'
 }
 
-function questionOf(run: OrcaRunState, dispatchIds: Set<string>, worker: OrcaWorker | undefined): Question | null {
-  const mine = run.asks.filter((a) => dispatchIds.has(a.dispatchId)).sort((a, b) => b.at.localeCompare(a.at))
-  if (worker?.attention.includes('input')) {
+/** The current try's asks, newest first: an earlier try's question was asked of a lane that is gone. */
+export const asksOf = (run: OrcaRunState, worker: OrcaWorker) =>
+  run.asks.filter((a) => a.dispatchId === worker.dispatchId).sort((a, b) => b.at.localeCompare(a.at))
+
+function questionOf(run: OrcaRunState, worker: OrcaWorker): Question | null {
+  const mine = asksOf(run, worker)
+  if (worker.attention.includes('input')) {
     const q = mine.find((a) => a.kind === 'question')
     if (q) return { text: q.text, askedAt: q.at, replySupported: run.run.coordinator !== null }
   }
@@ -77,14 +84,16 @@ export function laneOf(run: OrcaRunState, n: number): { task: OrcaTask | null; t
   return { task, tries, worker }
 }
 
-function buildTicket(t: TrackerTicket, run: OrcaRunState | null, now: number): Ticket {
+function buildTicket(t: TrackerTicket, run: OrcaRunState | null, sessions: ReadonlySet<string>, now: number): Ticket {
   const { task, tries, worker } = run ? laneOf(run, t.number) : { task: null, tries: [], worker: null }
   const at = (w: OrcaWorker) => run?.dispatches[w.dispatchId]?.dispatchedAt ?? ''
   const dispatch = worker && run?.dispatches[worker.dispatchId]
-  const question = run && task ? questionOf(run, new Set(tries.map((w) => w.dispatchId)), worker ?? undefined) : null
+  const question = run && worker ? questionOf(run, worker) : null
   const lastOut = run && worker ? lastActivity(run, worker) : null
   const planned = task ? plannedProfile(task.spec) : null
-  const state = laneState({ ticket: t, task, live: !!worker?.live, needsYou: !!question, idleMs: lastOut === null ? null : now - lastOut })
+  const state = laneState({ ticket: t, task, tries: tries.length, live: !!worker?.live, needsYou: !!question, idleMs: lastOut === null ? null : now - lastOut })
+  const firstFailed = tries.length > 1 || (tries.length === 1 && task?.status === 'failed')
+  const firstError = firstFailed ? (run?.dispatches[tries[0].dispatchId]?.failure ?? (tries.length === 1 ? task?.result : null) ?? 'Failed') : null
   return {
     id: t.id,
     number: t.number,
@@ -96,7 +105,8 @@ function buildTicket(t: TrackerTicket, run: OrcaRunState | null, now: number): T
     retry: {
       count: Math.max(0, tries.length - 1),
       max: MAX_RETRIES,
-      firstProfile: tries.length > 1 ? (run?.dispatches[tries[0].dispatchId]?.profile ?? null) : null
+      firstProfile: tries.length > 1 ? (run?.dispatches[tries[0].dispatchId]?.profile ?? null) : null,
+      firstError
     },
     prs: t.prs.map(({ number, url, state, checks, review }) => ({ number, url, state, checks, review })),
     verdict: t.prs.find((p) => p.verdict)?.verdict ?? null,
@@ -104,8 +114,9 @@ function buildTicket(t: TrackerTicket, run: OrcaRunState | null, now: number): T
     branch: t.prs[0]?.branch ?? null,
     startedAt: tries[0] ? at(tries[0]) || null : null,
     lastActivityAt: lastOut ? new Date(lastOut).toISOString() : null,
-    error: task?.status === 'failed' ? task.result || 'Failed' : null,
-    hasSession: !!worker,
+    error: state === 'Failed' ? task?.result || 'Failed' : null,
+    hasSession: !!worker && ((!!worker.terminal && worker.terminal in run!.terminals) || (!!dispatch?.paneKey && sessions.has(dispatch.paneKey))),
+    holdsLane: !!worker?.live,
     question
   }
 }
@@ -114,6 +125,8 @@ export type BuildInput = {
   tracker: TrackerEpic
   run: OrcaRunState | null
   stored: StoredEpic | undefined
+  /** Pane keys with a stored agent session, which `session.open` can resume. */
+  sessions: ReadonlySet<string>
   now: number
   cap: number
   lastReadAt: string | null
@@ -121,8 +134,8 @@ export type BuildInput = {
 }
 
 /** Pure: one epic of the model from the task manager's read and the Orca run (null when no run exists yet). */
-export function buildEpic({ tracker, run, stored, now, cap, lastReadAt, readError }: BuildInput): Epic {
-  const tickets = tracker.tickets.map((t) => buildTicket(t, run, now))
+export function buildEpic({ tracker, run, stored, sessions, now, cap, lastReadAt, readError }: BuildInput): Epic {
+  const tickets = tracker.tickets.map((t) => buildTicket(t, run, sessions, now))
   const counts = countEpic(tickets, cap)
   const hasOrchestrator = !!run?.run.coordinator && run.run.coordinator in run.terminals
   const mergeReady = tickets.filter((t) => t.state === 'Merge-ready')
