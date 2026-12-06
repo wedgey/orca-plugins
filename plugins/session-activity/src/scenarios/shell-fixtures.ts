@@ -53,7 +53,7 @@ export function epic(number: number, title: string, tickets: Ticket[], extra: Pa
 const asks = (text: string, m: number) => ({ text, askedAt: minsAgo(m), replySupported: true })
 
 export const epicA = (): Epic =>
-  epic(1103, 'Order history', [
+  epic(1103, 'Order history: list and detail', [
     ticket(1103, 1104, 'Order list', 'Merged'),
     ticket(1103, 1105, 'Order details', 'In review', { prs: [{ number: 31, url: 'https://github.com/wedgey/orca-plugins/pull/31', state: 'Open', checks: { done: 3, total: 3, failing: 0, running: false }, review: null }], verdict: { state: 'changes requested', findings: 2 } }),
     ticket(1103, 1107, 'Empty and error states', 'Needs you', { question: asks('Should an empty history show the Start epic button, or only a short line saying there is nothing yet?', 6) }),
@@ -62,26 +62,27 @@ export const epicA = (): Epic =>
   ])
 
 export const epicB = (): Epic =>
-  epic(1140, 'Billing portal', [
+  epic(1140, 'Cart undo changes', [
     ticket(1140, 1141, 'Invoice list', 'Running'),
-    ticket(1140, 1142, 'Payment methods', 'Needs you', { question: asks('Which card brands should the portal accept?', 2) }),
+    ticket(1140, 1142, 'Payment methods', 'Running'),
     ticket(1140, 1143, 'Receipts', 'Queued')
-  ])
+  ], { startedAt: minsAgo(40) })
 
-export const loadingEpic = (): Epic => epic(1103, 'Order history', [], { lastReadAt: null, counts: countEpic([], 3) })
+export const loadingEpic = (): Epic => epic(1103, 'wedgey/orca-plugins#1103', [], { lastReadAt: null, counts: countEpic([], 3) })
 
-const act = (type: ActivityEvent['type'], epicId: string, ticketId: string | null, m: number): ActivityEvent => ({ type, epicId, ticketId, at: minsAgo(m) })
+const act = (type: ActivityEvent['type'], epicId: string, ticketId: string | null, m: number, detail?: ActivityEvent['detail']): ActivityEvent => ({ type, epicId, ticketId, at: minsAgo(m), ...(detail && { detail }) })
 const id = (n: number) => `wedgey/orca-plugins#${n}`
 
 export const activity = (): ActivityEvent[] => [
   act('Needs you', id(1103), id(1107), 6),
-  act('Reviewer verdict', id(1103), id(1105), 14),
-  act('PR opened', id(1103), id(1105), 25),
-  act('Merged', id(1103), id(1104), 61),
-  act('Failed after retry', id(1103), id(1112), 90),
+  act('Reviewer verdict', id(1103), id(1105), 14, { verdict: { state: 'changes requested', findings: 2 } }),
+  act('PR opened', id(1103), id(1105), 25, { pr: { number: 31, url: 'https://github.com/wedgey/orca-plugins/pull/31' } }),
+  act('Merged', id(1103), id(1104), 61, { pr: { number: 30, url: 'https://github.com/wedgey/orca-plugins/pull/30' } }),
+  act('Failed after retry', id(1103), id(1112), 90, { retry: { count: 1, max: 1 } }),
   act('Lane started', id(1103), id(1105), 118),
   act('Epic started', id(1103), null, 120)
 ]
 
-export const twoEpics = (): Model => ({ epics: [epicA(), epicB()], activity: activity() })
+/** Newest start first, as the worker lists them; the shell reorders. */
+export const twoEpics = (): Model => ({ epics: [epicB(), epicA()], activity: activity() })
 export const oneEpic = (): Model => ({ epics: [epicA()], activity: activity() })

@@ -384,31 +384,31 @@ function epic(number, title, tickets, extra = {}) {
   };
 }
 var asks = (text, m) => ({ text, askedAt: minsAgo(m), replySupported: true });
-var epicA = () => epic(1103, "Order history", [
+var epicA = () => epic(1103, "Order history: list and detail", [
   ticket(1103, 1104, "Order list", "Merged"),
   ticket(1103, 1105, "Order details", "In review", { prs: [{ number: 31, url: "https://github.com/wedgey/orca-plugins/pull/31", state: "Open", checks: { done: 3, total: 3, failing: 0, running: false }, review: null }], verdict: { state: "changes requested", findings: 2 } }),
   ticket(1103, 1107, "Empty and error states", "Needs you", { question: asks("Should an empty history show the Start epic button, or only a short line saying there is nothing yet?", 6) }),
   ticket(1103, 1109, "Reorder from history", "Queued"),
   ticket(1103, 1112, "Export to CSV", "Failed", { error: "check failed twice", retry: { count: 1, max: 1, firstProfile: null, firstError: "check failed" } })
 ]);
-var epicB = () => epic(1140, "Billing portal", [
+var epicB = () => epic(1140, "Cart undo changes", [
   ticket(1140, 1141, "Invoice list", "Running"),
-  ticket(1140, 1142, "Payment methods", "Needs you", { question: asks("Which card brands should the portal accept?", 2) }),
+  ticket(1140, 1142, "Payment methods", "Running"),
   ticket(1140, 1143, "Receipts", "Queued")
-]);
-var loadingEpic = () => epic(1103, "Order history", [], { lastReadAt: null, counts: countEpic([], 3) });
-var act = (type, epicId, ticketId, m) => ({ type, epicId, ticketId, at: minsAgo(m) });
+], { startedAt: minsAgo(40) });
+var loadingEpic = () => epic(1103, "wedgey/orca-plugins#1103", [], { lastReadAt: null, counts: countEpic([], 3) });
+var act = (type, epicId, ticketId, m, detail) => ({ type, epicId, ticketId, at: minsAgo(m), ...detail && { detail } });
 var id = (n) => `wedgey/orca-plugins#${n}`;
 var activity = () => [
   act("Needs you", id(1103), id(1107), 6),
-  act("Reviewer verdict", id(1103), id(1105), 14),
-  act("PR opened", id(1103), id(1105), 25),
-  act("Merged", id(1103), id(1104), 61),
-  act("Failed after retry", id(1103), id(1112), 90),
+  act("Reviewer verdict", id(1103), id(1105), 14, { verdict: { state: "changes requested", findings: 2 } }),
+  act("PR opened", id(1103), id(1105), 25, { pr: { number: 31, url: "https://github.com/wedgey/orca-plugins/pull/31" } }),
+  act("Merged", id(1103), id(1104), 61, { pr: { number: 30, url: "https://github.com/wedgey/orca-plugins/pull/30" } }),
+  act("Failed after retry", id(1103), id(1112), 90, { retry: { count: 1, max: 1 } }),
   act("Lane started", id(1103), id(1105), 118),
   act("Epic started", id(1103), null, 120)
 ];
-var twoEpics = () => ({ epics: [epicA(), epicB()], activity: activity() });
+var twoEpics = () => ({ epics: [epicB(), epicA()], activity: activity() });
 var oneEpic = () => ({ epics: [epicA()], activity: activity() });
 
 // src/scenarios/shell.ts
@@ -420,7 +420,7 @@ var shell = {
   "shell-focus-epic-row": { ...serve(twoEpics()), persisted: { plugin: { "open-epics": { "wedgey/orca-plugins#1103": false, "wedgey/orca-plugins#1140": true } } } },
   "shell-first-load": serve({ epics: [loadingEpic()], activity: [] }),
   "shell-one-epic": serve(oneEpic()),
-  "shell-narrow": serve({ epics: [epic(1200, "A long epic title that has to wrap at two hundred and twenty pixels wide without cutting anything off", [ticket(1200, 1201, "A long ticket title that wraps on a narrow panel and still reads", "Needs you", { question: { text: "A long question that keeps going to show how the callout clamps it to a couple of lines when the panel is narrow.", askedAt: (/* @__PURE__ */ new Date()).toISOString(), replySupported: true } })])], activity: [] }),
+  "shell-narrow": serve(twoEpics()),
   "lanes-tab": { ...serve(twoEpics()), persisted: { plugin: { tab: "lanes" } } },
   "activity-tab": { ...serve(twoEpics()), persisted: { plugin: { tab: "activity" } } },
   "shell-real-model": serve(model_dump_epic_11_default)

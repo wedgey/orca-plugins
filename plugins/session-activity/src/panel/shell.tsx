@@ -1,9 +1,10 @@
 import { Badge, Button, Callout, Card, Collapsible, Heading, Link, List, ListItem, Progress, RelativeTime, Row, Separator, Spinner, Stack, Tab, Tabs, Text, plugin, read, set, update } from 'orca'
 import type { Epic, Model, Ticket } from '../model/types'
+import type { StartEpicProps } from './seams'
 import { StartEpic } from './start-epic'
 import { TicketRow } from './ticket-row'
 import { askedLine, callouts, clamp, epicTitle, eventLine, lanesOf, laneStateLine, numberOf, profileLine, stateTone, totals } from './shell-derive'
-import { modelAtom, openEpicsAtom, openTicketsAtom, tabAtom } from './shell-state'
+import { modelAtom, openEpicsAtom, openTicketsAtom, startOpenAtom, tabAtom } from './shell-state'
 
 const isFirstLoad = (e: Epic) => e.lastReadAt === null && e.tickets.length === 0
 const mergedLine = (e: Epic) => `${e.counts.merged} of ${e.counts.total} merged`
@@ -18,9 +19,9 @@ function goTo(epic: Epic, ticket: Ticket) {
   update(openTicketsAtom, (m) => ({ ...m, [ticket.id]: true }))
 }
 
-function GoTo({ epic, ticket, many }: { epic: Epic; ticket: Ticket; many: boolean }) {
+function GoTo({ epic, ticket, button }: { epic: Epic; ticket: Ticket; button: boolean }) {
   const label = `Go to #${ticket.number}`
-  return many ? (
+  return button ? (
     <Button size="xs" variant="outline" onPress={() => goTo(epic, ticket)}>{label}</Button>
   ) : (
     <Link onPress={() => goTo(epic, ticket)}>{label}</Link>
@@ -30,21 +31,21 @@ function GoTo({ epic, ticket, many }: { epic: Epic; ticket: Ticket; many: boolea
 function Alerts({ epics, now }: { epics: Epic[]; now: number }) {
   const many = epics.length > 1
   const { asks, failed } = callouts(epics)
-  const where = (e: Epic) => (many ? ` · in #${numberOf(e.id)} ${e.title}` : '')
+  const where = (e: Epic) => (many ? ` · in #${numberOf(e.id)}` : '')
   return (
     <Stack gap="sm">
       {asks.map(({ epic, ticket }) => (
         <Callout key={ticket.id} tone="warning" icon="warning" title={many ? `#${ticket.number} ${ticket.title}${where(epic)}` : `#${ticket.number} needs you`}>
           <Stack gap="xs">
-            <Text muted size="xs">{askedLine(ticket, now) ?? ''}</Text>
-            <Text>{clamp(ticket.question?.text ?? '')}</Text>
-            <GoTo epic={epic} ticket={ticket} many={many} />
+            {many && <Text muted size="xs">{askedLine(ticket, now) ?? ''}</Text>}
+            {many && <Text size="xs">{clamp(ticket.question?.text ?? '')}</Text>}
+            <GoTo epic={epic} ticket={ticket} button={many} />
           </Stack>
         </Callout>
       ))}
       {failed.map(({ epic, ticket }) => (
         <Callout key={ticket.id} tone="danger" icon="error" title={`#${ticket.number} failed${where(epic)}`}>
-          <GoTo epic={epic} ticket={ticket} many={many} />
+          <GoTo epic={epic} ticket={ticket} button={false} />
         </Callout>
       ))}
     </Stack>
@@ -55,7 +56,7 @@ function Tickets({ epic, now }: { epic: Epic; now: number }) {
   const openTickets = read(openTicketsAtom)
   return (
     <Stack gap="sm">
-      {epic.tickets.map((t) => (
+      {[...epic.tickets].sort((a, b) => a.number - b.number).map((t) => (
         <TicketRow key={t.id} ticket={t} epic={epic} now={now} open={openTickets[t.id] ?? false} onOpenChange={(o) => update(openTicketsAtom, (m) => ({ ...m, [t.id]: o }))} />
       ))}
     </Stack>
@@ -77,7 +78,7 @@ function Group({ epic, index, now }: { epic: Epic; index: number; now: number })
 }
 
 function TicketsTab({ epics, now }: { epics: Epic[]; now: number }) {
-  if (epics.length === 1) return isFirstLoad(epics[0]) ? loading(epics[0]) : <Tickets epic={epics[0]} now={now} />
+  if (epics.length === 1) return <Tickets epic={epics[0]} now={now} />
   return (
     <Stack gap="sm">
       {epics.map((e, i) => <Group key={e.id} epic={e} index={i} now={now} />)}
@@ -133,14 +134,15 @@ function ActivityTab({ model }: { model: Model }) {
     <List label="Newest first">
       {events.map((ev, i) => {
         const t = ev.ticketId ? byId.get(ev.ticketId) : undefined
-        const line = eventLine(ev, t)
+        const line = eventLine(ev)
         return (
-          <ListItem key={`${ev.at}-${ev.type}-${ev.ticketId ?? ev.epicId}-${i}`} icon={line.icon as never} title={line.title}>
+          <ListItem key={`${ev.at}-${ev.type}-${ev.ticketId ?? ev.epicId}-${i}`} icon={line.icon} title={line.title}>
             <Row gap="sm" align="center" wrap>
-              {ev.type === 'Needs you' && t?.state === 'Needs you' && <Badge tone="warning">Needs you</Badge>}
-              {t ? <Link href={t.url}>{`#${t.number}`}</Link> : <Link href={model.epics.find((e) => e.id === ev.epicId)?.url}>{`#${numberOf(ev.epicId)}`}</Link>}
+              {t && <Link href={t.url}>{`#${t.number}`}</Link>}
               {line.pr && <Link href={line.pr.url}>{`PR #${line.pr.number}`}</Link>}
+              <Link href={model.epics.find((e) => e.id === ev.epicId)?.url}>{`#${numberOf(ev.epicId)}`}</Link>
               <RelativeTime at={Date.parse(ev.at)} muted />
+              {ev.type === 'Needs you' && t?.state === 'Needs you' && <Badge tone="warning">Needs you</Badge>}
             </Row>
           </ListItem>
         )
@@ -149,23 +151,46 @@ function ActivityTab({ model }: { model: Model }) {
   )
 }
 
-function Header({ epics }: { epics: Epic[] }) {
+function useStart(epics: Epic[]): Omit<StartEpicProps, 'placement'> {
+  return { runningEpicIds: epics.map((e) => e.id), open: read(startOpenAtom), onOpenChange: (o) => set(startOpenAtom, o) }
+}
+
+function Badges({ epics }: { epics: Epic[] }) {
   const sum = totals(epics)
+  return (
+    <>
+      {sum.needsYou > 0 && <Badge tone="warning">{`${sum.needsYou} needs you`}</Badge>}
+      {sum.failed > 0 && <Badge tone="danger">{`${sum.failed} failed`}</Badge>}
+    </>
+  )
+}
+
+function Header({ epics }: { epics: Epic[] }) {
+  const start = useStart(epics)
   const [one] = epics
-  const single = epics.length === 1
+  if (epics.length > 1) {
+    return (
+      <Stack gap="sm">
+        <Row gap="sm" align="center" wrap>
+          <Heading level={3}>{`${epics.length} epics`}</Heading>
+          <Badges epics={epics} />
+        </Row>
+        <StartEpic {...start} placement="button" />
+      </Stack>
+    )
+  }
   return (
     <Stack gap="sm">
-      <Heading level={3}>{single ? epicTitle(one) : `${epics.length} epics`}</Heading>
-      {single && <Link href={one.url}>{`#${numberOf(one.id)} on GitHub`}</Link>}
-      {single && !isFirstLoad(one) && <Progress label={mergedLine(one)} value={percent(one)} />}
-      <Row gap="sm" align="center" justify="between" wrap>
-        <Row gap="xs" align="center" wrap>
-          {sum.needsYou > 0 && <Badge tone="warning">{`${sum.needsYou} needs you`}</Badge>}
-          {sum.failed > 0 && <Badge tone="danger">{`${sum.failed} failed`}</Badge>}
+      <Heading level={3}>{epicTitle(one)}</Heading>
+      <Link href={one.url}>{`#${numberOf(one.id)} on GitHub`}</Link>
+      {!isFirstLoad(one) && <Progress label={mergedLine(one)} value={percent(one)} />}
+      {!isFirstLoad(one) && (
+        <Row gap="sm" align="center" wrap>
+          <Badges epics={epics} />
+          <Text muted size="xs">{lanesLine(one)}</Text>
+          <StartEpic {...start} placement="button" />
         </Row>
-        <StartEpic runningEpicIds={epics.map((e) => e.id)} />
-      </Row>
-      {single && <Text muted size="xs">{lanesLine(one)}</Text>}
+      )}
     </Stack>
   )
 }
@@ -173,11 +198,24 @@ function Header({ epics }: { epics: Epic[] }) {
 export function Shell() {
   const model = read(modelAtom)
   const tab = read(tabAtom)
+  const start = useStart(model?.epics ?? [])
   const now = Date.now()
   if (!model) return <Spinner label="Loading" labelHidden />
+  if (model.epics.length === 0) return <StartEpic {...start} placement="panel" />
+  // The worker lists the newest start first; groups and failures read in start order.
+  const epics = [...model.epics].sort((a, b) => (a.startedAt ?? '').localeCompare(b.startedAt ?? ''))
+  if (epics.length === 1 && isFirstLoad(epics[0])) {
+    return (
+      <Stack gap="md">
+        <Header epics={epics} />
+        {loading(epics[0])}
+      </Stack>
+    )
+  }
   return (
     <Stack gap="md">
-      <Header epics={model.epics} />
+      <Header epics={epics} />
+      <StartEpic {...start} placement="form" />
       <Tabs label="Panel" value={tab} onChange={(v) => set(tabAtom, v)}>
         <Tab value="tickets" label="Tickets" />
         <Tab value="lanes" label="Lanes" />
@@ -185,11 +223,11 @@ export function Shell() {
       </Tabs>
       {tab === 'tickets' && (
         <Stack gap="md">
-          <Alerts epics={model.epics} now={now} />
-          <TicketsTab epics={model.epics} now={now} />
+          <Alerts epics={epics} now={now} />
+          <TicketsTab epics={epics} now={now} />
         </Stack>
       )}
-      {tab === 'lanes' && <LanesTab epics={model.epics} now={now} />}
+      {tab === 'lanes' && <LanesTab epics={epics} now={now} />}
       {tab === 'activity' && <ActivityTab model={model} />}
     </Stack>
   )

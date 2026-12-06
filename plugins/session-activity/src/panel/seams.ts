@@ -15,4 +15,13 @@ export type TicketRowProps = {
 export type StartEpicProps = {
   /** Ids of the epics already running in this workspace. */
   runningEpicIds: string[]
+  /**
+   * The shell mounts StartEpic up to three ways, and each draws only its own part:
+   * 'button' in the header, 'form' as a Card between the header and the tabs (when `open`),
+   * and 'panel' as the whole panel when no epic runs.
+   */
+  placement: 'button' | 'form' | 'panel'
+  /** Whether the form is open; the shell owns it so the button and the form stay in step. */
+  open: boolean
+  onOpenChange: (open: boolean) => void
 }

@@ -1,11 +1,11 @@
 // Pure reads of the model for the shell: no components, so each is a unit test.
+import type { IconName, Tone } from 'orca'
 import type { ActivityEvent, Epic, LaneState, Profile, Ticket } from '../model/types'
-
-export type Tone = 'neutral' | 'accent' | 'success' | 'warning' | 'danger'
 
 /** `owner/repo#1103` -> `1103`. */
 export const numberOf = (id: string): string => id.slice(id.lastIndexOf('#') + 1)
-export const epicTitle = (e: Epic): string => (e.title ? `#${numberOf(e.id)} ${e.title}` : `#${numberOf(e.id)}`)
+/** The worker titles a placeholder epic with its id until the first read lands. */
+export const epicTitle = (e: Epic): string => (e.title && e.title !== e.id ? `#${numberOf(e.id)} ${e.title}` : `#${numberOf(e.id)}`)
 
 export function ago(from: string, now: number): string {
   const mins = Math.max(1, Math.floor((now - Date.parse(from)) / 60_000))
@@ -61,18 +61,19 @@ export function laneStateLine(t: Ticket, now: number): string | null {
   return t.lastActivityAt ? `last activity ${ago(t.lastActivityAt, now)} ago` : null
 }
 
-export type EventLine = { title: string; icon: string; pr: { number: number; url: string } | null }
+export type EventLine = { title: string; icon: IconName; pr: { number: number; url: string } | null }
 
-export function eventLine(ev: ActivityEvent, t: Ticket | undefined): EventLine {
-  const pr = t?.prs[0] ? { number: t.prs[0].number, url: t.prs[0].url } : null
+export function eventLine(ev: ActivityEvent): EventLine {
+  const d = ev.detail
+  const pr = d?.pr ?? null
   switch (ev.type) {
     case 'Reviewer verdict': {
-      const v = t?.verdict
+      const v = d?.verdict
       if (v?.state === 'changes requested') return { title: `Changes requested (${v.findings ?? 0})`, icon: 'flag', pr: null }
-      return { title: v?.state === 'reviewing' ? 'Reviewer: Reviewing' : 'Reviewer: Approved', icon: 'check', pr: null }
+      return { title: v?.state === 'approved' ? 'Reviewer: Approved' : 'Reviewer: Reviewing', icon: 'check', pr: null }
     }
     case 'Failed after retry':
-      return { title: `Failed after Retry ${t?.retry.count ?? 1} of ${t?.retry.max ?? 1}`, icon: 'error', pr: null }
+      return { title: `Failed after Retry ${d?.retry?.count ?? 1} of ${d?.retry?.max ?? 1}`, icon: 'error', pr: null }
     case 'PR opened':
       return { title: ev.type, icon: 'branch', pr }
     case 'Merged':

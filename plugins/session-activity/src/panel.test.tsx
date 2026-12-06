@@ -1,23 +1,32 @@
 import { assert, mockHost, mount, test } from 'orca/testing'
 import * as panel from './panel'
-import { epicA, oneEpic, twoEpics } from './scenarios/shell-fixtures'
+import { epicA, loadingEpic, oneEpic, twoEpics } from './scenarios/shell-fixtures'
 
 
 const served = (model: unknown, requests: Record<string, unknown> = {}) => mockHost({ requests: { 'epics.get': model, ...requests } as never })
 
-test('several epics: a count heading, badges that sum, and the first group open', async () => {
+test('several epics: a count heading, badges that sum, and groups in start order with the oldest open', async () => {
   const view = await mount(panel, { host: served(twoEpics()) })
   assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.refusals, [])
   assert.ok(view.find({ type: 'Heading', text: '2 epics' }))
-  assert.ok(view.find({ type: 'Badge', text: '2 needs you' }))
+  assert.ok(view.find({ type: 'Badge', text: '1 needs you' }))
   assert.ok(view.find({ type: 'Badge', text: '1 failed' }))
-  assert.ok(view.find({ type: 'Callout', text: /#1107/ }))
-  assert.equal(view.findAll({ type: 'Collapsible' }).length, 2)
+  assert.ok(view.find({ type: 'Callout', text: /#1107 .* · in #1103/ }))
+  assert.equal(view.find({ type: 'Callout', text: /#1107 .* · in #1103 Order/ }), null)
+  assert.ok(view.find({ type: 'Link', text: 'Go to #1112' }))
+  const groups = view.findAll({ type: 'Collapsible' })
+  assert.equal(groups.length, 2)
+  assert.match(groups[0].text ?? '', /#1103/)
+  assert.match(groups[1].text ?? '', /#1140/)
+  assert.ok(view.find({ type: 'Button', text: 'Start epic' }))
   await view.unmount()
 })
 
-test('one epic: its own heading, a Go to link, and no group', async () => {
+test('one epic: its own heading, a one-line callout with a Go to link, and no group', async () => {
   const view = await mount(panel, { host: served(oneEpic()) })
+  assert.ok(view.find({ type: 'Callout', text: /#1107 needs you/ }))
+  assert.equal(view.find({ type: 'Text', text: /asked \d+ min ago/ }), null)
   assert.ok(view.find({ type: 'Heading', text: /#1103 Order history/ }))
   assert.equal(view.findAll({ type: 'Collapsible' }).length, 0)
   assert.ok(view.find({ type: 'Link', text: 'Go to #1107' }))
@@ -32,14 +41,27 @@ test('a badge is hidden at zero', async () => {
   await view.unmount()
 })
 
-test('Go to opens the epic group, switches to Tickets and opens the ticket row', async () => {
-  const view = await mount(panel, { host: served(twoEpics()), persisted: { plugin: { tab: 'lanes' } } })
-  assert.ok(view.summary().some((l) => l.includes('"Lanes" selected')))
-  await view.select({ type: 'Tabs' }, 'tickets')
-  await view.press({ type: 'Button', text: 'Go to #1142' })
-  assert.equal(view.persisted.plugin['tab'], 'tickets')
-  assert.equal((view.persisted.plugin['open-tickets'] as Record<string, boolean>)['wedgey/orca-plugins#1142'], true)
-  assert.equal((view.persisted.plugin['open-epics'] as Record<string, boolean>)['wedgey/orca-plugins#1140'], true)
+test('Go to opens the epic group and the ticket row', async () => {
+  const view = await mount(panel, { host: served(twoEpics()), persisted: { plugin: { 'open-epics': { 'wedgey/orca-plugins#1103': false } } } })
+  await view.press({ type: 'Button', text: 'Go to #1107' })
+  assert.equal((view.persisted.plugin['open-tickets'] as Record<string, boolean>)['wedgey/orca-plugins#1107'], true)
+  assert.equal((view.persisted.plugin['open-epics'] as Record<string, boolean>)['wedgey/orca-plugins#1103'], true)
+  await view.unmount()
+})
+
+test('a first load shows the heading, the GitHub link and a spinner, no tabs', async () => {
+  const view = await mount(panel, { host: served({ epics: [loadingEpic()], activity: [] }) })
+  assert.ok(view.find({ type: 'Heading', text: '#1103' }))
+  assert.ok(view.find({ type: 'Spinner' }))
+  assert.equal(view.find({ type: 'Tabs' }), null)
+  assert.equal(view.find({ type: 'Button', text: 'Start epic' }), null)
+  await view.unmount()
+})
+
+test('with no epic the Start epic form is the whole panel', async () => {
+  const view = await mount(panel, { host: served({ epics: [], activity: [] }) })
+  assert.ok(view.find({ type: 'Card', text: /Start epic/ }))
+  assert.equal(view.find({ type: 'Tabs' }), null)
   await view.unmount()
 })
 
@@ -58,6 +80,8 @@ test('the Lanes tab shows holders as cards, queued tickets as a line, and opens 
 test('the Activity tab lists newest first and badges only an unresolved ask', async () => {
   const view = await mount(panel, { host: served(twoEpics()), persisted: { plugin: { tab: 'activity' } } })
   assert.ok(view.summary().some((l) => l.includes('7 item(s)')))
+  assert.ok(view.find({ type: 'Link', text: 'PR #31' }))
+  assert.ok(view.find({ type: 'ListItem', text: /Changes requested \(2\)/ }))
   assert.equal(view.findAll({ type: 'Badge', text: 'Needs you' }).length, 1)
   await view.unmount()
 })

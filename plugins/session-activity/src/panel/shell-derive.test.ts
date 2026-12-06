@@ -33,6 +33,7 @@ test('clamp ends a long question with an ellipsis', () => {
 
 test('titles and asked lines use the issue number, not the owner/repo id', () => {
   assert.equal(epicTitle(epic(1103, [])), '#1103 E1103')
+  assert.equal(epicTitle({ ...epic(1103, []), title: 'a/b#1103', id: 'a/b#1103' }), '#1103')
   assert.equal(askedLine(ticket(1, { question: { text: 'q', askedAt: min(6), replySupported: true } }), NOW), 'asked 6 min ago')
   assert.equal(askedLine(ticket(1), NOW), null)
 })
@@ -73,12 +74,12 @@ test('lane state line follows the ticket', () => {
   assert.equal(laneStateLine(ticket(1), NOW), null)
 })
 
-test('event lines name the verdict and the retry', () => {
-  const ev = (type: ActivityEvent['type']): ActivityEvent => ({ type, epicId: 'a/b#10', ticketId: 'a/b#1', at: min(1) })
-  const t = ticket(1, { verdict: { state: 'approved', findings: 0 }, retry: { count: 1, max: 1, firstProfile: null, firstError: null }, prs: [{ number: 9, url: 'p', state: 'Open', checks: { done: 0, total: 0, failing: 0, running: false }, review: null }] })
-  assert.deepEqual(eventLine(ev('Reviewer verdict'), t), { title: 'Reviewer: Approved', icon: 'check', pr: null })
-  assert.equal(eventLine(ev('Failed after retry'), t).title, 'Failed after Retry 1 of 1')
-  assert.deepEqual(eventLine(ev('PR opened'), t), { title: 'PR opened', icon: 'branch', pr: { number: 9, url: 'p' } })
-  assert.equal(eventLine(ev('Reviewer verdict'), ticket(1, { verdict: { state: 'changes requested', findings: 2 } })).title, 'Changes requested (2)')
-  assert.equal(eventLine(ev('Needs you'), undefined).icon, 'warning')
+test('event lines read the detail kept with the event, not the ticket now', () => {
+  const ev = (type: ActivityEvent['type'], detail?: ActivityEvent['detail']): ActivityEvent => ({ type, epicId: 'a/b#10', ticketId: 'a/b#1', at: min(1), detail })
+  assert.equal(eventLine(ev('Reviewer verdict', { verdict: { state: 'approved', findings: 0 } })).title, 'Reviewer: Approved')
+  assert.equal(eventLine(ev('Reviewer verdict', { verdict: { state: 'changes requested', findings: 2 } })).title, 'Changes requested (2)')
+  assert.equal(eventLine(ev('Reviewer verdict', { verdict: { state: 'reviewing', findings: null } })).title, 'Reviewer: Reviewing')
+  assert.equal(eventLine(ev('Failed after retry', { retry: { count: 1, max: 2 } })).title, 'Failed after Retry 1 of 2')
+  assert.deepEqual(eventLine(ev('PR opened', { pr: { number: 9, url: 'p' } })), { title: 'PR opened', icon: 'branch', pr: { number: 9, url: 'p' } })
+  assert.equal(eventLine(ev('Needs you')).icon, 'warning')
 })
