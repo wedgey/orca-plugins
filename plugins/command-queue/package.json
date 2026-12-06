@@ -1,0 +1,24 @@
+{
+  "name": "command-queue",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Queue heavy tests, builds and e2e runs from parallel agents across local, SSH and devcontainer hosts in Orca.",
+  "author": "Desmond Poon",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wedgey/command-queue.git"
+  },
+  "license": "MIT",
+  "scripts": {
+    "build:cli": "node scripts/build-cli.mjs",
+    "test": "node --test \"test/**/*.test.ts\"",
+    "typecheck": "tsc --noEmit",
+    "typecheck:plugin": "tsc --noEmit -p tsconfig.plugin.json",
+    "check": "npm run typecheck && npm run typecheck:plugin && npm run build:cli && npm test"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0"
+  }
+}
