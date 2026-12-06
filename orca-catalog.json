@@ -45,8 +45,8 @@
         },
         {
           "version": "0.2.0",
-          "commit": "5593da76dfdd7f6f53668b1836971a9fdf8dc446",
-          "contentHash": "6024d5a69fd02064a55dd0ed838cbee19b410423c12559b97e2c875742a37af6",
+          "commit": "593d05c13778be5d5383675f5d8e5b5bd2cbd657",
+          "contentHash": "e6749a4ec3c00dabec029455c654d6afe208d89531c0e59f8d5084e890dc0915",
           "execution": "trusted-worker",
           "minimumOrca": "1.4.248",
           "name": "Session Activity",
