@@ -709,7 +709,7 @@ function start(orca2, { cli, now, tm = gitHub(cli) }) {
       const ws = await focused();
       if (!ws) return { error: "no_workspace", reason: "No workspace is focused." };
       if (!ws.path) return { error: "no_workspace", reason: "The focused workspace has no folder." };
-      return { epics: await tm.openEpics(ws.path), running: model.epics.filter(isRunning).map((e) => e.id) };
+      return { epics: await tm.openEpics(ws.path), running: model.epics.filter(isRunning).map((e) => e.id), repo: await tm.repoOf(ws.path) };
     } catch (e) {
       return { error: e instanceof CliError ? e.code : "failed", reason: message(e) };
     }

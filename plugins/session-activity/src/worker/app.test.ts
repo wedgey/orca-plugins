@@ -144,7 +144,7 @@ const workspace = {
 
 test('epics.open lists the open issues with sub-issues in the focused repo, and which run', async () => {
   const { w, cli } = await mount(recorded(), { results: workspace })
-  assert.deepEqual(await w.request('epics.open', {}), { epics: [{ id: EPIC, title: 'Handwritten epic', ticketCount: 4 }], running: [EPIC] })
+  assert.deepEqual(await w.request('epics.open', {}), { epics: [{ id: EPIC, title: 'Handwritten epic', ticketCount: 4 }], running: [EPIC], repo: 'acme/app' })
   assert.ok(cli.calls.some((c) => c[1] === 'repo'))
   assert.deepEqual(w.refusals, [])
   await w.deactivate()
@@ -152,7 +152,7 @@ test('epics.open lists the open issues with sub-issues in the focused repo, and 
 
 test('epics.open marks a running epic in a repo named in another case', async () => {
   const { w } = await mount({ ...recorded(), 'gh repo view': { nameWithOwner: 'Acme/App' } }, { results: workspace })
-  assert.deepEqual(await w.request('epics.open', {}), { epics: [{ id: EPIC, title: 'Handwritten epic', ticketCount: 4 }], running: [EPIC] })
+  assert.deepEqual(await w.request('epics.open', {}), { epics: [{ id: EPIC, title: 'Handwritten epic', ticketCount: 4 }], running: [EPIC], repo: 'Acme/App' })
   assert.deepEqual(w.refusals, [])
   await w.deactivate()
 })
