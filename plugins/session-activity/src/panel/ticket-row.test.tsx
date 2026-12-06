@@ -1,0 +1,75 @@
+import { assert, mockHost, mount, test } from 'orca/testing'
+import * as panel from '../panel'
+import { readFileSync } from 'node:fs'
+import { epicWith, rows } from '../scenarios/ticket-row'
+import type { Model } from '../model/types'
+
+const served = (model: unknown, extra: Record<string, unknown> = {}) => mockHost({ requests: { 'epics.get': model, 'session.open': { opened: true }, ...extra } as never })
+const one = (name: string, open: boolean) => {
+  const t = rows[name]
+  return mount(panel, { host: served({ epics: [epicWith([t])], activity: [] }), persisted: { plugin: { 'open-tickets': { [t.id]: open } } } })
+}
+
+test('a folded row shows id, title, one line and the Badge to the right', async () => {
+  const view = await one('merged', false)
+  assert.deepEqual(view.errors, [])
+  const c = view.find({ type: 'Collapsible', text: /#1104 Order list page/ })
+  assert.ok(c)
+  assert.ok(view.find({ type: 'Badge', text: 'Merged' }))
+  assert.ok(view.find({ type: 'Text', text: /merged 41 min ago/ }) ?? c.text?.includes('merged 41 min ago'))
+  await view.unmount()
+})
+
+test('an open row moves the Badge into the detail beside the id Link and orders its parts', async () => {
+  const view = await one('failed', true)
+  assert.deepEqual(view.errors, [])
+  assert.equal(view.findAll({ type: 'Badge', text: 'Failed' }).length, 1)
+  assert.ok(view.find({ type: 'Link', text: '#1112 on GitHub' }))
+  assert.ok(view.find({ type: 'Link', text: '#1117' }))
+  assert.ok(view.find({ type: 'KeyValue' }))
+  const danger = view.find({ type: 'Text', text: /Seed script times out/ })
+  assert.ok(danger)
+  assert.ok(view.find({ type: 'Link', text: 'Open lane session' }))
+  const order = ['#1112 on GitHub', '#1117', 'Retry', 'Seed script times out', 'Open lane session'].map((s) => JSON.stringify(view.tree()).indexOf(s))
+  assert.deepEqual([...order].sort((a, b) => a - b), order)
+  await view.unmount()
+})
+
+test('Open lane session asks the worker for that ticket\'s lane', async () => {
+  const calls: unknown[] = []
+  const t = rows.stuck
+  const view = await mount(panel, { host: served({ epics: [epicWith([t])], activity: [] }, { 'session.open': (i: unknown) => (calls.push(i), { opened: true }) }), persisted: { plugin: { 'open-tickets': { [t.id]: true } } } })
+  await view.press({ type: 'Link', text: 'Open lane session' })
+  assert.deepEqual(calls, [{ kind: 'lane', ticketId: rows.stuck.id }])
+  await view.unmount()
+})
+
+test('the first try note shows while a retry runs; blockers link; two PRs list newest first', async () => {
+  let view = await one('retry-running', true)
+  assert.ok(view.find({ type: 'Text', text: 'First try failed: Seed script times out after 120 s on the CI runner.' }))
+  await view.unmount()
+  view = await one('blocked', true)
+  assert.ok(view.find({ type: 'Link', text: '#1105' }) && view.find({ type: 'Link', text: '#1106' }))
+  assert.equal(view.find({ type: 'KeyValue' }), null)
+  await view.unmount()
+  view = await one('in-review-two-prs', true)
+  const prs = view.findAll({ type: 'Link', text: /^#111[18]$/ }).map((l) => l.text)
+  assert.deepEqual(prs, ['#1118', '#1111'])
+  await view.unmount()
+})
+
+test('toggling a row writes the open map and an open Needs-you row leaves its end free for the reply', async () => {
+  const view = await one('needs-you', false)
+  await view.toggle({ type: 'Collapsible', text: /#1107/ })
+  assert.equal((view.persisted.plugin['open-tickets'] as Record<string, boolean>)[rows['needs-you'].id], true)
+  assert.ok(view.find({ type: 'Link', text: '#1107 on GitHub' }))
+  await view.unmount()
+})
+
+test('rows draw from the real model dump', async () => {
+  const view = await mount(panel, { host: served(JSON.parse(readFileSync(new URL('../../test/model-dump-epic-11.json', import.meta.url), 'utf8')) as Model) })
+  assert.deepEqual(view.errors, [])
+  assert.ok(view.find({ type: 'Collapsible', text: /#13 Ticket row and every state/ }))
+  assert.ok(view.find({ type: 'Badge', text: 'Blocked' }))
+  await view.unmount()
+})

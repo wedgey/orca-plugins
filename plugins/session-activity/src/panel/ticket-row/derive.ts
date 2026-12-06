@@ -1,0 +1,125 @@
+// Pure reads of one ticket for the row: every line the row draws is a unit test here.
+import type { KeyValueItem } from 'orca'
+import type { Epic, PullRequest, Ticket } from '../../model/types'
+import { ago, numberOf, profileLine } from '../shell-derive'
+
+/** "5 min ago", or "just now" under a minute. */
+const agoOf = (from: string | null, now: number): string | null => {
+  if (!from) return null
+  return now - Date.parse(from) < 60_000 ? 'just now' : `${ago(from, now)} ago`
+}
+
+const retryText = (t: Ticket) => `Retry ${t.retry.count} of ${t.retry.max}`
+const changes = (t: Ticket) => (t.verdict?.findings ? `Changes requested (${t.verdict.findings})` : 'Changes requested')
+/** The PR the review is about: the newest Open or Draft one, as the worker's laneState picks it. */
+const reviewPr = (t: Ticket) => t.prs.find((p) => p.state === 'Open' || p.state === 'Draft') ?? t.prs[0]
+/** The reviewer's word: the verdict, else what the PR says. */
+function reviewState(t: Ticket): 'reviewing' | 'approved' | 'changes requested' | null {
+  if (t.verdict) return t.verdict.state
+  if (!['In review', 'Merge-ready'].includes(t.state)) return null
+  const review = reviewPr(t)?.review
+  return review === 'Changes requested' ? 'changes requested' : review === 'Approved' ? 'approved' : null
+}
+
+/** A PR's checks as the board words them: "Checks running", "Checks 9/12" or "Checks 3/5 · 2 failing". */
+export function checksText(pr: PullRequest): string {
+  const { done, total, failing, running } = pr.checks
+  if (failing > 0) return `Checks ${done}/${total} · ${failing} failing`
+  return running ? 'Checks running' : `Checks ${done}/${total}`
+}
+
+/** The text after "PR #n": "· Open · Checks 12/12 · Changes requested". */
+export const prFacts = (pr: PullRequest): string => `· ${[pr.state, checksText(pr), pr.review].filter(Boolean).join(' · ')}`
+
+/** One line of state under the title. Null draws no description. */
+export function foldedLine(t: Ticket, now: number): string | null {
+  const pr = reviewPr(t)
+  switch (t.state) {
+    case 'Queued':
+      return 'starts when a lane is free'
+    case 'Blocked':
+      return `Blocked by ${t.blockers.map((b) => `#${numberOf(b)}`).join(', ')}`
+    case 'Running':
+      if (t.retry.count > 0) return `${retryText(t)} · started ${agoOf(t.startedAt, now) ?? 'just now'}`
+      return t.lastActivityAt ? `last activity ${agoOf(t.lastActivityAt, now)}` : null
+    case 'Needs you':
+      return `${t.question ? `asked ${agoOf(t.question.askedAt, now)} · ` : ''}keeps its lane while it waits`
+    case 'PR open':
+      if (!pr) return null
+      return pr.checks.failing > 0 || !pr.checks.running ? checksText(pr) : `${checksText(pr)} · review starts after checks`
+    case 'In review':
+      if (reviewState(t) === 'changes requested') return `Reviewer: ${changes(t)}`
+      return ['Reviewer: reviewing', pr?.review].filter(Boolean).join(' · ')
+    case 'Merge-ready':
+      return 'Reviewer: Approved · ready to merge'
+    case 'Merged':
+      return t.lastActivityAt ? `merged ${agoOf(t.lastActivityAt, now)}` : null
+    case 'Failed': {
+      const failing = pr?.checks.failing ?? 0
+      const parts = [t.retry.count > 0 && retryText(t), failing > 0 && `${failing} ${failing === 1 ? 'check' : 'checks'} failing`].filter(Boolean)
+      return parts.length ? parts.join(' · ') : null
+    }
+    case 'Stuck':
+      return t.lastActivityAt ? `No activity for ${ago(t.lastActivityAt, now)}` : null
+  }
+}
+
+/** An open row hides the line its detail already repeats (L5 draws it for #1105 in review and #1112 failed). */
+export const hiddenWhenOpen = (t: Ticket): boolean => t.state === 'Failed' || (t.state === 'In review' && reviewState(t) === 'changes requested')
+
+function laneValue(t: Ticket): string | null {
+  switch (t.state) {
+    case 'Running':
+    case 'PR open':
+      return 'Running'
+    case 'Needs you':
+      return 'Needs you · keeps its lane while it waits'
+    case 'In review':
+      return t.verdict?.state === 'changes requested' && t.verdict.findings
+        ? `Running · fixing ${t.verdict.findings} review comment${t.verdict.findings === 1 ? '' : 's'}`
+        : 'Waiting for the reviewer'
+    case 'Merge-ready':
+      return 'Ready to merge'
+    case 'Stuck':
+      return 'Keeps its lane while it waits'
+    default:
+      return null
+  }
+}
+
+function reviewerValue(t: Ticket): string | null {
+  const state = reviewState(t)
+  if (state) return { reviewing: 'reviewing', approved: 'Approved', 'changes requested': changes(t) }[state]
+  return t.state === 'PR open' ? 'starts after checks' : t.state === 'In review' ? 'reviewing' : null
+}
+
+/** The KeyValue rows in the board's order: Lane profile first, Branch last. */
+export function detailItems(t: Ticket, epic: Epic, now: number): KeyValueItem[] {
+  if (t.state === 'Blocked') return []
+  const profile = profileLine(t.profile)
+  const live = (t.state === 'Running' && t.retry.count === 0) || t.state === 'Stuck'
+  const pr = reviewPr(t)
+  const laneFirst = (pr?.checks.failing ?? 0) > 0 || reviewState(t) === 'changes requested'
+  const lane = laneValue(t) ? { label: 'Lane', value: laneValue(t) } : null
+  const reviewer = reviewerValue(t) ? { label: 'Reviewer', value: reviewerValue(t) } : null
+  const retried = t.retry.count > 0 && (t.state === 'Running' || t.state === 'Failed')
+  const items: (KeyValueItem | null)[] = [
+    profile ? { label: 'Lane profile', value: t.planned ? `${profile} (planned)` : profile } : null,
+    t.state === 'Queued' ? { label: 'Starts', value: `when a lane is free (cap ${epic.counts.cap})` } : null,
+    ...(laneFirst ? [lane, reviewer] : [reviewer, lane]),
+    live && t.startedAt ? { label: 'Started', value: agoOf(t.startedAt, now) } : null,
+    live && t.lastActivityAt ? { label: 'Last activity', value: agoOf(t.lastActivityAt, now) } : null,
+    t.state === 'Merged' && t.lastActivityAt ? { label: 'Merged', value: agoOf(t.lastActivityAt, now) } : null,
+    retried ? { label: 'Retry', value: retryText(t) } : null,
+    retried && t.retry.firstProfile ? { label: 'First try', value: profileLine(t.retry.firstProfile) ?? null } : null,
+    t.branch ? { label: 'Branch', value: t.branch, code: true } : null
+  ]
+  return items.filter((i): i is KeyValueItem => i !== null)
+}
+
+/** `owner/repo#12` -> its issue page, for a blocker the epic does not list. */
+export function issueUrl(id: string, epic: Epic): string {
+  const known = epic.tickets.find((x) => x.id === id)
+  if (known) return known.url
+  return `https://github.com/${id.slice(0, id.lastIndexOf('#'))}/issues/${numberOf(id)}`
+}
