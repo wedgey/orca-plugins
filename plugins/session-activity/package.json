@@ -1,0 +1,17 @@
+{
+  "name": "@wedgey/session-activity",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "orca plugin types . && tsc -p .",
+    "build": "node scripts/build.mjs dist",
+    "check:dist": "node scripts/check-dist.mjs",
+    "test": "orca plugin test .",
+    "check": "npm run typecheck && npm run build && npm run check:dist && npm test && orca plugin check ."
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "typescript": "^5.9.0"
+  }
+}
