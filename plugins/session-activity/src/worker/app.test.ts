@@ -569,12 +569,14 @@ test('session.open resumes the lane by its session when the switch fails, and an
   await broken.w.deactivate()
 })
 
-test('settings.skill is the orchestrator skill setting, or null when blank', async () => {
-  const set = await mount(recorded(), { settings: { orchestratorSkill: 'run-epic' } })
-  assert.deepEqual(await set.w.request('settings.skill', {}), { skill: 'run-epic' })
+test('settings.skill is the orchestrator skill setting, run-epic when unset, or null when blank', async () => {
+  const set = await mount(recorded(), { settings: { orchestratorSkill: 'my-runner' } })
+  assert.deepEqual(await set.w.request('settings.skill', {}), { skill: 'my-runner' })
+  const unset = await mount(recorded())
+  assert.deepEqual(await unset.w.request('settings.skill', {}), { skill: 'run-epic' })
   const blank = await mount(recorded(), { settings: { orchestratorSkill: '' } })
   assert.deepEqual(await blank.w.request('settings.skill', {}), { skill: null })
-  for (const m of [set, blank]) {
+  for (const m of [set, unset, blank]) {
     assert.deepEqual(m.w.refusals, [])
     await m.w.deactivate()
   }
@@ -598,7 +600,7 @@ test('the Start epic palette command opens the right sidebar and toasts where to
   const calls = w.host.calls.filter((c) => c.method === 'commands.run' || (c.method === 'notifications.show' && (c.params as { title: string }).title === 'Orca'))
   assert.deepEqual(calls.map((c) => [c.method, c.params]), [
     ['commands.run', { action: 'sidebar.right.toggle' }],
-    ['notifications.show', { title: 'Orca', body: 'Session Activity: pick an epic in the Session Activity tab.' }]
+    ['notifications.show', { title: 'Orca', body: 'Session Activity: press Start epic in the Session Activity tab.' }]
   ])
   assert.deepEqual(w.refusals, [])
   await w.deactivate()

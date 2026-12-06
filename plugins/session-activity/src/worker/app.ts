@@ -90,6 +90,11 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
       return null
     }
   }
+  /** Unset means the plugin's own run-epic skill; only an explicit empty value loads none. */
+  const orchestratorSkill = async () => {
+    const v = await setting('orchestratorSkill')
+    return v === null ? 'run-epic' : String(v) || null
+  }
   const laneCap = async () => Number(await setting('laneCap')) || DEFAULT_CAP
   const loaded = (async () => {
     stored = await load('epics', stored)
@@ -380,7 +385,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     }
     if (here?.toLowerCase() !== repo.toLowerCase()) return { error: 'no_workspace', reason: `The focused workspace is ${here ?? 'not a GitHub repo'}. Open a workspace of ${repo} first.` }
     const { workspaceId } = ws
-    const skill = String((await setting('orchestratorSkill')) ?? '') || null
+    const skill = await orchestratorSkill()
     const at = iso()
     try {
       const prompt = promptFor(epic.url, { skill, cap: await laneCap(), notes })
@@ -451,7 +456,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     return { opened: false, reason }
   })
 
-  orca.panels.handle('settings.skill', async () => ({ skill: String((await setting('orchestratorSkill')) ?? '') || null }))
+  orca.panels.handle('settings.skill', async () => ({ skill: await orchestratorSkill() }))
 
   registerStartEpic(orca)
 

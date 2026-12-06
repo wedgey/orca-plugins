@@ -68,7 +68,7 @@
         "title": "Orchestrator skill",
         "description": "A skill the orchestrator loads before the epic contract. Empty loads none.",
         "type": "string",
-        "default": ""
+        "default": "run-epic"
       }
     ]
   },

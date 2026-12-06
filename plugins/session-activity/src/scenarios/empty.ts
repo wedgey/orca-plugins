@@ -1,3 +1,4 @@
 import type { CheckScenario } from 'orca/testing'
 
-export const empty: Record<string, CheckScenario> = { empty: {} }
+/** `empty` never answers epics.get, so it shows the first-load spinner; `empty-activity` is the panel with no epic. */
+export const empty: Record<string, CheckScenario> = { empty: {}, 'empty-activity': { requests: { 'epics.get': { epics: [], activity: [] } } } }

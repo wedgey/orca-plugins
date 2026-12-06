@@ -54,7 +54,8 @@ export async function startEpic(f: Form, epicId: string, onOpenChange: (open: bo
   if (!epicId) return void set(formAtom, { ...f, phase: 'nopick' })
   const since = (lastSince = Math.max(Date.now(), lastSince + 1))
   inflight = since
-  set(formAtom, { ...f, epicId, phase: 'starting', error: '', since })
+  // open is saved so a reloaded panel still shows the start; startOpenAtom is not saved.
+  set(formAtom, { ...f, open: true, epicId, phase: 'starting', error: '', since })
   const out = await plugin.request('epic.start', f.notes.trim() ? { epicId, notes: f.notes.trim() } : { epicId }, { timeoutMs: STARTING_MS }).catch((e: unknown) => ({
     error: 'launch_failed' as const,
     reason: e instanceof Error ? e.message : String(e)
@@ -62,7 +63,7 @@ export async function startEpic(f: Form, epicId: string, onOpenChange: (open: bo
   update(formAtom, (cur) => {
     if (cur.since !== since) return cur
     if ('started' in out) return blank
-    return { ...f, epicId, phase: 'error' as const, error: out.error === 'launch_failed' ? `The orchestrator session didn't open: ${out.reason}` : out.reason }
+    return { ...f, open: true, epicId, phase: 'error' as const, error: out.error === 'launch_failed' ? `The orchestrator session didn't open: ${out.reason}` : out.reason }
   })
   // The guard is the start's own token: a model post may have blanked the form already, and the card must still close.
   if (inflight !== since) return

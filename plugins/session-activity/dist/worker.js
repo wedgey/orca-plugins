@@ -2,7 +2,7 @@
 import { existsSync as existsSync2 } from "node:fs";
 
 // src/worker/start-epic.ts
-var PALETTE_TOAST = "Session Activity: pick an epic in the Session Activity tab.";
+var PALETTE_TOAST = "Session Activity: press Start epic in the Session Activity tab.";
 function registerStartEpic(orca2) {
   orca2.commands.register("start-epic", async () => {
     await orca2.host.call("commands.run", { action: "sidebar.right.toggle" }).catch((e) => orca2.log(`start-epic: ${e instanceof Error ? e.message : String(e)}`));
@@ -655,6 +655,10 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
       return null;
     }
   };
+  const orchestratorSkill = async () => {
+    const v = await setting("orchestratorSkill");
+    return v === null ? "run-epic" : String(v) || null;
+  };
   const laneCap = async () => Number(await setting("laneCap")) || DEFAULT_CAP;
   const loaded = (async () => {
     stored = await load("epics", stored);
@@ -913,7 +917,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
     }
     if (here?.toLowerCase() !== repo.toLowerCase()) return { error: "no_workspace", reason: `The focused workspace is ${here ?? "not a GitHub repo"}. Open a workspace of ${repo} first.` };
     const { workspaceId } = ws;
-    const skill2 = String(await setting("orchestratorSkill") ?? "") || null;
+    const skill2 = await orchestratorSkill();
     const at = iso();
     try {
       const prompt = promptFor(epic.url, { skill: skill2, cap: await laneCap(), notes });
@@ -979,7 +983,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
     }
     return { opened: false, reason };
   });
-  orca2.panels.handle("settings.skill", async () => ({ skill: String(await setting("orchestratorSkill") ?? "") || null }));
+  orca2.panels.handle("settings.skill", async () => ({ skill: await orchestratorSkill() }));
   registerStartEpic(orca2);
   return {
     stop() {

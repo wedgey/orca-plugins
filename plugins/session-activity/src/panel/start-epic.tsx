@@ -1,4 +1,4 @@
-import { Button, Callout, Card, Field, Heading, Link, Row, Select, Spinner, Stack, Text, Textarea, read, set } from 'orca'
+import { Button, Callout, Card, Field, Link, Row, Select, Spinner, Stack, Text, Textarea, read, set } from 'orca'
 import type { StartEpicProps } from './seams'
 import { numberOf } from './shell-derive'
 import { blank, formAtom, listAtom, loadList, resetStart, skillAtom, startEpic } from './start-epic/state'
@@ -31,18 +31,11 @@ export function StartEpic({ placement, open, onOpenChange }: StartEpicProps) {
       </Button>
     )
   }
-  if (placement === 'form' && !isOpen) return null
-  const body = <Body f={f} placement={placement} onOpenChange={onOpenChange} />
-  if (placement === 'form') return <Card title="Start epic">{body}</Card>
-  return (
-    <Stack gap="md">
-      <Heading level={2}>Start epic</Heading>
-      {body}
-    </Stack>
-  )
+  if (!isOpen) return null
+  return <Card title="Start epic"><Body f={f} onOpenChange={onOpenChange} /></Card>
 }
 
-function Body({ f, placement, onOpenChange }: { f: Form; placement: StartEpicProps['placement']; onOpenChange: (open: boolean) => void }) {
+function Body({ f, onOpenChange }: { f: Form; onOpenChange: (open: boolean) => void }) {
   const list = read(listAtom)
   const skill = read(skillAtom)
   const cancel = () => {
@@ -50,7 +43,7 @@ function Body({ f, placement, onOpenChange }: { f: Form; placement: StartEpicPro
     set(formAtom, blank)
     onOpenChange(false)
   }
-  const cancelButton = placement === 'form' && (
+  const cancelButton = (
     <Button variant="outline" onPress={cancel}>
       Cancel
     </Button>
@@ -94,10 +87,6 @@ function Body({ f, placement, onOpenChange }: { f: Form; placement: StartEpicPro
   const shownId = f.epicId || picked
   return (
     <Stack gap="md">
-      {placement === 'panel' && (
-        // shortcut: "3" is the default lane cap; the worker's laneCap setting is not sent to the panel, so the line can lag a changed cap.
-        <Text muted size="xs">Pick an open epic. The orchestrator works through its tickets, 3 at a time.</Text>
-      )}
       <Field label="Epic" description={f.phase === 'nopick' ? undefined : helper} error={f.phase === 'nopick' ? 'Pick an epic first' : undefined}>
         <Select
           label="Epic"
@@ -116,7 +105,7 @@ function Body({ f, placement, onOpenChange }: { f: Form; placement: StartEpicPro
           <Spinner label={`Starting epic #${numberOf(shownId)}…`} />
           <Text muted size="xs">Opening the orchestrator session</Text>
           <Button variant="outline" onPress={cancel}>
-            {placement === 'form' ? 'Cancel' : 'Start over'}
+            Cancel
           </Button>
         </Stack>
       )}
