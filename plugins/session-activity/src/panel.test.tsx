@@ -76,6 +76,7 @@ test('with no epic the panel is the empty Activity view with a Start epic button
   assert.equal(view.find({ type: 'Card', text: /Start epic/ }), null)
   await view.press({ type: 'Button', text: 'Start epic' })
   assert.ok(view.find({ type: 'Card', text: /Start epic/ }))
+  assert.equal(view.find({ type: 'Button', text: 'Start epic' }), null, 'the toggle hides while the card is open')
   await view.press({ type: 'Button', text: 'Cancel' })
   assert.equal(view.find({ type: 'Card', text: /Start epic/ }), null)
   assert.ok(view.find({ type: 'Button', text: 'Start epic' }))

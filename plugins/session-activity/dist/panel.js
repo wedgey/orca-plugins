@@ -327,7 +327,7 @@ async function startEpic(f, epicId, onOpenChange) {
   if (!epicId) return void set2(formAtom, { ...f, phase: "nopick" });
   const since = lastSince = Math.max(Date.now(), lastSince + 1);
   inflight = since;
-  set2(formAtom, { ...f, epicId, phase: "starting", error: "", since });
+  set2(formAtom, { ...f, open: true, epicId, phase: "starting", error: "", since });
   const out = await plugin4.request("epic.start", f.notes.trim() ? { epicId, notes: f.notes.trim() } : { epicId }, { timeoutMs: STARTING_MS }).catch((e) => ({
     error: "launch_failed",
     reason: e instanceof Error ? e.message : String(e)
@@ -335,7 +335,7 @@ async function startEpic(f, epicId, onOpenChange) {
   update3(formAtom, (cur) => {
     if (cur.since !== since) return cur;
     if ("started" in out) return blank;
-    return { ...f, epicId, phase: "error", error: out.error === "launch_failed" ? `The orchestrator session didn't open: ${out.reason}` : out.reason };
+    return { ...f, open: true, epicId, phase: "error", error: out.error === "launch_failed" ? `The orchestrator session didn't open: ${out.reason}` : out.reason };
   });
   if (inflight !== since) return;
   inflight = 0;

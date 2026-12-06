@@ -28,6 +28,5 @@ export const startEpic: Record<string, CheckScenario> = {
   'start-no-pick': { requests: { ...withEpics, 'epics.open': open(), ...skill }, persisted: form({ phase: 'nopick' }) },
   'start-load-failed': { requests: { ...empty, 'epics.open': { error: 'failed', reason: 'gh: could not reach github.com' } }, persisted: form({}) },
   'start-no-task-manager': { requests: { ...empty, 'epics.open': { error: 'not_found', reason: 'CLI not found: tried gh, /opt/homebrew/bin/gh, /usr/local/bin/gh' } }, persisted: form({}) },
-  // shortcut: the palette command posts a host toast, which a panel frame cannot draw; the frame is the panel the toast points at, and the toast is a Mac step.
-  'start-palette-notification': { requests: { ...empty, 'epics.open': open(), ...skill } }
+  // The palette toast points at the panel with no epic: that frame is `empty-activity`. The toast itself is a Mac step.
 }

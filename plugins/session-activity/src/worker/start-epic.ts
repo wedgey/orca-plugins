@@ -1,6 +1,6 @@
 import type { OrcaWorkerApi } from 'orca/worker'
 
-export const PALETTE_TOAST = 'Session Activity: pick an epic in the Session Activity tab.'
+export const PALETTE_TOAST = 'Session Activity: press Start epic in the Session Activity tab.'
 
 /** The palette command: a plugin cannot open its own tab, so it opens the right sidebar and says where to pick. */
 export function registerStartEpic(orca: OrcaWorkerApi): void {

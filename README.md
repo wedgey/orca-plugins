@@ -21,7 +21,8 @@ that already exists (such as `~/.claude/skills`). When Orca stops the plugin (qu
 uninstall or update), the plugin removes the file and its links again. If Orca crashes, the skill
 stays until the next time Orca starts and stops the plugin. Two Orca profiles share one skill folder,
 so when one profile quits, the skill goes away for the other until it starts the plugin again. If you edit the file, the plugin leaves it alone and does not remove it. The Start epic button does not need the skill; it puts
-the same instructions in the prompt. If you copied `skill/` by hand before, delete
+the same instructions in the prompt. By default the prompt also asks the orchestrator to load `run-epic`;
+clear the Orchestrator skill setting to turn that off, or set it to another skill's name. If you copied `skill/` by hand before, delete
 `~/.claude/skills/session-activity`.
 
 ## Develop

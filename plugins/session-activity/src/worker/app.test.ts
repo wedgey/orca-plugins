@@ -600,7 +600,7 @@ test('the Start epic palette command opens the right sidebar and toasts where to
   const calls = w.host.calls.filter((c) => c.method === 'commands.run' || (c.method === 'notifications.show' && (c.params as { title: string }).title === 'Orca'))
   assert.deepEqual(calls.map((c) => [c.method, c.params]), [
     ['commands.run', { action: 'sidebar.right.toggle' }],
-    ['notifications.show', { title: 'Orca', body: 'Session Activity: pick an epic in the Session Activity tab.' }]
+    ['notifications.show', { title: 'Orca', body: 'Session Activity: press Start epic in the Session Activity tab.' }]
   ])
   assert.deepEqual(w.refusals, [])
   await w.deactivate()

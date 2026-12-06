@@ -169,6 +169,21 @@ test('a model post clears a start only when the epic runs under an orchestrator'
   await view.unmount()
 })
 
+test('a start still shows after a reload of the panel with no epic', async () => {
+  const view = await mount(panel, { host: host({ 'epics.open': open() }), persisted: form({ open: true, epicId: `${repo}#1150`, phase: 'starting', since: Date.now() }) })
+  assert.equal(view.find({ type: 'Spinner' })?.props.label, 'Starting epic #1150…')
+  await view.unmount()
+})
+
+test('a failed start saves the form as open, so a reload keeps the card', async () => {
+  const view = await mount(panel, { host: host({ 'epics.open': open([two[0]]), 'epic.start': { error: 'launch_failed', reason: 'x' } }) })
+  await view.press({ type: 'Button', text: 'Start epic' })
+  await view.press({ type: 'Button', text: 'Start epic' })
+  const saved = view.persisted.plugin['start-form'] as { open: boolean; phase: string }
+  assert.deepEqual([saved.phase, saved.open], ['error', true])
+  await view.unmount()
+})
+
 test('Cancel on a starting form resets it', async () => {
   const view = await mount(panel, { host: host({ 'epics.open': open([]) }, twoEpics()), persisted: form({ epicId: `${repo}#1150`, phase: 'starting', since: Date.now(), notes: 'n' }) })
   await view.press({ type: 'Button', text: 'Cancel' })
