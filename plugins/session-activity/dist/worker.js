@@ -1,3 +1,12 @@
+// src/worker/start-epic.ts
+var PALETTE_TOAST = "Session Activity: pick an epic in the Session Activity tab.";
+function registerStartEpic(orca2) {
+  orca2.commands.register("start-epic", async () => {
+    await orca2.host.call("commands.run", { action: "sidebar.right.toggle" }).catch((e) => orca2.log(`start-epic: ${e instanceof Error ? e.message : String(e)}`));
+    await orca2.host.call("notifications.show", { title: "Orca", body: PALETTE_TOAST });
+  });
+}
+
 // src/worker/activity.ts
 var MAX_EVENTS = 200;
 var snap = (e) => Object.fromEntries(
@@ -820,6 +829,7 @@ function start(orca2, { cli, now, tm = gitHub(cli) }) {
     return { opened: false, reason };
   });
   orca2.panels.handle("settings.skill", async () => ({ skill: String(await setting("orchestratorSkill") ?? "") || null }));
+  registerStartEpic(orca2);
   return {
     stop() {
       stopped = true;

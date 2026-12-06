@@ -51,6 +51,8 @@
     { "kind": "workspace:read" },
     { "kind": "notifications:show" },
     { "kind": "storage:own" },
-    { "kind": "settings:own" }
+    { "kind": "settings:own" },
+    { "kind": "workspace:write" },
+    { "kind": "notifications:show" }
   ]
 }

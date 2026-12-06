@@ -1,6 +1,7 @@
 import type { PluginRequests } from 'orca'
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { ActivityEvent, Epic, Model, ReadError } from '../model/types'
+import { registerStartEpic } from './start-epic'
 import { appendActivity, diffActivity, type Snapshot } from './activity'
 import { buildEpic, currentAsks, laneOf, type StoredEpic } from './build'
 import { CliError, type Cli } from './cli'
@@ -361,6 +362,8 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli) }: Deps)
   })
 
   orca.panels.handle('settings.skill', async () => ({ skill: String((await setting('orchestratorSkill')) ?? '') || null }))
+
+  registerStartEpic(orca)
 
   return {
     stop() {
