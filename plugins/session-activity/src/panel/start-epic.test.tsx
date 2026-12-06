@@ -28,15 +28,26 @@ test('no skill set says so', async () => {
 
 test('one offered epic is preselected', async () => {
   const view = await mount(panel, { host: host({ 'epics.open': open([two[0]]) }), persisted: form() })
-  assert.ok(view.find({ type: 'Field', text: /9 tickets/ }) ?? view.find({ text: /9 tickets/ }))
+  assert.equal(view.find({ type: 'Select' })?.props.value, `${repo}#1150`)
+  assert.ok(view.find({ text: /9 tickets/ }))
   await view.unmount()
 })
 
 test('running epics are named and not offered', async () => {
+  const view = await mount(panel, { host: host({ 'epics.open': open(two, [`${repo}#1150`, `${repo}#1151`]) }), persisted: form() })
+  assert.ok(view.find({ type: 'Text', text: /no open epics/ }))
+  await view.unmount()
+  const v2 = await mount(panel, { host: host({ 'epics.open': open([...two, E(1152, 'Wishlists', 2)], [`${repo}#1150`]) }), persisted: form() })
+  assert.ok(v2.find({ text: /#1150 is already running here/ }))
+  const opts = v2.find({ type: 'Select' })?.props.options as { value: string }[]
+  assert.deepEqual(opts.map((o) => o.value), [`${repo}#1151`, `${repo}#1152`])
+  await v2.unmount()
+})
+
+test('a model epic that has ended is still offered', async () => {
   const model = twoEpics()
-  const ids = model.epics.map((e) => e.id)
-  const view = await mount(panel, { host: host({ 'epics.open': open(two, [ids[0]]) }, model), persisted: form() })
-  assert.ok(view.find({ type: 'Card', text: /Start epic/ }))
+  const view = await mount(panel, { host: host({ 'epics.open': open(two, []) }, model), persisted: form() })
+  assert.equal((view.find({ type: 'Select' })?.props.options as unknown[]).length, 2)
   await view.unmount()
 })
 
@@ -93,9 +104,32 @@ test('a failed start shows the reason and Try again returns Start epic', async (
   await view.unmount()
 })
 
-test('a starting form shows the spinner', async () => {
+test('a starting form shows the spinner and the epic it started', async () => {
   const view = await mount(panel, { host: host({ 'epics.open': open() }), persisted: form({ epicId: `${repo}#1150`, phase: 'starting' }) })
-  assert.ok(view.find({ type: 'Spinner', text: /Starting epic #1150/ }) ?? view.find({ type: 'Text', text: /Opening the orchestrator session/ }))
+  assert.equal(view.find({ type: 'Spinner' })?.props.label, 'Starting epic #1150…')
+  assert.ok(view.find({ text: /Opening the orchestrator session/ }))
+  await view.unmount()
+})
+
+test('a start the closed panel lost is cleared once the epic is running', async () => {
+  const view = await mount(panel, { host: host({ 'epics.open': open(two, [`${repo}#1150`]) }), persisted: form({ epicId: `${repo}#1150`, phase: 'starting', since: Date.now() }) })
+  assert.equal((view.persisted.plugin['start-form'] as { phase: string }).phase, 'idle')
+  await view.unmount()
+})
+
+test('a start older than a minute is reset on mount', async () => {
+  const view = await mount(panel, { host: host({ 'epics.open': open() }), persisted: form({ epicId: `${repo}#1150`, phase: 'starting', since: Date.now() - 120_000 }) })
+  assert.equal((view.persisted.plugin['start-form'] as { phase: string }).phase, 'idle')
+  await view.unmount()
+})
+
+test('another failure reason is shown alone, without the launch wording', async () => {
+  const view = await mount(panel, {
+    host: host({ 'epics.open': open([two[0]]), 'epic.start': { error: 'no_workspace', reason: "Open a workspace of the epic's repo first." } }),
+    persisted: form()
+  })
+  await view.press({ type: 'Button', text: 'Start epic' })
+  assert.ok(view.find({ text: /^Open a workspace of the epic's repo first\.$/ }))
   await view.unmount()
 })
 
@@ -103,5 +137,6 @@ test('Cancel closes and resets the card', async () => {
   const view = await mount(panel, { host: host({ 'epics.open': open([]) }, twoEpics()), persisted: form({ notes: 'x' }) })
   await view.press({ type: 'Button', text: 'Cancel' })
   assert.equal(view.find({ type: 'Card', text: /Start epic/ }), null)
+  assert.equal((view.persisted.plugin['start-form'] as { notes: string }).notes, '')
   await view.unmount()
 })

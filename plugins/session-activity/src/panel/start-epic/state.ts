@@ -20,7 +20,11 @@ const STARTING_MS = 60_000
 export function loadList(): void {
   set(listAtom, null)
   plugin.request('epics.open', {}).then(
-    (out) => set(listAtom, out),
+    (out) => {
+      set(listAtom, out)
+      // A start the closed panel lost may have gone through: the epic is running now, so the form is done.
+      if ('running' in out) update(formAtom, (f) => (f.phase === 'starting' && out.running.includes(f.epicId) ? blank : f))
+    },
     (e: unknown) => set(listAtom, { error: 'failed', reason: e instanceof Error ? e.message : String(e) })
   )
 }
@@ -30,7 +34,7 @@ export function setupStartEpic(ctx: PanelContext): void {
   update(formAtom, (f) => (f.phase === 'starting' && f.since !== undefined && Date.now() - f.since > STARTING_MS ? { ...f, phase: 'idle' as const } : f))
   ctx.subscriptions.push(
     plugin.on('epics.changed', (model: Model) =>
-      update(formAtom, (f) => (f.phase === 'starting' && model.epics.some((e) => e.id === f.epicId) ? blank : f))
+      update(formAtom, (f) => (model.epics.some((e) => e.id === f.epicId) && (f.phase === 'starting' || f.phase === 'error') ? blank : f))
     )
   )
   loadList()
@@ -40,15 +44,20 @@ export function setupStartEpic(ctx: PanelContext): void {
   )
 }
 
+let inflight = false
+
 export async function startEpic(f: Form, epicId: string, onOpenChange: (open: boolean) => void): Promise<void> {
+  if (inflight) return
   if (!epicId) return void set(formAtom, { ...f, phase: 'nopick' })
+  inflight = true
   set(formAtom, { ...f, epicId, phase: 'starting', error: '', since: Date.now() })
-  const out = await plugin.request('epic.start', f.notes.trim() ? { epicId, notes: f.notes.trim() } : { epicId }).catch((e: unknown) => ({
+  const out = await plugin.request('epic.start', f.notes.trim() ? { epicId, notes: f.notes.trim() } : { epicId }, { timeoutMs: 120_000 }).catch((e: unknown) => ({
     error: 'launch_failed' as const,
     reason: e instanceof Error ? e.message : String(e)
   }))
+  inflight = false
   if ('started' in out) {
     set(formAtom, blank)
     onOpenChange(false)
-  } else set(formAtom, { ...f, epicId, phase: 'error', error: `The orchestrator session didn't open: ${out.reason}` })
+  } else set(formAtom, { ...f, epicId, phase: 'error', error: out.error === 'launch_failed' ? `The orchestrator session didn't open: ${out.reason}` : out.reason })
 }

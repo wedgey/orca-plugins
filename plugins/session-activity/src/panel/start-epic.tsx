@@ -12,7 +12,7 @@ const hashes = (ids: string[]) => {
   return n.length < 2 ? n.join('') : `${n.slice(0, -1).join(', ')} and ${n[n.length - 1]}`
 }
 
-export function StartEpic({ runningEpicIds, placement, open, onOpenChange }: StartEpicProps) {
+export function StartEpic({ placement, open, onOpenChange }: StartEpicProps) {
   const f = read(formAtom)
   const isOpen = open || f.open
   if (placement === 'button') {
@@ -22,7 +22,7 @@ export function StartEpic({ runningEpicIds, placement, open, onOpenChange }: Sta
         variant="outline"
         onPress={() => {
           if (!isOpen) loadList()
-          set(formAtom, { ...f, open: false })
+          set(formAtom, { ...blank, notes: f.notes })
           onOpenChange(!isOpen)
         }}
       >
@@ -31,7 +31,7 @@ export function StartEpic({ runningEpicIds, placement, open, onOpenChange }: Sta
     )
   }
   if (placement === 'form' && !isOpen) return null
-  const body = <Body f={f} runningEpicIds={runningEpicIds} placement={placement} onOpenChange={onOpenChange} />
+  const body = <Body f={f} placement={placement} onOpenChange={onOpenChange} />
   if (placement === 'form') return <Card title="Start epic">{body}</Card>
   return (
     <Stack gap="md">
@@ -41,7 +41,7 @@ export function StartEpic({ runningEpicIds, placement, open, onOpenChange }: Sta
   )
 }
 
-function Body({ f, runningEpicIds, placement, onOpenChange }: { f: Form; runningEpicIds: string[]; placement: StartEpicProps['placement']; onOpenChange: (open: boolean) => void }) {
+function Body({ f, placement, onOpenChange }: { f: Form; placement: StartEpicProps['placement']; onOpenChange: (open: boolean) => void }) {
   const list = read(listAtom)
   const skill = read(skillAtom)
   const cancel = () => {
@@ -53,11 +53,11 @@ function Body({ f, runningEpicIds, placement, onOpenChange }: { f: Form; running
       Cancel
     </Button>
   )
-  if (list === null) return <Spinner label="Loading open epics from GitHub…" />
+  if (list === null) return <Stack gap="sm"><Spinner label="Loading open epics from GitHub…" />{cancelButton}</Stack>
   if ('error' in list) {
-    if (list.error === 'not_found') return <Text>{NO_TASK_MANAGER}</Text>
+    if (list.error === 'not_found') return <Stack gap="sm"><Text>{NO_TASK_MANAGER}</Text>{cancelButton}</Stack>
     return (
-      <Callout tone="danger" title="Couldn't load open epics">
+      <Callout tone="danger" icon="error" title="Couldn't load open epics">
         <Stack gap="sm">
           <Text size="xs">{list.reason}</Text>
           <Row gap="sm">
@@ -68,7 +68,7 @@ function Body({ f, runningEpicIds, placement, onOpenChange }: { f: Form; running
       </Callout>
     )
   }
-  const running = [...new Set([...runningEpicIds, ...list.running])]
+  const running = list.running
   const offered = list.epics.filter((e) => !running.includes(e.id))
   if (!offered.length)
     return (
@@ -89,7 +89,7 @@ function Body({ f, runningEpicIds, placement, onOpenChange }: { f: Form; running
       ? `${hashes(running)} ${running.length === 1 ? 'is' : 'are'} already running here.`
       : undefined
   const edit = (patch: Partial<Form>) => set(formAtom, { ...f, ...patch, phase: 'idle' })
-  const shownId = picked || f.epicId
+  const shownId = f.epicId || picked
   return (
     <Stack gap="md">
       {placement === 'panel' && (
@@ -108,15 +108,16 @@ function Body({ f, runningEpicIds, placement, onOpenChange }: { f: Form; running
         />
       </Field>
       <Textarea label="Notes (optional)" placeholder="Anything the orchestrator should know" rows={3} value={f.notes} disabled={starting} onChange={(notes) => edit({ notes })} />
-      <Text muted size="xs">{skill ? `Skill: ${skill} (from settings)` : 'Skill: none (set one in the plugin settings)'}</Text>
+      {skill !== undefined && <Text muted size="xs">{skill ? `Skill: ${skill} (from settings)` : 'Skill: none (set one in the plugin settings)'}</Text>}
       {starting && (
         <Stack gap="xs">
           <Spinner label={`Starting epic #${numberOf(shownId)}…`} />
           <Text muted size="xs">Opening the orchestrator session</Text>
+          {cancelButton}
         </Stack>
       )}
       {f.phase === 'error' && (
-        <Callout tone="danger" title={`Couldn't start epic #${numberOf(shownId)}`}>
+        <Callout tone="danger" icon="error" title={`Couldn't start epic #${numberOf(shownId)}`}>
           <Stack gap="sm">
             <Text size="xs">{f.error}</Text>
             <Row gap="md">
