@@ -10,7 +10,7 @@ const mins = (m: number) => new Date(Date.now() - m * 60_000).toISOString()
 const QUESTION = "The spec shows two empty states for a user with no orders. Use the catalog's existing empty state, or draw a new one with a 'Browse products' button?"
 const TEXT = "Use the catalog's existing empty state."
 const asking = (extra: Partial<Ticket['question'] & object> = {}): Ticket =>
-  ticket(11, 1107, 'Empty and error states', 'Needs you', { question: { text: QUESTION, askedAt: mins(6), replySupported: true, ...extra } })
+  ticket(1103, 1107, 'Empty and error states', 'Needs you', { question: { text: QUESTION, askedAt: mins(6), replySupported: true, ...extra } })
 
 const open = (t: Ticket, replies: Record<string, ReplyRecord> = {}) => ({
   persisted: { plugin: { 'open-tickets': { [t.id]: true }, replies } }
@@ -33,7 +33,7 @@ const other = (): CheckScenario => {
   const mine = asking()
   const theirs = ticket(1140, 1146, 'Undo history list', 'Needs you', { question: { text: 'Show the undo history newest first, or oldest first?', askedAt: mins(2), replySupported: true } })
   const failed = ticket(1103, 1112, 'Export to CSV', 'Failed', { error: 'check failed twice' })
-  const a = epic(11, 'Order history: list and detail', [mine, failed], { counts: countEpic([mine, failed], 3) })
+  const a = epic(1103, 'Order history: list and detail', [mine, failed], { counts: countEpic([mine, failed], 3) })
   const b = epic(1140, 'Cart undo changes', [theirs], { startedAt: epicB().startedAt, counts: countEpic([theirs], 3) })
   return {
     requests: { 'epics.get': { epics: [b, a], activity: [] } },

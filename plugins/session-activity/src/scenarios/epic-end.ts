@@ -1,6 +1,6 @@
 import type { CheckScenario } from 'orca/testing'
 import type { Epic, Model, Ticket } from '../model/types'
-import { epicWith } from './status-bar'
+import { epicWith, titleOf } from './status-bar'
 import { epic, epicA, ticket } from './shell-fixtures'
 
 const id = (n: number) => `wedgey/orca-plugins#${n}`
@@ -25,7 +25,7 @@ export const endedFailed = (): Epic =>
     prs: [{ number: 1117, url: pr(1117), state: 'Open', checks: { done: 3, total: 3, failing: 1, running: false }, review: null }]
   })
 
-const doneB = (): Epic => epic(1140, 'Cart undo changes', [1141, 1142, 1143].map((n, i) => ticket(1140, n, `Ticket ${i + 1}`, 'Merged')), { end: 'done' })
+const doneB = (): Epic => epic(1140, 'Cart undo changes', [1141, 1142, 1143].map((n) => ticket(1140, n, titleOf(n), 'Merged')), { end: 'done' })
 const endedB = (): Epic => epic(1140, 'Cart undo changes', [ticket(1140, 1141, 'Invoice list', 'Merged'), ticket(1140, 1142, 'Payment methods', 'Merged'), ticket(1140, 1143, 'Receipts', 'Failed', { error: 'check failed twice' })], { end: 'failed', failed: { ticketId: id(1143) } })
 
 export const readError = (): Epic => ({ ...epicA(), readError: { source: 'github', message: 'HTTP 502' }, lastReadAt: new Date(Date.now() - 4 * 60_000).toISOString() })

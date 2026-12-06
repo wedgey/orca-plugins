@@ -46,6 +46,7 @@ test('PR facts word the checks and the review', () => {
   assert.equal(prFacts(rows['in-review-two-prs'].prs[0]), '· Merged · Checks 6/6 · Approved')
   assert.equal(prFacts(rows.failed.prs[0]), '· Draft · Checks 3/5 · 2 failing')
   assert.equal(prFacts(rows['pr-open'].prs[0]), '· Open · Checks running')
+  assert.equal(prFacts({ ...rows['pr-open'].prs[0], checks: { done: 0, total: 0, failing: 0, running: false } }), '· Open', 'a PR with no checks names none')
 })
 
 test('open detail keeps the board order and values', () => {

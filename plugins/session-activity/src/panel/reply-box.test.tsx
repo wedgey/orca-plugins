@@ -58,7 +58,7 @@ test('the session link asks for the epic\'s orchestrator', async () => {
   const calls: unknown[] = []
   const view = await boot('reply-rest', { sent: true }, calls)
   await view.press({ type: 'Link', text: 'Open orchestrator session' })
-  assert.deepEqual(calls, [{ kind: 'orchestrator', epicId: 'wedgey/orca-plugins#11' }])
+  assert.deepEqual(calls, [{ kind: 'orchestrator', epicId: 'wedgey/orca-plugins#1103' }])
   await view.unmount()
 })
 

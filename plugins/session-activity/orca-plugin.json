@@ -4,7 +4,7 @@
   "name": "Session Activity",
   "version": "0.2.0",
   "description": "Watches the agent sessions of an epic and shows which need you.",
-  "engines": { "orca": ">=1.4.248" },
+  "engines": { "orca": ">=1.4.259" },
   "execution": "trusted-worker",
   "pluginApi": 1,
   "main": "dist/worker.js",

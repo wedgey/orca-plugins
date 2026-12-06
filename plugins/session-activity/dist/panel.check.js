@@ -91,14 +91,31 @@ var twoEpics = () => ({ epics: [epicB(), epicA()], activity: activity() });
 var oneEpic = () => ({ epics: [epicA()], activity: activity() });
 
 // src/scenarios/status-bar.ts
+var TITLES = {
+  1103: "Order history: list and detail",
+  1104: "Order list",
+  1105: "Order details",
+  1106: "Order totals chart",
+  1107: "Empty and error states",
+  1108: "Returns editor",
+  1109: "Reorder from history",
+  1110: "Copy and message keys",
+  1111: "Route and nav entry",
+  1112: "Export to CSV",
+  1140: "Cart undo changes",
+  1141: "Invoice list",
+  1142: "Payment methods",
+  1143: "Receipts"
+};
+var titleOf = (n) => TITLES[n] ?? `Ticket ${n}`;
 function epicWith(number, total, merged, states = [], extra = {}) {
   const base = number;
   const all = [...states, ...Array(merged).fill("Merged")];
   while (all.length < total) all.push("Queued");
   const tickets = all.map(
-    (s, i) => ticket(number, base + i + 1, `Ticket ${i + 1}`, s, s === "Needs you" ? { question: { text: "Which way?", askedAt: "2026-12-06T10:00:00Z", replySupported: true } } : s === "Failed" ? { error: "check failed twice" } : {})
+    (s, i) => ticket(number, base + i + 1, titleOf(base + i + 1), s, s === "Needs you" ? { question: { text: "Which way?", askedAt: "2026-12-06T10:00:00Z", replySupported: true } } : s === "Failed" ? { error: "check failed twice" } : {})
   );
-  return epic(number, `Epic ${number}`, tickets, { counts: countEpic(tickets, 3), ...extra });
+  return epic(number, titleOf(number), tickets, { counts: countEpic(tickets, 3), ...extra });
 }
 var one = (e) => ({ epics: [e], activity: [] });
 var two = (a, b) => ({ epics: [a, b], activity: [] });
@@ -134,7 +151,7 @@ var endedFailed = () => patch(epicWith(1103, 9, 0, [...Array(8).fill("Merged"), 
   hasSession: true,
   prs: [{ number: 1117, url: pr(1117), state: "Open", checks: { done: 3, total: 3, failing: 1, running: false }, review: null }]
 });
-var doneB = () => epic(1140, "Cart undo changes", [1141, 1142, 1143].map((n, i) => ticket(1140, n, `Ticket ${i + 1}`, "Merged")), { end: "done" });
+var doneB = () => epic(1140, "Cart undo changes", [1141, 1142, 1143].map((n) => ticket(1140, n, titleOf(n), "Merged")), { end: "done" });
 var endedB = () => epic(1140, "Cart undo changes", [ticket(1140, 1141, "Invoice list", "Merged"), ticket(1140, 1142, "Payment methods", "Merged"), ticket(1140, 1143, "Receipts", "Failed", { error: "check failed twice" })], { end: "failed", failed: { ticketId: id2(1143) } });
 var readError = () => ({ ...epicA(), readError: { source: "github", message: "HTTP 502" }, lastReadAt: new Date(Date.now() - 4 * 6e4).toISOString() });
 var epicEnd = {
@@ -160,7 +177,7 @@ var haiku = profile("haiku", "low");
 var ok = (n) => ({ done: n, total: n, failing: 0, running: false });
 var pr2 = (number, state, checks, review = null) => ({ number, url: `https://github.com/wedgey/orca-plugins/pull/${number}`, state, checks, review });
 var idOf = (n) => `wedgey/orca-plugins#${n}`;
-var row = (n, title, state, extra) => ticket(11, n, title, state, { profile: opus, ...extra });
+var row = (n, title, state, extra) => ticket(1103, n, title, state, { profile: opus, ...extra });
 var rows = {
   queued: row(1109, "Copy and message keys", "Queued", { profile: haiku, planned: true }),
   blocked: row(1108, "Returns editor", "Blocked", { profile: null, blockers: [idOf(1105), idOf(1106)] }),
@@ -176,7 +193,7 @@ var rows = {
   failed: row(1112, "Seed data for e2e", "Failed", { hasSession: true, branch: "wedgey/1112-seed-data", error: "Seed script times out after 120 s on the CI runner.", retry: { count: 1, max: 1, firstProfile: sonnet, firstError: null }, prs: [pr2(1117, "Draft", { done: 3, total: 5, failing: 2, running: false })] }),
   stuck: row(1106, "Order totals chart", "Stuck", { hasSession: true, startedAt: mins(52), lastActivityAt: mins(34), branch: "wedgey/1106-order-totals" })
 };
-var epicWith2 = (tickets) => epic(11, "Order history: list and detail", tickets, { counts: countEpic(tickets, 3) });
+var epicWith2 = (tickets) => epic(1103, "Order history: list and detail", tickets, { counts: countEpic(tickets, 3) });
 var serve3 = (tickets, open4) => ({
   requests: { "epics.get": { epics: [epicWith2(tickets)], activity: [] } },
   persisted: { plugin: { "open-tickets": Object.fromEntries(tickets.map((t) => [t.id, open4])) } }
@@ -193,7 +210,7 @@ var ticketRow = {
 var mins2 = (m) => new Date(Date.now() - m * 6e4).toISOString();
 var QUESTION = "The spec shows two empty states for a user with no orders. Use the catalog's existing empty state, or draw a new one with a 'Browse products' button?";
 var TEXT = "Use the catalog's existing empty state.";
-var asking = (extra = {}) => ticket(11, 1107, "Empty and error states", "Needs you", { question: { text: QUESTION, askedAt: mins2(6), replySupported: true, ...extra } });
+var asking = (extra = {}) => ticket(1103, 1107, "Empty and error states", "Needs you", { question: { text: QUESTION, askedAt: mins2(6), replySupported: true, ...extra } });
 var open2 = (t, replies = {}) => ({
   persisted: { plugin: { "open-tickets": { [t.id]: true }, replies } }
 });
@@ -212,7 +229,7 @@ var other = () => {
   const mine = asking();
   const theirs = ticket(1140, 1146, "Undo history list", "Needs you", { question: { text: "Show the undo history newest first, or oldest first?", askedAt: mins2(2), replySupported: true } });
   const failed = ticket(1103, 1112, "Export to CSV", "Failed", { error: "check failed twice" });
-  const a = epic(11, "Order history: list and detail", [mine, failed], { counts: countEpic([mine, failed], 3) });
+  const a = epic(1103, "Order history: list and detail", [mine, failed], { counts: countEpic([mine, failed], 3) });
   const b = epic(1140, "Cart undo changes", [theirs], { startedAt: epicB().startedAt, counts: countEpic([theirs], 3) });
   return {
     requests: { "epics.get": { epics: [b, a], activity: [] } },

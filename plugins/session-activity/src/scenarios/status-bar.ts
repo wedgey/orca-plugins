@@ -3,15 +3,22 @@ import { countEpic } from '../model/count'
 import type { Epic, LaneState, Model } from '../model/types'
 import { epic, ticket } from './shell-fixtures'
 
+const TITLES: Record<number, string> = {
+  1103: 'Order history: list and detail', 1104: 'Order list', 1105: 'Order details', 1106: 'Order totals chart', 1107: 'Empty and error states',
+  1108: 'Returns editor', 1109: 'Reorder from history', 1110: 'Copy and message keys', 1111: 'Route and nav entry', 1112: 'Export to CSV',
+  1140: 'Cart undo changes', 1141: 'Invoice list', 1142: 'Payment methods', 1143: 'Receipts'
+}
+export const titleOf = (n: number) => TITLES[n] ?? `Ticket ${n}`
+
 /** `n` tickets of epic `number`: the given states first, then Merged to fill `merged`, then Queued up to `total`. */
 export function epicWith(number: number, total: number, merged: number, states: LaneState[] = [], extra: Partial<Epic> = {}): Epic {
   const base = number
   const all: LaneState[] = [...states, ...Array<LaneState>(merged).fill('Merged')]
   while (all.length < total) all.push('Queued')
   const tickets = all.map((s, i) =>
-    ticket(number, base + i + 1, `Ticket ${i + 1}`, s, s === 'Needs you' ? { question: { text: 'Which way?', askedAt: '2026-12-06T10:00:00Z', replySupported: true } } : s === 'Failed' ? { error: 'check failed twice' } : {})
+    ticket(number, base + i + 1, titleOf(base + i + 1), s, s === 'Needs you' ? { question: { text: 'Which way?', askedAt: '2026-12-06T10:00:00Z', replySupported: true } } : s === 'Failed' ? { error: 'check failed twice' } : {})
   )
-  return epic(number, `Epic ${number}`, tickets, { counts: countEpic(tickets, 3), ...extra })
+  return epic(number, titleOf(number), tickets, { counts: countEpic(tickets, 3), ...extra })
 }
 
 const one = (e: Epic): Model => ({ epics: [e], activity: [] })
