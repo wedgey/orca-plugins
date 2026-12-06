@@ -1,0 +1,33 @@
+{
+  "id": "89499dff-b817-4977-b637-e9bc3d8f7f53",
+  "ok": true,
+  "result": {
+    "runId": "run_a270521eb439",
+    "legacyReadOnly": false,
+    "tasks": [
+      {
+        "id": "task_ab83ece1aa90",
+        "run_id": "run_a270521eb439",
+        "parent_id": null,
+        "created_by_terminal_handle": "term_3ffa7f47-a901-41d4-b024-931b3e2b03af",
+        "created_by_pane_key": "53ee323e-e752-4572-b684-933c87076ba2:fc0a8f81-0a73-42ea-a00f-0591ade81aa0",
+        "created_by_process_incarnation": "6e653439-2257-4ece-80f9-93371d69f690::/var/tmp/spike18/repo@@2ea92abb:94f65fcc-4a9c-4aee-99ce-6b8bdb87cb84",
+        "created_by_run_generation": 1,
+        "task_title": "spike18 probe",
+        "display_name": "spike18 probe",
+        "spec": "Spike probe for a plugin test. Edit no files. Do exactly these steps:\n1. Run: orca orchestration task-update --note \"profile: claude · claude-haiku-4-5 · low\" --json\n2. Run: orca orchestration ask --question \"spike18: did this question reach the coordinator?\" --options \"yes,no\" --json\n   Then end your turn. Orca wakes you with the answer as mail.\n3. When the answer arrives, run: orca orchestration task-update --note \"spike18 reply received\" --json\n   and then finish.\n",
+        "status": "dispatched",
+        "deps": "[]",
+        "result": null,
+        "created_at": "2026-12-06 01:35:54",
+        "completed_at": null,
+        "assignee_handle": "term_dde4f306-6374-44b0-b9cb-364188d9ae9d",
+        "dispatch_id": "ctx_580a51d77160"
+      }
+    ],
+    "count": 1
+  },
+  "_meta": {
+    "runtimeId": "3e6bcc66-617d-45f6-97b3-528a82d8fe20"
+  }
+}

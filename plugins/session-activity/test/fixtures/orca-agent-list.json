@@ -1,0 +1,32 @@
+{
+  "id": "209091da-dc53-487b-ab46-5e051d3d28da",
+  "ok": true,
+  "result": {
+    "agents": [
+      {
+        "orcaSessionId": "0c980ec5-fca9-40fe-9f0e-382905e4d696",
+        "kind": "terminal",
+        "agent": "claude",
+        "state": "waiting",
+        "worktreeId": "6e653439-2257-4ece-80f9-93371d69f690::/var/tmp/spike18/repo",
+        "workspace": "main",
+        "repo": "repo",
+        "hostId": "local",
+        "paneKey": "9af2319b-237c-4ee8-a2f0-c76aa4f05283:c351512b-95f2-4eaf-97a9-4c9c2cfd2efc",
+        "title": "worker-task_ab83ece1aa90",
+        "lastAssistantMessage": null,
+        "updatedAt": 1796520964531
+      }
+    ],
+    "truncated": false,
+    "hostScope": {
+      "hostIds": [
+        "local"
+      ],
+      "omittedHostIds": []
+    }
+  },
+  "_meta": {
+    "runtimeId": "3e6bcc66-617d-45f6-97b3-528a82d8fe20"
+  }
+}

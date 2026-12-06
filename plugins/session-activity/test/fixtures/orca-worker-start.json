@@ -1,0 +1,98 @@
+{
+  "id": "4b316901-71bd-4431-b701-e30aa7a2eb1b",
+  "ok": true,
+  "result": {
+    "state": "ready",
+    "runId": "run_a270521eb439",
+    "taskId": "task_ab83ece1aa90",
+    "dispatchId": "ctx_580a51d77160",
+    "stage": "input_accepted",
+    "turnStart": "observed",
+    "setup": {
+      "requested": "not_applicable",
+      "effective": "not_applicable",
+      "source": "existing_worktree",
+      "hookFound": false,
+      "startupPolicy": "start-immediately",
+      "state": "not_applicable"
+    },
+    "launch": {
+      "requested": {
+        "agent": "claude",
+        "model": "claude-haiku-4-5",
+        "effort": "low"
+      },
+      "effective": {
+        "agent": "claude",
+        "model": "claude-haiku-4-5",
+        "effort": "low"
+      }
+    },
+    "mode": {
+      "mode": "terminal",
+      "preferred": "terminal",
+      "reason": "user_default",
+      "detail": "Started a terminal agent worker, the default for new agent tabs in your settings."
+    },
+    "timeoutMs": 60000,
+    "effects": [
+      {
+        "kind": "worktree",
+        "action": "reused",
+        "id": "6e653439-2257-4ece-80f9-93371d69f690::/var/tmp/spike18/repo"
+      },
+      {
+        "kind": "setup",
+        "action": "not_applicable",
+        "state": "not_applicable"
+      },
+      {
+        "kind": "terminal",
+        "role": "agent",
+        "action": "created",
+        "id": "term_dde4f306-6374-44b0-b9cb-364188d9ae9d",
+        "surface": "background"
+      },
+      {
+        "kind": "dispatch_input",
+        "role": "agent",
+        "id": "term_dde4f306-6374-44b0-b9cb-364188d9ae9d",
+        "state": "accepted"
+      }
+    ],
+    "prompt": {
+      "requestId": "ca30fdd1-f70b-4794-9bea-1f7292dfe1a5",
+      "stages": [
+        "input_accepted",
+        "turn_started"
+      ],
+      "provider": "claude",
+      "observation": "supported",
+      "processIncarnation": "7b29da89-792f-4472-a78d-6f0f809771d1",
+      "generation": 14,
+      "baselineWorkingSequence": 0,
+      "baselineExplicitWorkingStartedAt": null,
+      "baselinePermissionSequence": 0,
+      "submit": {
+        "pastedAt": 1796520957541,
+        "renderWait": "quiet",
+        "enteredAt": 1796520959538
+      }
+    },
+    "residualResources": [],
+    "next": "Orca wakes you when workers report; end your turn when you're done.",
+    "keepOpenByDefault": false,
+    "run": {
+      "id": "run_a270521eb439",
+      "objective": "spike18 scratch run (delete me)",
+      "created": false
+    },
+    "mutation": {
+      "requestId": "ca30fdd1-f70b-4794-9bea-1f7292dfe1a5",
+      "replayed": false
+    }
+  },
+  "_meta": {
+    "runtimeId": "3e6bcc66-617d-45f6-97b3-528a82d8fe20"
+  }
+}

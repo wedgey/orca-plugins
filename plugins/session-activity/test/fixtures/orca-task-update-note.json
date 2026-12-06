@@ -1,0 +1,10 @@
+{
+  "ok": true,
+  "result": {
+    "taskId": "task_ab83ece1aa90",
+    "status": "dispatched",
+    "dispatchId": "ctx_580a51d77160",
+    "note": "profile: claude · claude-haiku-4-5 · low",
+    "updatedAt": "2026-12-06T01:37:02.918Z"
+  }
+}

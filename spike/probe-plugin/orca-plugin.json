@@ -1,0 +1,44 @@
+{
+  "manifestVersion": 2,
+  "id": "spike18-probe",
+  "name": "Spike 18 probe",
+  "version": "0.1.0",
+  "description": "Spike #18 probe: runs gh and orca from the worker with execFile.",
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "spike18-probe",
+        "title": "Spike 18 probe",
+        "icon": "blocks",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "agent:read"
+    },
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "terminal:send"
+    },
+    {
+      "kind": "terminal:read"
+    },
+    {
+      "kind": "agent:launch"
+    }
+  ]
+}

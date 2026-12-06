@@ -1,0 +1,28 @@
+{
+  "id": "18f6b091-36e2-462a-b75e-bfd778b39f2d",
+  "ok": true,
+  "result": {
+    "run": {
+      "id": "run_a270521eb439",
+      "objective": "spike18 scratch run (delete me)",
+      "coordinator_handle": "term_3ffa7f47-a901-41d4-b024-931b3e2b03af",
+      "consumer_generation": 1,
+      "legacy": 0,
+      "created_at": "2026-12-06T01:35:46Z",
+      "updated_at": "2026-12-06T01:35:46Z"
+    },
+    "removedWork": {
+      "coverage": "complete",
+      "recordedSince": "2026-11-26T04:13:58Z",
+      "tasks": 0,
+      "dispatches": 0,
+      "workers": 0,
+      "terminals": 0,
+      "activeWorkersAtRemoval": 0,
+      "lastRemovedAt": null
+    }
+  },
+  "_meta": {
+    "runtimeId": "3e6bcc66-617d-45f6-97b3-528a82d8fe20"
+  }
+}

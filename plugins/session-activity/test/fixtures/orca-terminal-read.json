@@ -1,0 +1,26 @@
+{
+  "id": "e8855a65-573c-43cf-ad1d-2d0efd787a6b",
+  "ok": true,
+  "result": {
+    "terminal": {
+      "handle": "term_3ffa7f47-a901-41d4-b024-931b3e2b03af",
+      "status": "running",
+      "tail": [
+        "node ➜ /var/tmp/spike18/repo (main) $orca orchestration gate-list --run run_a270521eb439 --json | tr -d '\\n'; echo; echo SPIKE18_DONE",
+        "{\"ok\":true,\"result\":{\"gates\":[],\"runId\":\"run_a270521eb439\"}}",
+        "SPIKE18_DONE",
+        "node ➜ /var/tmp/spike18/repo (main) $"
+      ],
+      "truncated": false,
+      "limited": false,
+      "oldestCursor": "0",
+      "nextCursor": "3",
+      "latestCursor": "3",
+      "returnedLineCount": 4,
+      "source": "stream"
+    }
+  },
+  "_meta": {
+    "runtimeId": "3e6bcc66-617d-45f6-97b3-528a82d8fe20"
+  }
+}
