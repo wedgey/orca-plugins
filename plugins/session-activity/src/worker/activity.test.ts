@@ -49,3 +49,11 @@ test('the log keeps the newest 200 events', () => {
   assert.equal(log[0].ticketId, '-1')
   assert.equal(log.at(-1)!.ticketId, String(MAX_EVENTS - 2))
 })
+
+test('an event keeps what the ticket showed at the time', () => {
+  const { next } = diffActivity({}, [epic(tk())], AT)
+  const [ev] = diffActivity(next, [epic(tk({ verdict: { state: 'changes requested', findings: 2 } }))], AT).events
+  assert.deepEqual(ev.detail, { verdict: { state: 'changes requested', findings: 2 } })
+  const [opened] = diffActivity(next, [epic(tk({ state: 'PR open', prs: [pr] }))], AT).events
+  assert.deepEqual(opened.detail, { pr: { number: 10, url: '' } })
+})

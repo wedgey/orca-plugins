@@ -101,7 +101,10 @@ export type ActivityType =
   | 'Merged'
   | 'Failed after retry'
 
-export type ActivityEvent = { type: ActivityType; epicId: string; ticketId: string | null; at: string }
+/** What the ticket showed when the event happened, so a later line still reads as it did then. Absent on older log entries. */
+export type ActivityDetail = { verdict?: Verdict; pr?: { number: number; url: string }; retry?: { count: number; max: number } }
+
+export type ActivityEvent = { type: ActivityType; epicId: string; ticketId: string | null; at: string; detail?: ActivityDetail }
 
 export type Model = { epics: Epic[]; activity: ActivityEvent[] }
 
