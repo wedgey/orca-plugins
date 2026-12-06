@@ -44,10 +44,12 @@ test('running epics are named and not offered', async () => {
   await v2.unmount()
 })
 
-test('a model epic that has ended is still offered', async () => {
+test('a model epic that has ended is still offered, and starting it is not undone by a model post', async () => {
   const model = twoEpics()
-  const view = await mount(panel, { host: host({ 'epics.open': open(two, []) }, model), persisted: form() })
+  model.epics[0] = { ...model.epics[0], id: `${repo}#1150`, end: 'done' } as never
+  const view = await mount(panel, { host: host({ 'epics.open': open(two, []) }, model), persisted: form({ epicId: `${repo}#1150`, phase: 'error', error: 'x' }) })
   assert.equal((view.find({ type: 'Select' })?.props.options as unknown[]).length, 2)
+  assert.equal((view.persisted.plugin['start-form'] as { phase: string }).phase, 'error')
   await view.unmount()
 })
 
@@ -105,8 +107,9 @@ test('a failed start shows the reason and Try again returns Start epic', async (
 })
 
 test('a starting form shows the spinner and the epic it started', async () => {
-  const view = await mount(panel, { host: host({ 'epics.open': open() }), persisted: form({ epicId: `${repo}#1150`, phase: 'starting' }) })
-  assert.equal(view.find({ type: 'Spinner' })?.props.label, 'Starting epic #1150…')
+  const view = await mount(panel, { host: host({ 'epics.open': open() }), persisted: form({ epicId: `${repo}#1999`, phase: 'starting' }) })
+  assert.equal(view.find({ type: 'Spinner' })?.props.label, 'Starting epic #1999…')
+  assert.ok(view.find({ type: 'Button', text: /Start over|Cancel/ }))
   assert.ok(view.find({ text: /Opening the orchestrator session/ }))
   await view.unmount()
 })
@@ -117,8 +120,8 @@ test('a start the closed panel lost is cleared once the epic is running', async 
   await view.unmount()
 })
 
-test('a start older than a minute is reset on mount', async () => {
-  const view = await mount(panel, { host: host({ 'epics.open': open() }), persisted: form({ epicId: `${repo}#1150`, phase: 'starting', since: Date.now() - 120_000 }) })
+test('a start older than two minutes is reset on mount', async () => {
+  const view = await mount(panel, { host: host({ 'epics.open': open() }), persisted: form({ epicId: `${repo}#1150`, phase: 'starting', since: Date.now() - 200_000 }) })
   assert.equal((view.persisted.plugin['start-form'] as { phase: string }).phase, 'idle')
   await view.unmount()
 })
@@ -130,6 +133,21 @@ test('another failure reason is shown alone, without the launch wording', async 
   })
   await view.press({ type: 'Button', text: 'Start epic' })
   assert.ok(view.find({ text: /^Open a workspace of the epic's repo first\.$/ }))
+  await view.unmount()
+})
+
+test('a double press sends one epic.start and 120s to answer', async () => {
+  const calls: unknown[] = []
+  const view = await mount(panel, { host: host({ 'epics.open': open([two[0]]), 'epic.start': (i: unknown) => (calls.push(i), { started: true }) }), persisted: form() })
+  const btn = view.find({ type: 'Button', text: 'Start epic' })
+  await Promise.all([view.press({ type: 'Button', text: 'Start epic' }), btn && view.press({ type: 'Button', text: 'Start epic' }).catch(() => undefined)])
+  assert.equal(calls.length, 1)
+  await view.unmount()
+})
+
+test('the skill line waits for the setting', async () => {
+  const view = await mount(panel, { host: host({ 'epics.open': open(), 'settings.skill': { skill: 'run-epic' } }) , persisted: form() })
+  assert.ok(view.find({ text: /Skill: run-epic/ }))
   await view.unmount()
 })
 

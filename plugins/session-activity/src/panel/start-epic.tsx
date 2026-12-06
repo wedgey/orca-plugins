@@ -1,7 +1,7 @@
 import { Button, Callout, Card, Field, Heading, Link, Row, Select, Spinner, Stack, Text, Textarea, read, set } from 'orca'
 import type { StartEpicProps } from './seams'
 import { numberOf } from './shell-derive'
-import { blank, formAtom, listAtom, loadList, skillAtom, startEpic } from './start-epic/state'
+import { blank, formAtom, listAtom, loadList, resetStart, skillAtom, startEpic } from './start-epic/state'
 import type { Form } from './start-epic/state'
 
 const NO_TASK_MANAGER = 'Connect GitHub, GitLab, Linear or Jira in Orca Settings to run an epic.'
@@ -22,6 +22,7 @@ export function StartEpic({ placement, open, onOpenChange }: StartEpicProps) {
         variant="outline"
         onPress={() => {
           if (!isOpen) loadList()
+          resetStart()
           set(formAtom, { ...blank, notes: f.notes })
           onOpenChange(!isOpen)
         }}
@@ -45,6 +46,7 @@ function Body({ f, placement, onOpenChange }: { f: Form; placement: StartEpicPro
   const list = read(listAtom)
   const skill = read(skillAtom)
   const cancel = () => {
+    resetStart()
     set(formAtom, blank)
     onOpenChange(false)
   }
@@ -113,7 +115,9 @@ function Body({ f, placement, onOpenChange }: { f: Form; placement: StartEpicPro
         <Stack gap="xs">
           <Spinner label={`Starting epic #${numberOf(shownId)}…`} />
           <Text muted size="xs">Opening the orchestrator session</Text>
-          {cancelButton}
+          <Button variant="outline" onPress={cancel}>
+            {placement === 'form' ? 'Cancel' : 'Start over'}
+          </Button>
         </Stack>
       )}
       {f.phase === 'error' && (

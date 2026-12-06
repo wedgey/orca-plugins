@@ -15,7 +15,7 @@ export const listAtom = atom<OpenList>(null)
 /** undefined until settings.skill answers; null when no skill is set. */
 export const skillAtom = atom<string | null | undefined>(undefined)
 
-const STARTING_MS = 60_000
+const STARTING_MS = 120_000
 
 export function loadList(): void {
   set(listAtom, null)
@@ -34,7 +34,7 @@ export function setupStartEpic(ctx: PanelContext): void {
   update(formAtom, (f) => (f.phase === 'starting' && f.since !== undefined && Date.now() - f.since > STARTING_MS ? { ...f, phase: 'idle' as const } : f))
   ctx.subscriptions.push(
     plugin.on('epics.changed', (model: Model) =>
-      update(formAtom, (f) => (model.epics.some((e) => e.id === f.epicId) && (f.phase === 'starting' || f.phase === 'error') ? blank : f))
+      update(formAtom, (f) => (model.epics.some((e) => e.id === f.epicId && e.hasOrchestrator && e.end === 'running') && (f.phase === 'starting' || f.phase === 'error') ? blank : f))
     )
   )
   loadList()
@@ -45,19 +45,28 @@ export function setupStartEpic(ctx: PanelContext): void {
 }
 
 let inflight = false
+let lastSince = 0
+/** A Cancel or a reopened form drops the answer of the start still on its way. */
+export const resetStart = () => void (inflight = false)
 
 export async function startEpic(f: Form, epicId: string, onOpenChange: (open: boolean) => void): Promise<void> {
   if (inflight) return
   if (!epicId) return void set(formAtom, { ...f, phase: 'nopick' })
   inflight = true
-  set(formAtom, { ...f, epicId, phase: 'starting', error: '', since: Date.now() })
+  const since = (lastSince = Math.max(Date.now(), lastSince + 1))
+  set(formAtom, { ...f, epicId, phase: 'starting', error: '', since })
   const out = await plugin.request('epic.start', f.notes.trim() ? { epicId, notes: f.notes.trim() } : { epicId }, { timeoutMs: 120_000 }).catch((e: unknown) => ({
     error: 'launch_failed' as const,
     reason: e instanceof Error ? e.message : String(e)
   }))
+  let mine = false
+  update(formAtom, (cur) => {
+    if (cur.since !== since) return cur
+    mine = true
+    if ('started' in out) return blank
+    return { ...f, epicId, phase: 'error' as const, error: out.error === 'launch_failed' ? `The orchestrator session didn't open: ${out.reason}` : out.reason }
+  })
+  if (!mine) return
   inflight = false
-  if ('started' in out) {
-    set(formAtom, blank)
-    onOpenChange(false)
-  } else set(formAtom, { ...f, epicId, phase: 'error', error: out.error === 'launch_failed' ? `The orchestrator session didn't open: ${out.reason}` : out.reason })
+  if ('started' in out) onOpenChange(false)
 }
