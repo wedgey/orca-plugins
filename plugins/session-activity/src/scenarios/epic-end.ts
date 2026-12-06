@@ -36,6 +36,7 @@ export const epicEnd: Record<string, CheckScenario> = {
   'end-failed': serve(endedFailed()),
   'end-folded-done': serve(epicA(), doneB()),
   'end-done-open': { ...serve(epicA(), doneB()), persisted: open(id(1140)) },
+  'end-stopped': serve(epicWith(1103, 9, 4, [], { end: 'stopped' })),
   'end-ended-folded': serve(epicA(), endedB()),
   'read-error': serve(readError())
 }

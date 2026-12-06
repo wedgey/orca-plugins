@@ -47,7 +47,7 @@ function Detail({ ticket, epic, now }: { ticket: Ticket; epic: Epic; now: number
       {note && <Text size="xs">{`First try failed: ${note}`}</Text>}
       {items.length > 0 && <KeyValue label={`Ticket #${ticket.number}`} items={items} />}
       {ticket.state === 'Failed' && ticket.error && <Text size="xs" tone="danger">{ticket.error}</Text>}
-      {(ticket.state === 'Failed' || ticket.state === 'Stuck') && ticket.hasSession && <LaneLink ticketId={ticket.id} />}
+      {(ticket.state === 'Failed' || ticket.state === 'Stuck') && ticket.hasSession && <LaneLink ticketId={ticket.id} place="row" />}
       {/* #14 mounts the Needs-you reply box here, last, after everything above. */}
     </Stack>
   )

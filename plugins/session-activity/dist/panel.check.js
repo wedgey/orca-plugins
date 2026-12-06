@@ -143,6 +143,7 @@ var epicEnd = {
   "end-failed": serve2(endedFailed()),
   "end-folded-done": serve2(epicA(), doneB()),
   "end-done-open": { ...serve2(epicA(), doneB()), persisted: open(id2(1140)) },
+  "end-stopped": serve2(epicWith(1103, 9, 4, [], { end: "stopped" })),
   "end-ended-folded": serve2(epicA(), endedB()),
   "read-error": serve2(readError())
 };

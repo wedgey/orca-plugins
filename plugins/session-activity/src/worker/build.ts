@@ -113,7 +113,7 @@ function buildTicket(t: TrackerTicket, run: OrcaRunState | null, sessions: Reado
       firstError
     },
     prs: t.prs.map(({ number, url, state, checks, review }) => ({ number, url, state, checks, review })),
-    verdict: (t.prs.find((p) => p.state === 'Open' || p.state === 'Draft') ?? t.prs[0])?.verdict ?? null,
+    verdict: (t.prs.find((p) => p.state === 'Open' || p.state === 'Draft') ?? t.prs.find((p) => p.state !== 'Closed') ?? t.prs[0])?.verdict ?? null,
     blockers: t.blockers,
     branch: t.prs[0]?.branch ?? null,
     startedAt: tries[0] ? at(tries[0]) || null : null,

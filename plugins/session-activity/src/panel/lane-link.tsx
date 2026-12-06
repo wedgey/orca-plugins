@@ -1,6 +1,6 @@
-import { Callout, Link, Stack, atom, plugin, read, update } from 'orca'
+import { Link, Stack, Text, atom, plugin, read, update } from 'orca'
 
-/** The reason the last "Open lane session" press failed, by ticket id; not persisted. */
+/** The reason the last "Open lane session" press failed, by placement and ticket id; not persisted. */
 const laneErrorAtom = atom<Record<string, string>>({})
 
 const setError = (id: string, reason: string | null) =>
@@ -9,22 +9,23 @@ const setError = (id: string, reason: string | null) =>
     return reason === null ? rest : { ...rest, [id]: reason }
   })
 
-async function open(ticketId: string) {
+async function open(key: string, ticketId: string) {
   try {
     const answer = await plugin.request('session.open', { kind: 'lane', ticketId })
-    setError(ticketId, answer.opened ? null : answer.reason || "Couldn't open the lane session.")
-  } catch (e) {
-    setError(ticketId, e instanceof Error && e.message ? e.message : "Couldn't open the lane session.")
+    setError(key, answer.opened ? null : answer.reason || "Couldn't open the lane session.")
+  } catch {
+    setError(key, "Couldn't open the lane session.")
   }
 }
 
-/** "Open lane session", and a warning Callout (the read-error pattern) when the worker can't open it. */
-export function LaneLink({ ticketId }: { ticketId: string }) {
-  const error = read(laneErrorAtom)[ticketId]
+/** "Open lane session", and the reason in warning text when the worker can't open it. */
+export function LaneLink({ ticketId, place }: { ticketId: string; place: string }) {
+  const key = `${place}:${ticketId}`
+  const error = read(laneErrorAtom)[key]
   return (
     <Stack gap="xs">
-      <Link onPress={() => void open(ticketId)}>Open lane session</Link>
-      {error && <Callout tone="warning" icon="warning" title={error} />}
+      <Link onPress={() => void open(key, ticketId)}>Open lane session</Link>
+      {error && <Text size="xs" tone="warning">{error}</Text>}
     </Stack>
   )
 }

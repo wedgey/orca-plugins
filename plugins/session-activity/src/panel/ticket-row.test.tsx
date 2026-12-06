@@ -49,11 +49,11 @@ test('Open lane session shows the reason when the worker says no, and when the r
   const persisted = { plugin: { 'open-tickets': { [t.id]: true } } }
   let view = await mount(panel, { host: served({ epics: [epicWith([t])], activity: [] }, { 'session.open': () => ({ opened: false, reason: 'That lane session has ended.' }) }), persisted })
   await view.press({ type: 'Link', text: 'Open lane session' })
-  assert.ok(view.find({ type: 'Callout', text: /That lane session has ended\./ }))
+  assert.ok(view.find({ type: 'Text', text: /That lane session has ended\./ }))
   await view.unmount()
   view = await mount(panel, { host: served({ epics: [epicWith([t])], activity: [] }, { 'session.open': () => { throw new Error('worker is down') } }), persisted })
   await view.press({ type: 'Link', text: 'Open lane session' })
-  assert.ok(view.find({ type: 'Callout', text: /worker is down/ }))
+  assert.ok(view.find({ type: 'Text', text: "Couldn't open the lane session." }))
   await view.unmount()
 })
 

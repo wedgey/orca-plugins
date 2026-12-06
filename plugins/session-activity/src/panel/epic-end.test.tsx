@@ -6,7 +6,7 @@ import { epicA } from '../scenarios/shell-fixtures'
 
 const open = (id: string) => ({ plugin: { 'open-epics': { [id]: true } } })
 const served = (model: Model | (() => Model), extra: Record<string, unknown> = {}) =>
-  mockHost({ requests: { 'epics.get': typeof model === 'function' ? model : model, 'session.open': { opened: true }, ...extra } as never })
+  mockHost({ requests: { 'epics.get': model, 'session.open': { opened: true }, ...extra } as never })
 const model = (...epics: Model['epics']): Model => ({ epics, activity: [] })
 
 test('all merged: a success Callout, Remove from panel and its helper', async () => {
@@ -77,6 +77,7 @@ test('a done epic folds under a running one with " · done", and opens to its Ca
   assert.ok(titles.indexOf('#1103 Order history') < titles.indexOf('#1140 Cart undo changes · done'), 'finished epics come last whatever their start')
   assert.ok(view.find({ type: 'Collapsible', text: /#1140 Cart undo changes · done/ }))
   assert.ok(view.find({ type: 'Collapsible', text: /3 of 3 merged/ }))
+  assert.equal(view.find({ type: 'Collapsible', text: /#1140 Cart undo changes · done.*lanes active/ }), null, 'a finished epic has no lanes line')
   assert.equal(view.find({ type: 'Button', text: 'Remove from panel' }), null, 'folded')
   await view.unmount()
   view = await mount(panel, { host: served(model(epicA(), done)), persisted: open(done.id) })
@@ -111,12 +112,12 @@ test('a rejected remove leaves the button to press again', async () => {
 test('read error: the age comes from the last good read, rows keep their times, Try again reads again', async () => {
   let current = model(readError())
   const calls: unknown[] = []
-  const view = await mount(panel, { host: served(() => current, { 'epics.refresh': (i: unknown) => (calls.push(i), (current = model(epicA())))}) })
+  const view = await mount(panel, { persisted: { plugin: { 'open-tickets': Object.fromEntries(readError().tickets.map((t) => [t.id, true])) } }, host: served(() => current, { 'epics.refresh': (i: unknown) => (calls.push(i), (current = model(epicA())))}) })
   assert.deepEqual(view.errors, [])
   const c = view.find({ type: 'Callout', text: /Couldn't reach GitHub\. Showing data from 4 min ago\./ })!
   assert.ok(c)
   assert.deepEqual([c.props.tone, c.props.icon], ['warning', 'warning'])
-  assert.ok(view.find({ type: 'Collapsible', text: /#1105 Order details/ }) ?? view.find({ type: 'Text', text: /Order details/ }))
+  assert.ok(view.find({ text: /asked 6 min/ }) ?? view.find({ text: /last activity/ }), 'rows keep their times')
   await view.press({ type: 'Button', text: 'Try again' })
   assert.equal(calls.length, 1)
   assert.equal(view.find({ type: 'Button', text: 'Try again' }), null)
@@ -134,6 +135,15 @@ test('a read error before any good read says no age, and an Orca error names Orc
   await view.unmount()
 })
 
-test('the seven scenarios are named', () => {
-  assert.deepEqual(Object.keys(epicEnd).sort(), ['end-all-merged', 'end-done-open', 'end-ended-folded', 'end-failed', 'end-folded-done', 'end-merge-ready', 'read-error'])
+test('the eight scenarios are named', () => {
+  assert.deepEqual(Object.keys(epicEnd).sort(), ['end-all-merged', 'end-done-open', 'end-ended-folded', 'end-failed', 'end-folded-done', 'end-merge-ready', 'end-stopped', 'read-error'])
+})
+
+test('a failed Open lane session inside the end Callout shows its reason as text, not a nested Callout', async () => {
+  const view = await mount(panel, { host: served(model(endedFailed()), { 'session.open': { opened: false, reason: 'That lane session has ended.' } }) })
+  const before = view.findAll({ type: 'Callout' }).length
+  await view.press({ type: 'Link', text: 'Open lane session' })
+  assert.ok(view.find({ type: 'Text', text: 'That lane session has ended.' }))
+  assert.equal(view.findAll({ type: 'Callout' }).length, before)
+  await view.unmount()
 })

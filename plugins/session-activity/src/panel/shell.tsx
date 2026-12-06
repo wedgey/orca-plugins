@@ -68,7 +68,7 @@ function Tickets({ epic, now }: { epic: Epic; now: number }) {
 function Group({ epic, index, now }: { epic: Epic; index: number; now: number }) {
   const open = read(openEpicsAtom)[epic.id] ?? index === 0
   return (
-    <Collapsible title={foldedTitle(epic)} description={`${mergedLine(epic)} · ${lanesLine(epic)}`} open={open} onChange={(o) => update(openEpicsAtom, (m) => ({ ...m, [epic.id]: o }))}>
+    <Collapsible title={foldedTitle(epic)} description={epic.end === 'running' ? `${mergedLine(epic)} · ${lanesLine(epic)}` : mergedLine(epic)} open={open} onChange={(o) => update(openEpicsAtom, (m) => ({ ...m, [epic.id]: o }))}>
       {isFirstLoad(epic) ? loading(epic) : (
         <Stack gap="sm">
           <EpicEnd epic={epic} />
@@ -98,7 +98,7 @@ function LanesTab({ epics, now }: { epics: Epic[]; now: number }) {
           <Stack key={epic.id} gap="sm">
             {i > 0 && <Separator />}
             <Text weight="semibold">{foldedTitle(epic)}</Text>
-            <Text muted size="xs">{`${mergedLine(epic)} · ${lanesLine(epic)}`}</Text>
+            <Text muted size="xs">{epic.end === 'running' ? `${mergedLine(epic)} · ${lanesLine(epic)}` : mergedLine(epic)}</Text>
             {cards.map((t) => (
               <Card key={t.id} title={`#${t.number} ${t.title}`} description={profileLine(t.profile)}>
                 <Stack gap="xs">
@@ -108,7 +108,7 @@ function LanesTab({ epics, now }: { epics: Epic[]; now: number }) {
                   </Row>
                   <Row gap="md" wrap>
                     <Link href={t.url}>{`#${t.number} on GitHub`}</Link>
-                    {t.hasSession && <LaneLink ticketId={t.id} />}
+                    {t.hasSession && <LaneLink ticketId={t.id} place="lanes" />}
                   </Row>
                 </Stack>
               </Card>
