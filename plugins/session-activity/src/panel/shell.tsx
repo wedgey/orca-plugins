@@ -1,6 +1,7 @@
 import { Badge, Button, Callout, Card, Collapsible, Heading, Link, List, ListItem, Progress, RelativeTime, Row, Separator, Spinner, Stack, Tab, Tabs, Text, plugin, read, set, update } from 'orca'
 import type { Epic, Model, Ticket } from '../model/types'
 import type { StartEpicProps } from './seams'
+import { LaneLink } from './lane-link'
 import { StartEpic } from './start-epic'
 import { TicketRow } from './ticket-row'
 import { askedLine, callouts, clamp, epicTitle, eventLine, lanesOf, laneStateLine, numberOf, profileLine, stateTone, totals } from './shell-derive'
@@ -105,7 +106,7 @@ function LanesTab({ epics, now }: { epics: Epic[]; now: number }) {
                   </Row>
                   <Row gap="md" wrap>
                     <Link href={t.url}>{`#${t.number} on GitHub`}</Link>
-                    {t.hasSession && <Link onPress={() => void plugin.request('session.open', { kind: 'lane', ticketId: t.id })}>Open lane session</Link>}
+                    {t.hasSession && <LaneLink ticketId={t.id} />}
                   </Row>
                 </Stack>
               </Card>
