@@ -1,11 +1,11 @@
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { Epic } from '../model/types'
+import { hash } from './notifications'
 
 export type StatusBarItem = { visible: false } | { visible: true; text: string; tone: 'accent' | 'warning' | 'danger' | 'success'; tooltip: string }
 
 const sum = (epics: readonly Epic[], f: (e: Epic) => number) => epics.reduce((n, e) => n + f(e), 0)
 const needsYou = (e: Epic) => e.counts.needsYou + e.counts.stuck
-const hash = (e: Epic) => e.id.slice(e.id.lastIndexOf('#'))
 
 function tooltipLine(e: Epic, several: boolean): string {
   const needs = needsYou(e)
@@ -16,6 +16,14 @@ function tooltipLine(e: Epic, several: boolean): string {
     e.counts.failed && `${e.counts.failed} failed`
   ]
   return `Epic ${hash(e)}: ${parts.filter(Boolean).join(', ')}`
+}
+
+/** The host refuses a tooltip over 256 characters, which freezes the whole item, so lines past the cap become "+N more". */
+function tooltipFor(lines: string[]): string {
+  const fit = (n: number) => [...lines.slice(0, n), ...(n < lines.length ? [`+${lines.length - n} more`] : [])].join('\n')
+  let n = lines.length
+  while (n > 0 && fit(n).length > 256) n--
+  return fit(n)
 }
 
 /** The one status-bar item: the worst state wins (failed, needs you, merging, done). Counts come from `epic.counts`, never recounted. */
@@ -36,20 +44,16 @@ export function statusBarFor(epics: readonly Epic[]): StatusBarItem {
     visible: true,
     text: `${several ? `${epics.length} epics` : hash(epics[0])} · ${state}`,
     tone,
-    tooltip: epics.map((e) => tooltipLine(e, several)).join('\n')
+    tooltip: tooltipFor(epics.map((e) => tooltipLine(e, several)))
   }
 }
 
-/** Pushes the item to the host when it changed. A refused call is logged, never thrown into the poll. */
+/** Pushes the item on every poll: an update lasts only until Orca restarts. A refused call is logged, never thrown into the poll. */
 export function statusBar(orca: OrcaWorkerApi): (epics: readonly Epic[]) => Promise<void> {
-  let last = ''
   return async (epics) => {
     const item = statusBarFor(epics)
-    const json = JSON.stringify(item)
-    if (json === last) return
     try {
       await orca.host.call('statusBar.update', { id: 'session-activity', icon: 'layers', ...item })
-      last = json
     } catch (e) {
       orca.log(`statusBar: ${e instanceof Error ? e.message : String(e)}`)
     }

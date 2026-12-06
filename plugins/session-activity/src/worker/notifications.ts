@@ -3,7 +3,10 @@ import type { Epic } from '../model/types'
 
 export type Notice = { key: string; title: string; body?: string }
 
-const hash = (e: Epic) => e.id.slice(e.id.lastIndexOf('#'))
+export const hash = (e: Epic) => e.id.slice(e.id.lastIndexOf('#'))
+
+/** The host refuses a notification over these sizes, and a refused show is retried forever. */
+const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s)
 
 /** One notice per event now true: a lane needing the owner, a failed ticket, a finished epic. Keys name the event, so a later poll yields the same keys. */
 export function noticesFor(epics: readonly Epic[]): Notice[] {
@@ -36,7 +39,8 @@ export function notifier(orca: OrcaWorkerApi): (epics: readonly Epic[]) => Promi
         if (!seen.includes(n.key)) {
           // A failed show is not remembered, so the next poll tries it again.
           try {
-            await orca.host.call('notifications.show', { title: n.title, ...(n.body && { body: n.body }) })
+            const { delivered } = await orca.host.call('notifications.show', { title: cut(n.title, 120), ...(n.body && { body: cut(n.body, 1000) }) })
+            if (delivered === false) continue
           } catch (e) {
             orca.log(`notifications: ${e instanceof Error ? e.message : String(e)}`)
             continue

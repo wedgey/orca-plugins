@@ -50,3 +50,11 @@ test('an unreadable epic keeps its keys and does not renotify when it reads agai
   await notify([e])
   assert.equal(w.host.callsOf('notifications.show').length, 1)
 })
+
+test('a long question is cut to the host limit', async () => {
+  const { w, notify } = await mount()
+  const e = epicWith(1103, 9, 1, ['Needs you'])
+  e.tickets[0].question!.text = 'x'.repeat(2000)
+  await notify([e])
+  assert.equal(((w.host.callsOf('notifications.show')[0] as any).body as string).length, 1000)
+})

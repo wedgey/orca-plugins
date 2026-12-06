@@ -360,13 +360,13 @@ test('settings.skill is the orchestrator skill setting, or null when blank', asy
   }
 })
 
-test('the status-bar item and notifications come from the same poll, and the item presses to the sidebar toggle', async () => {
+test('the poll sets the status-bar item and notifies the asking lane, and the item presses to the sidebar toggle', async () => {
   const { w } = await mount()
-  await w.host.callsOf('statusBar.update')
   const calls = w.host.callsOf('statusBar.update')
   assert.ok(calls.length >= 1, 'the first poll sets the item')
   assert.equal((calls.at(-1) as any).id, 'session-activity')
   assert.deepEqual(w.host.refusals, [])
+  assert.equal(w.host.callsOf('notifications.show').length, 1)
   const manifest = JSON.parse(readFileSync(new URL('../../orca-plugin.json', import.meta.url), 'utf8'))
   assert.equal(manifest.contributes.statusBarItems[0].command, 'toggle-sidebar')
   assert.equal(manifest.contributes.commands.find((c: any) => c.id === 'toggle-sidebar').action, 'sidebar.right.toggle')

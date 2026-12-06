@@ -334,6 +334,7 @@ function gitHub(cli) {
 
 // src/worker/notifications.ts
 var hash = (e) => e.id.slice(e.id.lastIndexOf("#"));
+var cut = (s, n) => s.length > n ? `${s.slice(0, n - 1)}\u2026` : s;
 function noticesFor(epics) {
   return epics.flatMap((e) => {
     const lanes = e.tickets.flatMap((t) => {
@@ -358,7 +359,8 @@ function notifier(orca2) {
       for (const n of notices) {
         if (!seen.includes(n.key)) {
           try {
-            await orca2.host.call("notifications.show", { title: n.title, ...n.body && { body: n.body } });
+            const { delivered } = await orca2.host.call("notifications.show", { title: cut(n.title, 120), ...n.body && { body: cut(n.body, 1e3) } });
+            if (delivered === false) continue;
           } catch (e) {
             orca2.log(`notifications: ${e instanceof Error ? e.message : String(e)}`);
             continue;
@@ -460,7 +462,6 @@ async function readRun(cli, run2, terminals, cache) {
 // src/worker/status-bar.ts
 var sum = (epics, f) => epics.reduce((n, e) => n + f(e), 0);
 var needsYou = (e) => e.counts.needsYou + e.counts.stuck;
-var hash2 = (e) => e.id.slice(e.id.lastIndexOf("#"));
 function tooltipLine(e, several) {
   const needs = needsYou(e);
   const named = several && needs === 1 ? e.tickets.find((t) => t.state === "Needs you" || t.state === "Stuck") : void 0;
@@ -469,7 +470,13 @@ function tooltipLine(e, several) {
     needs && (named ? `#${named.number} needs you` : `${needs} needs you`),
     e.counts.failed && `${e.counts.failed} failed`
   ];
-  return `Epic ${hash2(e)}: ${parts.filter(Boolean).join(", ")}`;
+  return `Epic ${hash(e)}: ${parts.filter(Boolean).join(", ")}`;
+}
+function tooltipFor(lines) {
+  const fit = (n2) => [...lines.slice(0, n2), ...n2 < lines.length ? [`+${lines.length - n2} more`] : []].join("\n");
+  let n = lines.length;
+  while (n > 0 && fit(n).length > 256) n--;
+  return fit(n);
 }
 function statusBarFor(epics) {
   if (!epics.length) return { visible: false };
@@ -482,20 +489,16 @@ function statusBarFor(epics) {
   const [tone, state] = failed ? ["danger", `${failed} failed`] : needs ? ["warning", several ? `${needs} needs you` : `${needs} needs you \xB7 ${progress}`] : [merged === total && total > 0 ? "success" : "accent", progress];
   return {
     visible: true,
-    text: `${several ? `${epics.length} epics` : hash2(epics[0])} \xB7 ${state}`,
+    text: `${several ? `${epics.length} epics` : hash(epics[0])} \xB7 ${state}`,
     tone,
-    tooltip: epics.map((e) => tooltipLine(e, several)).join("\n")
+    tooltip: tooltipFor(epics.map((e) => tooltipLine(e, several)))
   };
 }
 function statusBar(orca2) {
-  let last = "";
   return async (epics) => {
     const item = statusBarFor(epics);
-    const json = JSON.stringify(item);
-    if (json === last) return;
     try {
       await orca2.host.call("statusBar.update", { id: "session-activity", icon: "layers", ...item });
-      last = json;
     } catch (e) {
       orca2.log(`statusBar: ${e instanceof Error ? e.message : String(e)}`);
     }
@@ -634,7 +637,7 @@ function start(orca2, { cli, now, tm = gitHub(cli) }) {
         posted = json;
         orca2.panels.post("epics.changed", model);
       }
-      if (!stopped) await Promise.all([showStatusBar(model.epics), notify(model.epics)]);
+      if (!stopped) void Promise.all([showStatusBar(model.epics), notify(model.epics)]);
     } catch (e) {
       orca2.log(`refresh: ${message(e)}`);
     }
@@ -663,6 +666,7 @@ function start(orca2, { cli, now, tm = gitHub(cli) }) {
     timer = setTimeout(() => void refresh().finally(schedule), POLL_MS);
     timer.unref?.();
   };
+  void showStatusBar([]);
   const ready = refresh();
   void ready.finally(schedule);
   orca2.events.on("agent.status.changed", async (e) => {

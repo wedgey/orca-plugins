@@ -24,3 +24,10 @@ test('two epics, a lane needs you: the tooltip names the ticket', () =>
 test('two epics, one failed', () => shows('2 epics · 1 failed', 'danger', undefined, epicWith(1103, 9, 1, ['Failed']), epicWith(1140, 3, 0, ['Running'])))
 test('two epics, accent shows the summed progress', () => shows('2 epics · 2 of 12 merged', 'accent', undefined, epicWith(1103, 9, 1, ['Running']), epicWith(1140, 3, 1, ['Running'])))
 test('two epics, all merged: success', () => shows('2 epics · all 12 merged', 'success', undefined, epicWith(1103, 9, 9), epicWith(1140, 3, 3)))
+
+test('many epics: the tooltip stays under the host cap and ends with +N more', () => {
+  const many = Array.from({ length: 12 }, (_, i) => epicWith(1000 + i, 9, 1, ['Needs you', 'Failed']))
+  const tip = (item(...many) as any).tooltip as string
+  assert.ok(tip.length <= 256)
+  assert.match(tip.split('\n').at(-1)!, /^\+\d+ more$/)
+})

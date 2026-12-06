@@ -162,7 +162,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli) }: Deps)
         posted = json
         orca.panels.post('epics.changed', model)
       }
-      if (!stopped) await Promise.all([showStatusBar(model.epics), notify(model.epics)])
+      if (!stopped) void Promise.all([showStatusBar(model.epics), notify(model.epics)])
     } catch (e) {
       orca.log(`refresh: ${message(e)}`)
     }
@@ -194,6 +194,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli) }: Deps)
     timer = setTimeout(() => void refresh().finally(schedule), POLL_MS)
     ;(timer as { unref?: () => void }).unref?.()
   }
+  void showStatusBar([])
   const ready = refresh()
   void ready.finally(schedule)
 
