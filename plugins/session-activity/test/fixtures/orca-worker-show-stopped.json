@@ -193,7 +193,7 @@
       "connected": false,
       "writable": false,
       "lastOutputAt": 1796521286014,
-      "preview": "node ➜ /var/tmp/spike18/repo (main) $claude --plugin-dir '/home/node/.orca/claude-agent-view/eedb38b12def30d1e966/orca-agent-view' '--model' 'claude-haiku-4-5' …",
+      "preview": "node ➜ /var/tmp/spike18/repo (main) $claude --plugin-dir '~/.orca/claude-agent-view/eedb38b12def30d1e966/orca-agent-view' '--model' 'claude-haiku-4-5' '--effort…",
       "exitCause": {
         "kind": "operator_close"
       },

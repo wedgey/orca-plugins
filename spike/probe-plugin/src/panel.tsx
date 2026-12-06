@@ -9,7 +9,7 @@ async function probe(): Promise<void> {
   set(lines, [
     `node ${answer.node}, electron ${answer.electron ?? 'none'}`,
     `PATH ${answer.path}`,
-    ...answer.results.map((r) => `${r.ok ? 'ok' : 'FAIL'} ${r.ms} ms ${r.bytes} B: ${r.cmd}${r.error ? ` (${r.error})` : ''}`),
+    ...[...answer.results, ...answer.fallbacks].map((r) => `${r.ok ? 'ok' : 'FAIL'} ${r.ms} ms ${r.bytes} B: ${r.cmd}${r.error ? ` (${r.error})` : ''}`),
   ])
 }
 

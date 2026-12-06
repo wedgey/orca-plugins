@@ -16,7 +16,7 @@
         "attention": [
           "input"
         ],
-        "next": "/home/node/.orca/cli/bin/orca orchestration worker-show --dispatch ctx_580a51d77160"
+        "next": "~/.orca/cli/bin/orca orchestration worker-show --dispatch ctx_580a51d77160"
       }
     ],
     "scope": {

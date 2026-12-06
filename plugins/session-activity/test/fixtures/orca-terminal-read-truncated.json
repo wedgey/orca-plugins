@@ -1,0 +1,25 @@
+{
+  "id": "ca3ce46f-fe05-4f73-b43a-1a47c43dab72",
+  "ok": true,
+  "result": {
+    "terminal": {
+      "handle": "term_3ffa7f47-a901-41d4-b024-931b3e2b03af",
+      "status": "running",
+      "tail": [
+        "node ➜ /var/tmp/spike18/repo (main) $gh api repos/owner/orca-plugins/issues/11/sub_issues | jq -c .; echo SPIKE18_BIG",
+        "\\\"Load skill <setting> first\\\" (when the setting is set) + contract + epic link + notes.\\n\\n**Lifecycle** (canon words, exact): Queued, Blocked, Running, Needs you, PR open, In review, Merge-ready, Merged, Failed, Stuck. Active lanes = Running + Needs you + In review while its lane fixes findings; cap from the plugin setting, default 3. Stuck = no lane activity for 30 min; a stuck lane counts as needs you in the status bar.\\n\\n## Data\\nEvery field the panel tickets name. Each one is a field of the model or a handler.\\n\\n**Per epic** (#12, #16, #17): id, title, task manager kind and link, merged count, total, merge-ready count, needs-you count, stuck count, failed count, active lanes, cap, started time and how it started (Start epic or a prompt, with the session link), orchestrator session link, end state (running, done, stopped at merge-ready, ended with failed, stopped), merge-ready PR list (number and ticket), the failed ticket and its lane session link, a `removed` flag kept in `storage` across reloads, the time of the last good read, and a read-error flag.\\n\\n**Per ticket** (#13): id, title, link, state, lane profile (agent, model, effort) and a `planned` flag, retry count and the first-try profile, PR list (number, link, state, checks done/total, failing count, running, review decision), reviewer verdict and findings count, blockers (ids), branch, started time, last activity time, error text, lane session link.\\n\\n**Needs you** (#12, #14, #16): question text and ask time per ticket; whether replying is supported (else the panel shows the fallback); the orchestrator session link.\\n\\n**Activity** (#12): an event log, newest first: type (Epic started, Lane started, Needs you, PR opened, Reviewer verdict, Merged, Failed after retry), ticket, epic, time.\\n\\n**Handlers (`orca.panels.handle`)**, each tested with `mountWorker`:\\n- `epics.get` → the whole model.\\n- `epics.open` → open epics from the task manager (id, title, ticket count) and the ids that already run here (#15).\\n- `epic.start` `{ epicId, notes }` → `{ started: true }` or `{ error: code, reason }` (#15). Starts the orchestrator with `agent.launch` and the prompt above.\\n- `reply.send` `{ ticketId, text }` → `{ sent: true }` or `{ sent: false, reason }` (#14).\\n- `epic.remove` `{ epicId }` → sets `removed` (#17).\\n- `epics.refresh` → reads again now (the \\\"Try again\\\" of a read error).\\n- `session.open` `{ kind: lane|orchestrator, ticketId? }` → focuses the terminal or resumes the session.\\n- `settings.skill` → the orchestrator skill name for the \\\"Skill:\\\" line (#15).\\n\\n**Pushes (`orca.panels.post`)**: `epics.changed` with the whole model after every read that changed it. The worker polls the task manager (start at 30 s; back off on `rate_limited`) and reacts to `agent.status.changed` at once.\\n\\n**Status bar and notifications** (#16) use these counts; their text and calls are #16's.\\n\\n## Out of scope\\n- GitLab, Linear and Jira adapters. The interface must admit them; the epic lists them as an open question.\\n- Any panel UI: #12–#17.\\n- Writing comments back to the task manager (the spec forbids it).\\n\\n## Done when\\n- [ ] Tests first: a recorded contract test for the GitHub adapter from #18's fixtures, and `mountWorker` tests for every handler, including an error answer from each source\\n- [ ] Every field above is in the model's TypeScript type, exported for the panel, with no field the panel tickets do not use\\n- [ ] The lifecycle mapping has one test per state, including Stuck after 30 min and Retry 1 of 1\\n- [ ] Active lanes and every count come from one function; the status bar and the panel both call it\\n- [ ] `contract.md` is copied by the build into the prompt and `skill/`; a test fails when the copies differ\\n- [ ] `npm run check` clean; `orca plugin check` passes; `worker.refusals` is `[]` in every test\\n- [ ] One live epic in a scratch GitHub repo reaches Merged through the contract, and the PR links its model dump\\n\\nBlocked by: #18, #19\",\"reactions\":{\"url\":\"https://api.github.com/repos/owner/orca-plugins/issues/20/reactions\",\"total_count\":0,\"+1\":0,\"-1\":0,\"laugh\":0,\"hooray\":0,\"confused\":0,\"heart\":0,\"rocket\":0,\"eyes\":0},\"timeline_url\":\"https://api.github.com/repos/owner/orca-plugins/issues/20/timeline\",\"performed_via_github_app\":null,\"state_reason\":null,\"pinned_comment\":null}]",
+        "SPIKE18_BIG"
+      ],
+      "truncated": false,
+      "limited": false,
+      "oldestCursor": "0",
+      "nextCursor": "15",
+      "latestCursor": "15",
+      "returnedLineCount": 3,
+      "source": "stream"
+    }
+  },
+  "_meta": {
+    "runtimeId": "3e6bcc66-617d-45f6-97b3-528a82d8fe20"
+  }
+}

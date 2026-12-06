@@ -7,7 +7,7 @@ declare module 'orca' {
     /** Runs gh and orca with execFile from the worker and reports what parsed. */
     'cli.probe': {
       input: { run?: string }
-      output: { path: string; node: string; electron: string | null; results: CliResult[] }
+      output: { path: string; node: string; electron: string | null; results: CliResult[]; fallbacks: CliResult[] }
     }
   }
 }

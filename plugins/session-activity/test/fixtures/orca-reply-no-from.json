@@ -6,7 +6,7 @@
     "data": {
       "orchestrationRequestId": "309b353f-96d8-4d6e-8a3c-af23ff178551",
       "originalCommand": [
-        "/home/node/.orca/cli/bin/orca",
+        "~/.orca/cli/bin/orca",
         "orchestration",
         "reply",
         "--id",
