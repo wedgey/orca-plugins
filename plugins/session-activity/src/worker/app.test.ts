@@ -210,6 +210,27 @@ test('epic.start after epic.remove shows the epic without the removed run', asyn
   assert.equal(model.epics[0].id, EPIC)
   assert.equal(model.epics[0].hasOrchestrator, false, 'the removed run stays hidden')
   assert.notEqual(ticketOf(model).state, 'Needs you')
+  assert.deepEqual(model.activity.filter((a) => a.type !== 'Epic started'), [], 'the removed run\'s events stay hidden')
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+test('epic.start ends its grace once a run created after the start shows', async () => {
+  const answers = recorded(true)
+  ;(answers['orca orchestration run-list'] as { result: { runs: { coordinator_handle: string }[] } }).result.runs[0].coordinator_handle = 'term_gone'
+  const epics = { [EPIC]: { startedAt: '2026-12-06T01:35:00.000Z', startedBy: 'start-epic' } }
+  const { w } = await mount(answers, { results: { ...workspace, 'agent.launch': { terminalId: 'term_new' } }, storage: { epics } })
+  assert.deepEqual(await w.request('epic.start', { epicId: EPIC }), { started: true }, 'the run at 01:35:46 is newer than the start, and it stopped')
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+test('a run linked in another case lands on the same epic', async () => {
+  const answers = recorded(true)
+  ;(answers['orca orchestration run-list'] as { result: { runs: { objective: string }[] } }).result.runs[0].objective = 'https://github.com/Acme/App/issues/99 Handwritten epic'
+  const { w, model } = await mount(answers)
+  assert.deepEqual(model.epics.map((e) => e.id), [EPIC])
+  assert.equal(model.epics[0].hasOrchestrator, true)
   assert.deepEqual(w.refusals, [])
   await w.deactivate()
 })

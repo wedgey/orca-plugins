@@ -58,7 +58,7 @@ export const parseGitHubIssue = (s: string): { owner: string; repo: string; n: n
   const m = ISSUE_URL.exec(s.trim()) ?? ISSUE_ID.exec(s.trim())
   if (!m) return null
   const [, owner, repo, n] = m
-  return { owner, repo, n: Number(n), id: `${owner}/${repo}#${n}`, url: `https://github.com/${owner}/${repo}/issues/${n}` }
+  return { owner, repo, n: Number(n), id: `${owner}/${repo}#${n}`.toLowerCase(), url: `https://github.com/${owner}/${repo}/issues/${n}` }
 }
 
 /** The line a fresh reviewer posts on the PR, as a comment or a COMMENT review (contract.md). */

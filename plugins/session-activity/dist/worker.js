@@ -109,8 +109,9 @@ function buildTicket(t, run2, sessions, now) {
   const planned = task ? plannedProfile(task.spec) : null;
   const state = laneState({ ticket: t, task, tries: tries.length, live: !!worker?.live, needsYou: !!question, idleMs: lastOut === null ? null : now - lastOut });
   const firstFailure = tries.length ? run2?.dispatches[tries[0].dispatchId]?.failure ?? null : null;
-  const firstFailed = tries.length > 1 || tries.length === 1 && (task?.status === "failed" || !tries[0].live && !!firstFailure);
-  const firstError = !firstFailed ? null : tries.length === 1 ? task?.result ?? firstFailure ?? "Failed" : firstFailure ?? "Failed";
+  const stoppedEarly = task?.status === "dispatched" && !tries[0]?.live && !!firstFailure;
+  const firstFailed = tries.length > 1 || tries.length === 1 && (task?.status === "failed" || stoppedEarly);
+  const firstError = !firstFailed ? null : tries.length === 1 && task?.status === "failed" ? task.result ?? firstFailure ?? "Failed" : firstFailure ?? "Failed";
   return {
     id: t.id,
     number: t.number,
@@ -250,7 +251,7 @@ var parseGitHubIssue = (s) => {
   const m = ISSUE_URL.exec(s.trim()) ?? ISSUE_ID.exec(s.trim());
   if (!m) return null;
   const [, owner, repo, n] = m;
-  return { owner, repo, n: Number(n), id: `${owner}/${repo}#${n}`, url: `https://github.com/${owner}/${repo}/issues/${n}` };
+  return { owner, repo, n: Number(n), id: `${owner}/${repo}#${n}`.toLowerCase(), url: `https://github.com/${owner}/${repo}/issues/${n}` };
 };
 var VERDICT = /^Reviewer: (reviewing|changes requested|approved)(?: · (\d+) findings?)?/m;
 var FAILED = /* @__PURE__ */ new Set(["FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "ERROR"]);
@@ -516,7 +517,7 @@ function start(orca2, { cli, now, tm = gitHub(cli) }) {
       const ids = [.../* @__PURE__ */ new Set([...runs.keys(), ...Object.keys(stored)])].filter(visible);
       await readGitHub(ids, forceGh);
       const cap = await laneCap();
-      const sessionKeys = new Set(Object.keys(sessions).filter((k) => sessions[k].workspaceId));
+      const sessionKeys = new Set(Object.keys(sessions));
       const epics = ids.map((id) => {
         const read = trackers.get(id);
         const tracker = read?.epic ?? { id, title: id, url: tm.parse(id)?.url ?? "", kind: tm.kind, tickets: [] };
@@ -534,7 +535,7 @@ function start(orca2, { cli, now, tm = gitHub(cli) }) {
         await save("activity", activity);
       }
       const shown = new Set(ids);
-      model = { epics, activity: activity.filter((a) => shown.has(a.epicId)) };
+      model = { epics, activity: activity.filter((a) => shown.has(a.epicId) && a.at > (stored[a.epicId]?.removed ?? "")) };
       const json = JSON.stringify(model);
       if (json !== posted && !stopped) {
         posted = json;

@@ -93,8 +93,10 @@ function buildTicket(t: TrackerTicket, run: OrcaRunState | null, sessions: Reado
   const planned = task ? plannedProfile(task.spec) : null
   const state = laneState({ ticket: t, task, tries: tries.length, live: !!worker?.live, needsYou: !!question, idleMs: lastOut === null ? null : now - lastOut })
   const firstFailure = tries.length ? run?.dispatches[tries[0].dispatchId]?.failure ?? null : null
-  const firstFailed = tries.length > 1 || (tries.length === 1 && (task?.status === 'failed' || (!tries[0].live && !!firstFailure)))
-  const firstError = !firstFailed ? null : tries.length === 1 ? (task?.result ?? firstFailure ?? 'Failed') : (firstFailure ?? 'Failed')
+  // A single try failed when its task did, or when it stopped with a failure before reporting.
+  const stoppedEarly = task?.status === 'dispatched' && !tries[0]?.live && !!firstFailure
+  const firstFailed = tries.length > 1 || (tries.length === 1 && (task?.status === 'failed' || stoppedEarly))
+  const firstError = !firstFailed ? null : tries.length === 1 && task?.status === 'failed' ? (task.result ?? firstFailure ?? 'Failed') : (firstFailure ?? 'Failed')
   return {
     id: t.id,
     number: t.number,

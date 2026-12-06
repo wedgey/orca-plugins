@@ -133,7 +133,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli) }: Deps)
       const ids = [...new Set([...runs.keys(), ...Object.keys(stored)])].filter(visible)
       await readGitHub(ids, forceGh)
       const cap = await laneCap()
-      const sessionKeys = new Set(Object.keys(sessions).filter((k) => sessions[k].workspaceId))
+      const sessionKeys = new Set(Object.keys(sessions))
       const epics: Epic[] = ids.map((id) => {
         const read = trackers.get(id)
         const tracker = read?.epic ?? { id, title: id, url: tm.parse(id)?.url ?? '', kind: tm.kind, tickets: [] }
@@ -152,7 +152,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli) }: Deps)
         await save('activity', activity)
       }
       const shown = new Set(ids)
-      model = { epics, activity: activity.filter((a) => shown.has(a.epicId)) }
+      model = { epics, activity: activity.filter((a) => shown.has(a.epicId) && a.at > (stored[a.epicId]?.removed ?? '')) }
       const json = JSON.stringify(model)
       if (json !== posted && !stopped) {
         posted = json

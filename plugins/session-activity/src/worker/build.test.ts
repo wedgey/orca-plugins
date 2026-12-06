@@ -104,6 +104,8 @@ test('a single stopped try shows the task result first, then the dispatch failur
   assert.equal(stopped.retry.firstError, 'stopped')
   const both = build(runOf([{ agent: 'a', failure: 'stopped' }], 'failed', 'seed script timed out')).tickets[0]
   assert.equal(both.retry.firstError, 'seed script timed out')
+  const done = build(runOf([{ agent: 'a', failure: 'exited' }], 'completed', 'PR #12 merge-ready')).tickets[0]
+  assert.equal(done.retry.firstError, null, 'a lane that finished its task and exited did not fail')
 })
 
 test('hasSession: the lane terminal is open, or a session is stored for its pane', () => {

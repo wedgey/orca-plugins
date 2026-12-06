@@ -4,7 +4,7 @@ import { CliError, type Cli } from './cli'
 export type OrcaRun = { id: string; objective: string; coordinator: string | null; createdAt: string }
 export type OrcaTask = { id: string; title: string; spec: string; status: string; result: string | null; dispatchId: string | null }
 export type OrcaWorker = { dispatchId: string; taskId: string; live: boolean; attention: string[]; terminal: string | null }
-/** From `worker-show`; read once while the dispatch is live and once more after it stops, for its failure. */
+/** From `worker-show`; read once while the dispatch is live and again after it stops, until it settles with its failure. */
 export type OrcaDispatch = { profile: Profile | null; dispatchedAt: string | null; paneKey: string | null; failure: string | null }
 export type OrcaAsk =
   | { kind: 'question'; id: string; dispatchId: string; text: string; at: string }
