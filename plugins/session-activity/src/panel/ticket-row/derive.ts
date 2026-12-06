@@ -12,7 +12,7 @@ const agoOf = (from: string | null, now: number): string | null => {
 const retryText = (t: Ticket) => `Retry ${t.retry.count} of ${t.retry.max}`
 const changes = (t: Ticket) => (t.verdict?.findings ? `Changes requested (${t.verdict.findings})` : 'Changes requested')
 /** The PR the review is about: the newest Open or Draft one, as the worker's laneState picks it. */
-const reviewPr = (t: Ticket) => t.prs.find((p) => p.state === 'Open' || p.state === 'Draft') ?? t.prs[0]
+const reviewPr = (t: Ticket) => t.prs.find((p) => p.state === 'Open' || p.state === 'Draft')
 /** The reviewer's word: the verdict, else what the PR says. */
 function reviewState(t: Ticket): 'reviewing' | 'approved' | 'changes requested' | null {
   if (t.verdict) return t.verdict.state
