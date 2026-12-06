@@ -58,3 +58,24 @@ test('a long question is cut to the host limit', async () => {
   await notify([e])
   assert.equal(((w.host.callsOf('notifications.show')[0] as any).body as string).length, 1000)
 })
+
+test('a notice the host did not deliver is tried again, then remembered once delivered', async () => {
+  const host = mockHost({ results: { 'notifications.show': { delivered: false } } })
+  const store = new Map<string, unknown>()
+  let notify!: ReturnType<typeof notifier>
+  const w = await mountWorker(
+    { default: (orca: any) => { notify = notifier({ ...orca, storage: { get: async (k: string) => store.get(k) ?? null, set: async (k: string, v: unknown) => void store.set(k, v) } }) } } as never,
+    { host }
+  )
+  const epics = [epicWith(1103, 9, 9, [], { end: 'done' })]
+  await notify(epics)
+  await notify(epics)
+  assert.equal(w.host.callsOf('notifications.show').length, 2)
+  assert.equal(store.has('notified'), false)
+})
+test('overlapping polls show a notice once', async () => {
+  const { w, notify } = await mount()
+  const epics = [epicWith(1103, 9, 9, [], { end: 'done' })]
+  await Promise.all([notify(epics), notify(epics)])
+  assert.equal(w.host.callsOf('notifications.show').length, 1)
+})

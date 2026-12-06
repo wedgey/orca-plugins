@@ -28,7 +28,7 @@ export function noticesFor(epics: readonly Epic[]): Notice[] {
  */
 export function notifier(orca: OrcaWorkerApi): (epics: readonly Epic[]) => Promise<void> {
   let seen: string[] | undefined
-  return async (epics) => {
+  const run = async (epics: readonly Epic[]): Promise<void> => {
     try {
       seen ??= ((await orca.storage.get('notified')) as string[] | null) ?? []
       const unread = new Set(epics.filter((e) => e.readError || !e.tickets.length).map((e) => e.id))
@@ -57,4 +57,7 @@ export function notifier(orca: OrcaWorkerApi): (epics: readonly Epic[]) => Promi
       orca.log(`notifications: ${e instanceof Error ? e.message : String(e)}`)
     }
   }
+  // Calls queue, so a slow show never overlaps the next poll's and repeats a toast.
+  let chain: Promise<void> = Promise.resolve()
+  return (epics) => (chain = chain.then(() => run(epics)))
 }

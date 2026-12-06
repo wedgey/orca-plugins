@@ -349,7 +349,7 @@ function noticesFor(epics) {
 }
 function notifier(orca2) {
   let seen;
-  return async (epics) => {
+  const run2 = async (epics) => {
     try {
       seen ??= await orca2.storage.get("notified") ?? [];
       const unread = new Set(epics.filter((e) => e.readError || !e.tickets.length).map((e) => e.id));
@@ -377,6 +377,8 @@ function notifier(orca2) {
       orca2.log(`notifications: ${e instanceof Error ? e.message : String(e)}`);
     }
   };
+  let chain = Promise.resolve();
+  return (epics) => chain = chain.then(() => run2(epics));
 }
 
 // src/worker/orca.ts
