@@ -1,30 +1,35 @@
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { assert, test } from 'orca/testing'
 import { SKILL_MD } from './contract-copy'
 import { syncSkill, type SkillHost } from './skill-install'
+import { tempHome } from './temp-home'
 
-const fakeHost = () => {
+const fakeHost = (failing = false) => {
   const store = new Map<string, unknown>()
   const logs: string[] = []
+  const fail = async () => {
+    throw new Error('storage down')
+  }
   const host: SkillHost = {
-    storage: { get: async (k) => (store.get(k) ?? null) as never, set: async (k, v) => void store.set(k, v) },
+    storage: failing ? { get: fail, set: fail } : { get: async (k) => (store.get(k) ?? null) as never, set: async (k, v) => void store.set(k, v) },
     log: (m) => void logs.push(m)
   }
   return { host, logs }
 }
 const newHome = (...agentDirs: string[]) => {
-  const home = mkdtempSync(join(tmpdir(), 'home-'))
+  const home = tempHome()
   for (const d of agentDirs) mkdirSync(join(home, d), { recursive: true })
   return home
 }
-const skillFile = (home: string) => join(home, '.agents', 'skills', 'run-epic', 'SKILL.md')
+const skillDir = (home: string) => join(home, '.agents', 'skills', 'run-epic')
+const skillFile = (home: string) => join(skillDir(home), 'SKILL.md')
+const noEnv = {}
 
 test('writes the skill to the shared folder and links it into agent folders that exist', async () => {
-  const home = newHome('.claude', '.gemini')
+  const home = newHome('.claude', '.gemini/config')
   const { host, logs } = fakeHost()
-  await syncSkill(host, home)
+  await syncSkill(host, home, SKILL_MD, noEnv)
   assert.equal(readFileSync(skillFile(home), 'utf8'), SKILL_MD)
   const claude = join(home, '.claude', 'skills', 'run-epic')
   assert.ok(lstatSync(claude).isSymbolicLink())
@@ -35,42 +40,85 @@ test('writes the skill to the shared folder and links it into agent folders that
   assert.deepEqual(logs, [])
 })
 
+test('links into the folder CLAUDE_CONFIG_DIR names', async () => {
+  const home = newHome()
+  const config = join(home, 'elsewhere', 'claude')
+  mkdirSync(config, { recursive: true })
+  await syncSkill(fakeHost().host, home, SKILL_MD, { CLAUDE_CONFIG_DIR: config })
+  assert.equal(readFileSync(join(config, 'skills', 'run-epic', 'SKILL.md'), 'utf8'), SKILL_MD)
+})
+
+test('a link still resolves when the agent folder is itself a link', async () => {
+  const home = newHome('dotfiles/claude')
+  symlinkSync(join('dotfiles', 'claude'), join(home, '.claude'))
+  await syncSkill(fakeHost().host, home, SKILL_MD, noEnv)
+  assert.equal(readFileSync(join(home, '.claude', 'skills', 'run-epic', 'SKILL.md'), 'utf8'), SKILL_MD)
+})
+
+test('one agent folder that fails does not stop the others', async () => {
+  const home = newHome('.claude', '.cursor', '.kiro')
+  writeFileSync(join(home, '.cursor', 'skills'), 'a file, not a folder')
+  const { host, logs } = fakeHost()
+  await syncSkill(host, home, SKILL_MD, noEnv)
+  assert.ok(existsSync(join(home, '.claude', 'skills', 'run-epic', 'SKILL.md')))
+  assert.ok(existsSync(join(home, '.kiro', 'skills', 'run-epic', 'SKILL.md')))
+  assert.equal(logs.length, 1)
+})
+
+test('keeps a link or folder already in an agent folder', async () => {
+  const home = newHome('.claude/skills')
+  const link = join(home, '.claude', 'skills', 'run-epic')
+  symlinkSync('nowhere', link)
+  await syncSkill(fakeHost().host, home, SKILL_MD, noEnv)
+  assert.equal(readlinkSync(link), 'nowhere')
+})
+
 test('replaces the copy it wrote when the plugin text changes', async () => {
   const home = newHome('.claude')
   const { host } = fakeHost()
-  mkdirSync(join(home, '.agents', 'skills', 'run-epic'), { recursive: true })
-  writeFileSync(skillFile(home), 'old text')
-  await syncSkill(host, home, 'old text')
-  await syncSkill(host, home)
+  await syncSkill(host, home, 'old text', noEnv)
+  await syncSkill(host, home, SKILL_MD, noEnv)
   assert.equal(readFileSync(skillFile(home), 'utf8'), SKILL_MD)
 })
 
 test('keeps a copy the person edited', async () => {
   const home = newHome()
   const { host, logs } = fakeHost()
-  await syncSkill(host, home)
+  await syncSkill(host, home, SKILL_MD, noEnv)
   writeFileSync(skillFile(home), 'my edits')
-  await syncSkill(host, home, 'a newer plugin text')
+  await syncSkill(host, home, 'a newer plugin text', noEnv)
   assert.equal(readFileSync(skillFile(home), 'utf8'), 'my edits')
   assert.equal(logs.length, 1)
 })
 
 test('keeps a skill of the same name that the plugin did not write', async () => {
   const home = newHome('.claude')
-  const { host } = fakeHost()
-  mkdirSync(join(home, '.agents', 'skills', 'run-epic'), { recursive: true })
+  mkdirSync(skillDir(home), { recursive: true })
   writeFileSync(skillFile(home), 'someone else')
   const own = join(home, '.claude', 'skills', 'run-epic')
   mkdirSync(own, { recursive: true })
-  await syncSkill(host, home)
+  await syncSkill(fakeHost().host, home, SKILL_MD, noEnv)
   assert.equal(readFileSync(skillFile(home), 'utf8'), 'someone else')
   assert.equal(lstatSync(own).isSymbolicLink(), false)
 })
 
-test('logs a write error and does not throw', async () => {
+test('keeps a same-name folder that has no SKILL.md', async () => {
+  const home = newHome()
+  mkdirSync(skillDir(home), { recursive: true })
+  writeFileSync(join(skillDir(home), 'notes.md'), 'other tool')
+  const { host, logs } = fakeHost()
+  await syncSkill(host, home, SKILL_MD, noEnv)
+  assert.equal(existsSync(skillFile(home)), false)
+  assert.equal(logs.length, 1)
+})
+
+test('a write error or a storage error is logged, not thrown', async () => {
   const home = newHome()
   writeFileSync(join(home, '.agents'), 'a file, not a folder')
-  const { host, logs } = fakeHost()
-  await syncSkill(host, home)
-  assert.equal(logs.length, 1)
+  const first = fakeHost()
+  await syncSkill(first.host, home, SKILL_MD, noEnv)
+  assert.equal(first.logs.length, 1)
+  const second = fakeHost(true)
+  await syncSkill(second.host, newHome(), SKILL_MD, noEnv)
+  assert.equal(second.logs.length, 1)
 })

@@ -1,6 +1,3 @@
-// src/worker.ts
-import { homedir as homedir2 } from "node:os";
-
 // src/worker/start-epic.ts
 var PALETTE_TOAST = "Session Activity: pick an epic in the Session Activity tab.";
 function registerStartEpic(orca2) {
@@ -185,8 +182,8 @@ import { execFile } from "node:child_process";
 import { homedir } from "node:os";
 import { join } from "node:path";
 var CliError = class extends Error {
-  constructor(code, message2) {
-    super(message2);
+  constructor(code, message3) {
+    super(message3);
     this.code = code;
   }
   code;
@@ -206,8 +203,8 @@ async function runJson(files, args, cwd) {
     if (!ran.ok && ran.enoent) continue;
     if (!ran.ok) {
       const orcaError = tryJson(ran.message);
-      const message2 = orcaError?.error?.message ?? ran.message.split("\n")[0];
-      throw new CliError(RATE_LIMIT.test(ran.message) ? "rate_limited" : "failed", message2);
+      const message3 = orcaError?.error?.message ?? ran.message.split("\n")[0];
+      throw new CliError(RATE_LIMIT.test(ran.message) ? "rate_limited" : "failed", message3);
     }
     const json = tryJson(ran.stdout);
     if (json === void 0) throw new CliError("failed", `${file} ${args[0]}: output is not JSON`);
@@ -844,25 +841,27 @@ function start(orca2, { cli, now, tm = gitHub(cli) }) {
 
 // src/worker/skill-install.ts
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
-import { dirname, join as join2, relative } from "node:path";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { homedir as homedir2 } from "node:os";
+import { dirname, isAbsolute, join as join2, relative } from "node:path";
 var NAME = "run-epic";
 var HASH_KEY = "skill.runEpic.sha256";
 var AGENT_SKILL_DIRS = [
-  [".claude", "skills"],
-  [".cursor", "skills"],
-  [".factory", "skills"],
-  [".continue", "skills"],
-  [".trae-cn", "skills"],
-  [".grok", "skills"],
-  [".augment", "skills"],
-  [".zcode", "skills"],
-  [".codebuddy", "skills"],
-  [".kiro", "skills"],
-  [".gemini", "config", "skills"],
-  [".openclaude", "skills"]
+  { segments: [".claude", "skills"], homeEnv: "CLAUDE_CONFIG_DIR" },
+  { segments: [".cursor", "skills"] },
+  { segments: [".factory", "skills"] },
+  { segments: [".continue", "skills"] },
+  { segments: [".trae-cn", "skills"] },
+  { segments: [".grok", "skills"], homeEnv: "GROK_HOME" },
+  { segments: [".augment", "skills"] },
+  { segments: [".zcode", "skills"] },
+  { segments: [".codebuddy", "skills"] },
+  { segments: [".kiro", "skills"], homeEnv: "KIRO_HOME" },
+  { segments: [".gemini", "config", "skills"] },
+  { segments: [".openclaude", "skills"], homeEnv: "OPENCLAUDE_CONFIG_DIR" }
 ];
 var sha = (text) => createHash("sha256").update(text).digest("hex");
+var message2 = (e) => e instanceof Error ? e.message : String(e);
 var present = (path) => {
   try {
     lstatSync(path);
@@ -871,30 +870,43 @@ var present = (path) => {
     return false;
   }
 };
-async function syncSkill(host, home, text = SKILL_MD) {
-  const dir = join2(home, ".agents", "skills", NAME);
-  const file = join2(dir, "SKILL.md");
+var skillsRoot = (home, { segments, homeEnv }, env) => {
+  const moved = homeEnv && env[homeEnv]?.trim();
+  return moved && isAbsolute(moved) ? join2(moved, "skills") : join2(home, ...segments);
+};
+async function syncSkill(host, home, text = SKILL_MD, env = process.env) {
+  let dir;
   try {
+    home ??= homedir2();
+    dir = join2(home, ".agents", "skills", NAME);
+    const file = join2(dir, "SKILL.md");
     const current = existsSync(file) ? readFileSync(file, "utf8") : null;
     if (current !== text) {
-      const last = await host.storage.get(HASH_KEY);
-      if (current !== null && sha(current) !== last) {
-        host.log(`run-epic skill: ${file} differs from the copy this plugin wrote, so it stays as it is`);
+      const foreign = current === null ? existsSync(dir) && readdirSync(dir).length > 0 : sha(current) !== await host.storage.get(HASH_KEY);
+      if (foreign) {
+        host.log(`run-epic skill: ${dir} is not the copy this plugin wrote, so it stays as it is`);
         return;
       }
       mkdirSync(dir, { recursive: true });
-      writeFileSync(file, text);
+      writeFileSync(`${file}.tmp`, text);
+      renameSync(`${file}.tmp`, file);
     }
     await host.storage.set(HASH_KEY, sha(text));
-    for (const segments of AGENT_SKILL_DIRS) {
-      const link = join2(home, ...segments, NAME);
-      if (!existsSync(join2(home, segments[0])) || present(link)) continue;
-      mkdirSync(dirname(link), { recursive: true });
-      if (process.platform === "win32") symlinkSync(dir, link, "junction");
-      else symlinkSync(relative(dirname(link), dir), link, "dir");
-    }
   } catch (e) {
-    host.log(`run-epic skill: ${e instanceof Error ? e.message : String(e)}`);
+    host.log(`run-epic skill: ${message2(e)}`);
+    return;
+  }
+  for (const agent of AGENT_SKILL_DIRS) {
+    const root = skillsRoot(home, agent, env);
+    const link = join2(root, NAME);
+    try {
+      if (!existsSync(dirname(root)) || present(link)) continue;
+      mkdirSync(root, { recursive: true });
+      if (process.platform === "win32") symlinkSync(dir, link, "junction");
+      else symlinkSync(relative(realpathSync(root), realpathSync(dir)), link, "dir");
+    } catch (e) {
+      host.log(`run-epic skill: ${link}: ${message2(e)}`);
+    }
   }
 }
 
@@ -902,7 +914,7 @@ async function syncSkill(host, home, text = SKILL_MD) {
 var app;
 function activate(orca2) {
   app = start(orca2, { cli: nodeCli, now: Date.now });
-  if (!process.env.ORCA_PLUGIN_CHECK_PANELS) void syncSkill(orca2, homedir2());
+  if (!process.env.ORCA_PLUGIN_CHECK_PANELS) void syncSkill(orca2);
 }
 function deactivate() {
   app?.stop();
