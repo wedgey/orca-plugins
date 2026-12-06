@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Shoots every scenario in src/panel.check.ts (mock data only: no real repos, runs or agents) at 350 and 220 px, dark and light,
 # into plugins/session-activity/.orca/shots/proof/ with an index.html, then the catalog listing screenshots into assets/screenshots/.
-# Run `npm run build` first: orca plugin check reads the scenarios from dist/.
+# Needs no Node: dist/ is committed, and JSON is read with macOS JavaScript (osascript -l JavaScript).
+# Copy the plugin folder without node_modules; rebuild dist/ elsewhere only if you changed src/.
 # macOS only: hides Orca while it shoots (scenario shots refuse a visible window) and pads with `sips`.
 # You can run it from Orca's own terminal. macOS may ask once to let your terminal control System Events.
 # Usage: scripts/capture-screenshots.sh [scenario-regex]   e.g. 'start-|reply-'
@@ -12,21 +13,20 @@ PROOF="$ROOT/.orca/shots/proof"
 OUT="$ROOT/assets/screenshots"
 FILTER="${1:-.}"
 command -v orca >/dev/null || { echo "orca CLI not on PATH" >&2; exit 1; }
-command -v node >/dev/null || { echo "node not on PATH" >&2; exit 1; }
 rm -rf "$PROOF"
 mkdir -p "$PROOF" "$OUT"
 
+# JXA's run() returns its result on stdout; a throw exits 1 with the message on stderr.
+jxa() { osascript -l JavaScript -e "ObjC.import('Foundation'); function run(a) { $1 }" "${@:2}"; }
+
 echo "Reading the scenario list from orca plugin check..."
-LIST="$(orca plugin check "$ROOT" --json | node -e '
-  let s = ""; process.stdin.on("data", d => (s += d)).on("end", () => {
-    const r = JSON.parse(s).result
-    if (!r.valid) { console.error(JSON.stringify(r.errors, null, 2)); process.exit(1) }
-    const re = new RegExp(process.argv[1])
-    for (const n of new Set(r.panels.map(p => p.scenario))) {
-      if (!/^[a-z0-9-]+$/.test(n)) { console.error("unsafe scenario name: " + n); process.exit(1) }
-      if (re.test(n)) console.log(n)
-    }
-  })' -- "$FILTER")" || { echo "orca plugin check failed (see above)" >&2; exit 1; }
+orca plugin check "$ROOT" --json > "$PROOF/.check.json" || { echo "orca plugin check failed" >&2; exit 1; }
+LIST="$(jxa 'const r = JSON.parse($.NSString.stringWithContentsOfFileEncodingError(a[0], $.NSUTF8StringEncoding, null).js).result
+  if (!r.valid) throw new Error(JSON.stringify(r.errors))
+  return Array.from(new Set(r.panels.map(function (p) { return p.scenario }))).join("\n")' "$PROOF/.check.json")" \
+  || { echo "Could not read the scenario list (see above)" >&2; exit 1; }
+if printf '%s\n' "$LIST" | grep -vE '^[a-z0-9-]+$' >/dev/null; then echo "Unsafe scenario name in: $LIST" >&2; exit 1; fi
+LIST="$(printf '%s\n' "$LIST" | grep -E -- "$FILTER" || true)"
 SCENARIOS=()
 while IFS= read -r s; do [ -n "$s" ] && SCENARIOS+=("$s"); done <<< "$LIST"
 [ "${#SCENARIOS[@]}" -gt 0 ] || { echo "No scenario matches '$FILTER'" >&2; exit 1; }
@@ -46,7 +46,8 @@ shot() { # scenario theme width out [height]
   if ! res="$(orca plugin shot "$ROOT" --scenario "$1" --theme "$2" --width "$3" ${5:+--height "$5"} --out "$4" --json 2>"$ERR")"; then
     FAILED+=("$1 $2 $3"); echo "   FAILED: $res $(cat "$ERR")" >&2; return 0
   fi
-  if ! node -e 'const r=JSON.parse(process.argv[1]); const x=r.result??r; if (r.ok===false || x.errors?.length || x.settled===false) process.exit(1)' -- "$res" 2>/dev/null; then
+  if [ "$(jxa 'const r = JSON.parse(a[0]), x = r.result || r
+    return r.ok === false || (x.errors && x.errors.length) || x.settled === false ? "bad" : "ok"' "$res" 2>/dev/null)" != ok ]; then
     FAILED+=("$1 $2 $3 (errors or not settled)"); echo "   ERRORS: $res" >&2
   fi
 }
