@@ -61,9 +61,9 @@ test('no open epics says so, with Cancel and an Open GitHub link', async () => {
   await view.unmount()
 })
 
-test('no task manager says to connect one', async () => {
+test('a missing GitHub CLI says to install it', async () => {
   const view = await mount(panel, { host: host({ 'epics.open': { error: 'not_found', reason: 'x' } }) })
-  assert.ok(view.find({ type: 'Text', text: /Connect GitHub, GitLab, Linear or Jira/ }))
+  assert.ok(view.find({ type: 'Text', text: 'Install the GitHub CLI (gh) on this computer to run an epic.' }))
   await view.unmount()
 })
 

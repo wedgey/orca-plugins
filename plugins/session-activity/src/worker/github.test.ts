@@ -64,7 +64,14 @@ test('openEpics lists only issues with sub-issues, in the workspace repo', async
       { number: 30, title: 'Plain', url: 'https://github.com/wedgey/orca-plugins/issues/30', subIssuesSummary: { total: 0 } }
     ] } } } }
   })
-  assert.deepEqual(await gitHub(cli).openEpics('/repo'), [{ id: 'wedgey/orca-plugins#11', title: 'Epic', ticketCount: 9 }])
+  assert.deepEqual(await gitHub(cli).openEpics('wedgey/orca-plugins'), [{ id: 'wedgey/orca-plugins#11', title: 'Epic', ticketCount: 9 }])
   assert.deepEqual(cli.calls.at(-1)!.slice(-4), ['-f', 'owner=wedgey', '-f', 'repo=orca-plugins'], 'a numeric-looking name stays a string')
+  assert.ok(!cli.calls.some((c) => c[1] === 'repo'), 'the repo comes from the caller')
   assert.equal(await gitHub(cli).repoOf('/repo'), 'wedgey/orca-plugins')
+})
+
+test('repoOfProject reads owner/repo from an Orca github.com project id only', () => {
+  const tm = gitHub(fakeCli({}))
+  assert.equal(tm.repoOfProject('github:wedgey/contexory'), 'wedgey/contexory')
+  for (const id of ['github:ghe.example.com/acme/app', 'git:example.com/acme/app', 'repo:abc', '']) assert.equal(tm.repoOfProject(id), null, id)
 })

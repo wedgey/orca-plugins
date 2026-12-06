@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
@@ -33,6 +34,8 @@ const run = (file: string, args: string[], cwd?: string): Promise<Ran> =>
 const RATE_LIMIT = /rate limit/i
 
 export async function runJson(files: string[], args: string[], cwd?: string): Promise<unknown> {
+  // execFile reports a missing cwd as ENOENT, which would read as a missing CLI.
+  if (cwd && !existsSync(cwd)) throw new CliError('failed', `Folder not found on this computer: ${cwd}`)
   for (const file of files) {
     const ran = await run(file, args, cwd)
     if (!ran.ok && ran.enoent) continue

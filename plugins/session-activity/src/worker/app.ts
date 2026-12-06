@@ -8,7 +8,7 @@ import { CliError, type Cli } from './cli'
 import { CONTRACT } from './contract-copy'
 import { gitHub, type TaskManager, type TrackerEpic } from './github'
 import { notifier } from './notifications'
-import { orca as orcaCli, readRun, readRuns, readTerminals, type OrcaDispatch, type OrcaRunState } from './orca'
+import { orca as orcaCli, projectIdOf, readRun, readRuns, readTerminals, type OrcaDispatch, type OrcaRunState } from './orca'
 import { statusBar } from './status-bar'
 
 export const POLL_MS = 30_000
@@ -229,23 +229,39 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli) }: Deps)
     return model
   })
 
-  /** The focused workspace's id and folder; throws a host error, answers null when none is focused or it has no folder. */
-  const focused = async (): Promise<{ workspaceId: string; path: string | null } | null> => {
+  /** The focused workspace's id, folder and host; throws a host error, answers null when none is focused. */
+  const focused = async (): Promise<{ workspaceId: string; path: string | null; hostId?: string | null } | null> => {
     const ctx = await orca.host.call('workspace.readContext', {})
     if (!ctx?.workspaceId) return null
     const { workspaces } = await orca.host.call('workspace.list', {})
     const row =
       workspaces.find((w) => w.id === ctx.workspaceId) ??
       workspaces.find((w) => w.branch === ctx.branch && w.name === ctx.displayName)
-    return { workspaceId: ctx.workspaceId, path: row?.path ?? ctx.workspaceId.split('::')[1] ?? null }
+    return { workspaceId: ctx.workspaceId, path: row?.path ?? ctx.workspaceId.split('::')[1] ?? null, hostId: row?.hostId }
+  }
+
+  const onThisComputer = (ws: { hostId?: string | null }) => !ws.hostId || ws.hostId === 'local'
+
+  /** `owner/repo` of the workspace, or null when it is not a GitHub repo. A workspace on another computer has no folder here, so Orca names its repo. */
+  const repoHere = async (ws: { workspaceId: string; path: string | null; hostId?: string | null }): Promise<string | null> => {
+    if (!onThisComputer(ws)) {
+      const projectId = await projectIdOf(cli, ws.workspaceId).catch((e) => {
+        // The panel reads not_found as a missing gh; a missing orca is a plain failure.
+        throw e instanceof CliError && e.code === 'not_found' ? new CliError('failed', e.message) : e
+      })
+      return projectId ? tm.repoOfProject(projectId) : null
+    }
+    return ws.path ? tm.repoOf(ws.path) : null
   }
 
   orca.panels.handle('epics.open', async (): Out<'epics.open'> => {
     try {
       const ws = await focused()
       if (!ws) return { error: 'no_workspace', reason: 'No workspace is focused.' }
-      if (!ws.path) return { error: 'no_workspace', reason: 'The focused workspace has no folder.' }
-      return { epics: await tm.openEpics(ws.path), running: model.epics.filter(isRunning).map((e) => e.id), repo: await tm.repoOf(ws.path) }
+      if (onThisComputer(ws) && !ws.path) return { error: 'no_workspace', reason: 'The focused workspace has no folder.' }
+      const repo = await repoHere(ws)
+      if (!repo) return { error: 'no_workspace', reason: 'The focused workspace is not a GitHub repo.' }
+      return { epics: await tm.openEpics(repo), running: model.epics.filter(isRunning).map((e) => e.id), repo }
     } catch (e) {
       return { error: e instanceof CliError ? e.code : 'failed', reason: message(e) }
     }
@@ -285,9 +301,10 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli) }: Deps)
     const repo = parsed.id.slice(0, parsed.id.lastIndexOf('#'))
     let here: string | null = null
     try {
-      here = ws.path ? await tm.repoOf(ws.path) : null
+      here = await repoHere(ws)
     } catch (e) {
       if (e instanceof CliError && e.code !== 'failed') return { error: e.code, reason: message(e) }
+      if (!onThisComputer(ws)) return { error: 'no_workspace', reason: message(e) }
     }
     if (here?.toLowerCase() !== repo.toLowerCase()) return { error: 'no_workspace', reason: `The focused workspace is ${here ?? 'not a GitHub repo'}. Open a workspace of ${repo} first.` }
     const { workspaceId } = ws

@@ -13,10 +13,12 @@ export interface TaskManager {
   /** The epic id (`owner/repo#11`) and link for an id or a link, or null when it is not this manager's. */
   parse(idOrUrl: string): { id: string; url: string } | null
   epic(id: string): Promise<TrackerEpic>
-  /** The repo at `cwd`, in the epic id's form (`owner/repo`). */
+  /** The repo at `cwd` on this computer, in the epic id's form (`owner/repo`). */
   repoOf(cwd: string): Promise<string>
-  /** Open issues with sub-issues in the repo at `cwd`. */
-  openEpics(cwd: string): Promise<OpenEpic[]>
+  /** The repo of an Orca project id (`github:owner/repo`), or null when it is not this manager's. */
+  repoOfProject(projectId: string): string | null
+  /** Open issues with sub-issues in `owner/repo`. */
+  openEpics(repo: string): Promise<OpenEpic[]>
 }
 
 export const EPIC_QUERY = `query($owner: String!, $repo: String!, $n: Int!) {
@@ -53,6 +55,7 @@ const OPEN_EPICS_QUERY = `query($owner: String!, $repo: String!) {
 
 const ISSUE_URL = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/issues\/(\d+)/
 const ISSUE_ID = /^([\w.-]+)\/([\w.-]+)#(\d+)$/
+const PROJECT_ID = /^github:([\w.-]+\/[\w.-]+)$/
 
 export const parseGitHubIssue = (s: string): { owner: string; repo: string; n: number; id: string; url: string } | null => {
   const m = ISSUE_URL.exec(s.trim()) ?? ISSUE_ID.exec(s.trim())
@@ -165,8 +168,8 @@ export function gitHub(cli: Cli): TaskManager {
       return parseEpic((await cli('gh', args)) as GhEpicResponse)
     },
     repoOf,
-    async openEpics(cwd) {
-      const nameWithOwner = await repoOf(cwd)
+    repoOfProject: (projectId) => PROJECT_ID.exec(projectId)?.[1] ?? null,
+    async openEpics(nameWithOwner) {
       const [owner, repo] = nameWithOwner.split('/')
       const res = (await cli('gh', ['api', 'graphql', '-f', `query=${OPEN_EPICS_QUERY}`, '-f', `owner=${owner}`, '-f', `repo=${repo}`])) as Gql<{
         repository: { issues: Node<{ number: number; title: string; url: string; subIssuesSummary: { total: number } }> }

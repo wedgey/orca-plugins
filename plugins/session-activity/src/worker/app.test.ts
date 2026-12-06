@@ -187,6 +187,70 @@ test('epics.open answers each source error', async () => {
   }
 })
 
+const sshWorkspace = {
+  'workspace.readContext': { workspaceId: 'wt_ssh', branch: 'main', displayName: 'app', terminals: [] },
+  'workspace.list': { workspaces: [{ id: 'wt_ssh', kind: 'worktree', name: 'app', path: '/workspace/app', branch: 'main', hostId: 'ssh:devbox' }], truncated: false }
+}
+const onSsh = (projectId: string) => ({
+  ...recorded(false),
+  'orca worktree show': { ok: true, result: { worktree: { projectId } } },
+  'gh repo view': throws(new CliError('failed', 'the folder is on another computer'))
+})
+
+test('epics.open reads the repo of a workspace on another computer from Orca, not from its folder', async () => {
+  const { w, cli } = await mount(onSsh('github:acme/app'), { results: sshWorkspace })
+  assert.deepEqual(await w.request('epics.open', {}), { epics: [{ id: EPIC, title: 'Handwritten epic', ticketCount: 4 }], running: [], repo: 'acme/app' })
+  assert.deepEqual(cli.calls.find((c) => c[1] === 'worktree'), ['orca', 'worktree', 'show', '--worktree', 'id:wt_ssh', '--json'])
+  assert.ok(!cli.calls.some((c) => c[1] === 'repo'))
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+test('epics.open says a workspace on another computer is not a GitHub repo when Orca has no GitHub id for it', async () => {
+  const { w } = await mount(onSsh('repo:x'), { results: sshWorkspace })
+  assert.deepEqual(await w.request('epics.open', {}), { error: 'no_workspace', reason: 'The focused workspace is not a GitHub repo.' })
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+test('epics.open passes an identity: workspace id to Orca as its own selector', async () => {
+  const id = 'identity:ssh:devbox/acme/app/main'
+  const results = {
+    'workspace.readContext': { workspaceId: id, branch: 'main', displayName: 'app', terminals: [] },
+    'workspace.list': { workspaces: [{ id, kind: 'worktree', name: 'app', path: '/workspace/app', branch: 'main', hostId: 'ssh:devbox' }], truncated: false }
+  }
+  const { w, cli } = await mount(onSsh('github:acme/app'), { results })
+  assert.equal(((await w.request('epics.open', {})) as { repo: string }).repo, 'acme/app')
+  assert.deepEqual(cli.calls.find((c) => c[1] === 'worktree'), ['orca', 'worktree', 'show', '--worktree', id, '--json'])
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+test('epics.open on another computer with no orca CLI is a load failure, not a missing gh', async () => {
+  const answers = { ...onSsh('github:acme/app'), 'orca worktree show': throws(new CliError('not_found', 'CLI not found: tried orca')) }
+  const { w } = await mount(answers, { results: sshWorkspace })
+  assert.deepEqual(await w.request('epics.open', {}), { error: 'failed', reason: 'CLI not found: tried orca' })
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+test('epic.start launches in a workspace on another computer without reading its folder', async () => {
+  const { w, cli } = await mount(onSsh('github:acme/app'), { results: { ...sshWorkspace, 'agent.launch': { terminalId: 'term_new' } } })
+  assert.deepEqual(await w.request('epic.start', { epicId: EPIC_URL }), { started: true })
+  assert.equal((w.host.calls.find((c) => c.method === 'agent.launch')?.params as { workspaceId: string }).workspaceId, 'wt_ssh')
+  assert.ok(!cli.calls.some((c) => c[1] === 'repo'))
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+test('epic.start on another computer keeps the reason when Orca fails', async () => {
+  const answers = { ...onSsh('github:acme/app'), 'orca worktree show': { ok: false, error: { message: 'unknown worktree' } } }
+  const { w } = await mount(answers, { results: { ...sshWorkspace, 'agent.launch': { terminalId: 'term_new' } } })
+  assert.deepEqual(await w.request('epic.start', { epicId: EPIC_URL }), { error: 'no_workspace', reason: 'unknown worktree' })
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
 test('epic.start launches Claude with the contract prompt in the focused workspace and records the epic', async () => {
   const settings = { laneCap: 2, orchestratorSkill: 'run-epic' }
   const { w } = await mount(recorded(false), { results: { ...workspace, 'agent.launch': { terminalId: 'term_new' } }, settings })

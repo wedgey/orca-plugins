@@ -4,7 +4,7 @@ import { numberOf } from './shell-derive'
 import { blank, formAtom, listAtom, loadList, resetStart, skillAtom, startEpic } from './start-epic/state'
 import type { Form } from './start-epic/state'
 
-const NO_TASK_MANAGER = 'Connect GitHub, GitLab, Linear or Jira in Orca Settings to run an epic.'
+const GH_MISSING = 'Install the GitHub CLI (gh) on this computer to run an epic.'
 
 /** "#1103", "#1103 and #1140", "#1, #2 and #3". */
 const hashes = (ids: string[]) => {
@@ -57,7 +57,7 @@ function Body({ f, placement, onOpenChange }: { f: Form; placement: StartEpicPro
   )
   if (list === null) return <Stack gap="sm"><Spinner label="Loading open epics from GitHub…" />{cancelButton}</Stack>
   if ('error' in list) {
-    if (list.error === 'not_found') return <Stack gap="sm"><Text>{NO_TASK_MANAGER}</Text>{cancelButton}</Stack>
+    if (list.error === 'not_found') return <Stack gap="sm"><Text>{GH_MISSING}</Text>{cancelButton}</Stack>
     return (
       <Callout tone="danger" icon="error" title="Couldn't load open epics">
         <Stack gap="sm">
