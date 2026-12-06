@@ -465,7 +465,7 @@ var agoOf = (from, now) => {
 };
 var retryText = (t) => `Retry ${t.retry.count} of ${t.retry.max}`;
 var changes = (t) => t.verdict?.findings ? `Changes requested (${t.verdict.findings})` : "Changes requested";
-var reviewPr = (t) => t.prs.find((p) => p.state === "Open" || p.state === "Draft") ?? t.prs[0];
+var reviewPr = (t) => t.prs.find((p) => p.state === "Open" || p.state === "Draft");
 function reviewState(t) {
   if (t.verdict) return t.verdict.state;
   if (!["In review", "Merge-ready"].includes(t.state)) return null;

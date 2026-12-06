@@ -94,3 +94,8 @@ test('a missing verdict reads the open PR review; Blocked draws no detail', () =
   const one = { ...rows.failed, prs: [{ ...rows.failed.prs[0], checks: { done: 4, total: 5, failing: 1, running: false } }] }
   assert.equal(foldedLine(one, now), 'Retry 1 of 1 · 1 check failing')
 })
+
+test('a Failed ticket whose only PR is Closed shows no checks failing', () => {
+  const closed = { ...rows.failed.prs[0], state: 'Closed' as const }
+  assert.equal(foldedLine({ ...rows.failed, prs: [closed] }, now), 'Retry 1 of 1')
+})
