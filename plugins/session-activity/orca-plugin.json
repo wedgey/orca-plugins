@@ -1,0 +1,33 @@
+{
+  "manifestVersion": 2,
+  "id": "session-activity",
+  "name": "Session Activity",
+  "version": "0.1.0",
+  "description": "Watches the agent sessions of an epic and shows which need you.",
+  "engines": { "orca": ">=1.4.248" },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "dist/worker.js",
+  "contributes": {
+    "panels": [
+      {
+        "id": "session-activity",
+        "title": "Session Activity",
+        "icon": "activity",
+        "entry": "dist/panel.js",
+        "ui": "components"
+      }
+    ],
+    "commands": [{ "id": "start-epic", "title": "Start epic" }],
+    "statusBarItems": [
+      { "id": "session-activity", "text": "Sessions", "icon": "activity" }
+    ]
+  },
+  "capabilities": [
+    { "kind": "terminal:send" },
+    { "kind": "terminal:read" },
+    { "kind": "agent:read" },
+    { "kind": "notifications:show" },
+    { "kind": "storage:own" }
+  ]
+}

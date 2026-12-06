@@ -1,0 +1,9 @@
+{
+  "name": "orca-plugins",
+  "private": true,
+  "workspaces": ["plugins/*"],
+  "scripts": {
+    "check": "npm run check --workspaces --if-present",
+    "build": "npm run build --workspaces --if-present"
+  }
+}
