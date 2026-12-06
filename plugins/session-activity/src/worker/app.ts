@@ -9,12 +9,15 @@ import { CliError, type Cli } from './cli'
 import { CONTRACT } from './contract-copy'
 import { gitHub, type TaskManager, type TrackerEpic } from './github'
 import { notifier } from './notifications'
-import { orca as orcaCli, projectIdOf, readRun, readRuns, readTerminals, type OrcaDispatch, type OrcaRunState } from './orca'
+import { locate, within, orca as orcaCli, readRun, readRuns, readTerminals, type Location, type OrcaDispatch, type OrcaRunState } from './orca'
 import { statusBar } from './status-bar'
 
 export const POLL_MS = 30_000
 export const GITHUB_MS = 30_000
 export const MAX_POLL_MS = 480_000
+/** One runtime's whole read; an offline environment must not hold up the others for the CLI's 30 s timeout. */
+const READ_MS = 15_000
+const PROBE_MS = 5_000
 export const DEFAULT_CAP = 3
 const MAX_SESSIONS = 100
 /** How long a start without a run yet counts as running, so a second press does not launch twice. */
@@ -43,12 +46,20 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
   let snapshot: Snapshot = {}
   let sessions: Record<string, Session> = {}
   const runs = new Map<string, OrcaRunState>()
-  let orcaError: ReadError | null = null
+  /** Each runtime's read error; null keys this computer's Orca. */
+  const orcaErrors = new Map<string | null, ReadError>()
   const trackers = new Map<string, { epic: TrackerEpic; at: string }>()
   const ghErrors = new Map<string, ReadError>()
   let ghDelay = GITHUB_MS
   let ghNext = 0
   const dispatchCache = new Map<string, OrcaDispatch>()
+  const located = new Map<string, Location>()
+  /** Every saved environment that held a workspace; kept across reloads so a failed read never stops its poll. */
+  let environments: string[] = []
+  /** When a lookup that no Orca answered may run again, so a poll does not probe on every tick. */
+  const lostUntil = new Map<string, number>()
+  const cliFor = (environment: string | null | undefined): Cli =>
+    environment ? (tool, args, options) => cli(tool, tool === 'orca' ? [...args, '--environment', environment] : args, options) : cli
   let model: Model = { epics: [], activity: [] }
   let posted = ''
   let stopped = false
@@ -84,6 +95,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     activity = await load('activity', activity)
     snapshot = await load('snapshot', snapshot)
     sessions = await load('sessions', sessions)
+    environments = await load('environments', environments)
   })()
 
   const visible = (id: string) => {
@@ -94,20 +106,44 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
 
   async function readOrca() {
     try {
-      const [all, terminals] = await Promise.all([readRuns(cli), readTerminals(cli)])
-      const newest = new Map<string, (typeof all)[number]>()
-      for (const r of all) {
-        const id = r.objective.split(/\s+/).map((w) => tm.parse(w)?.id).find(Boolean)
-        if (id && (!newest.has(id) || newest.get(id)!.createdAt < r.createdAt)) newest.set(id, r)
+      await within(2 * PROBE_MS, locateFocus()).catch(() => {})
+      const runtimes = [null, ...environments]
+      const read = await Promise.all(
+        runtimes.map((env) => (env ? within(READ_MS, readRuntime(env)) : readRuntime(env)).then((states) => ({ env, states }), (e: unknown) => ({ env, error: e })))
+      )
+      const newest = new Map<string, OrcaRunState>()
+      const keep = (id: string, state: OrcaRunState) => {
+        if (!newest.has(id) || newest.get(id)!.run.createdAt < state.run.createdAt) newest.set(id, state)
       }
-      for (const [id, r] of newest) if (stored[id]?.removed && r.createdAt <= stored[id].removed!) newest.delete(id)
-      const read = await Promise.all([...newest].map(async ([id, r]) => [id, await readRun(cli, r, terminals, dispatchCache)] as const))
+      for (const r of read) {
+        if ('states' in r) {
+          for (const [id, state] of r.states) keep(id, state)
+          orcaErrors.delete(r.env)
+        } else {
+          // A runtime that fails keeps its last runs, so its epics do not lose their lanes while it is down.
+          for (const [id, state] of runs) if ((state.environment ?? null) === r.env) keep(id, state)
+          orcaErrors.set(r.env, { source: 'orca', message: message(r.error) })
+        }
+      }
       runs.clear()
-      for (const [id, state] of read) runs.set(id, state)
-      orcaError = null
+      for (const [id, state] of newest) if (!(stored[id]?.removed && state.run.createdAt <= stored[id].removed!)) runs.set(id, state)
     } catch (e) {
-      orcaError = { source: 'orca', message: message(e) }
+      orcaErrors.set(null, { source: 'orca', message: message(e) })
     }
+  }
+
+  /** One Orca runtime's runs, each epic's newest, tagged with the runtime. */
+  async function readRuntime(environment: string | null): Promise<Map<string, OrcaRunState>> {
+    const c = cliFor(environment)
+    const [all, terminals] = await Promise.all([readRuns(c), readTerminals(c)])
+    const newest = new Map<string, (typeof all)[number]>()
+    for (const r of all) {
+      const id = r.objective.split(/\s+/).map((w) => tm.parse(w)?.id).find(Boolean)
+      if (id && (!newest.has(id) || newest.get(id)!.createdAt < r.createdAt)) newest.set(id, r)
+    }
+    for (const [id, r] of newest) if (stored[id]?.removed && r.createdAt <= stored[id].removed!) newest.delete(id)
+    const states = await Promise.all([...newest].map(async ([id, r]) => [id, { ...(await readRun(c, r, terminals, dispatchCache)), environment }] as const))
+    return new Map(states)
   }
 
   async function readGitHub(ids: string[], all: boolean) {
@@ -144,7 +180,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
       const epics: Epic[] = ids.map((id) => {
         const read = trackers.get(id)
         const tracker = read?.epic ?? { id, title: id, url: tm.parse(id)?.url ?? '', kind: tm.kind, tickets: [] }
-        return buildEpic({ tracker, run: runs.get(id) ?? null, stored: stored[id], sessions: sessionKeys, now: now(), cap, lastReadAt: read?.at ?? null, readError: ghErrors.get(id) ?? orcaError })
+        return buildEpic({ tracker, run: runs.get(id) ?? null, stored: stored[id], sessions: sessionKeys, now: now(), cap, lastReadAt: read?.at ?? null, readError: ghErrors.get(id) ?? orcaErrors.get(runs.get(id)?.environment ?? null) ?? null })
       })
       epics.sort((a, b) => (b.startedAt ?? '').localeCompare(a.startedAt ?? ''))
       // Only epics read from the task manager feed the log: a placeholder has no tickets yet and would replay them all once read.
@@ -249,13 +285,34 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
   /** `owner/repo` of the workspace, or null when it is not a GitHub repo. A workspace on another computer has no folder here, so Orca names its repo. */
   const repoHere = async (ws: { workspaceId: string; path: string | null; hostId?: string | null }): Promise<string | null> => {
     if (!onThisComputer(ws)) {
-      const projectId = await projectIdOf(cli, ws.workspaceId).catch((e) => {
+      const { projectId } = await where(ws.workspaceId).catch((e) => {
         // The panel reads not_found as a missing gh; a missing orca is a plain failure.
         throw e instanceof CliError && e.code === 'not_found' ? new CliError('failed', e.message) : e
       })
       return projectId ? tm.repoOfProject(projectId) : null
     }
     return ws.path ? tm.repoOf(ws.path) : null
+  }
+
+  const where = async (workspaceId: string): Promise<Location> => {
+    await loaded
+    const found = located.get(workspaceId) ?? (await locate(cli, workspaceId))
+    located.set(workspaceId, found)
+    lostUntil.delete(workspaceId)
+    if (found.environment && !environments.includes(found.environment)) {
+      environments = [...environments, found.environment]
+      await save('environments', environments)
+    }
+    return found
+  }
+
+  /** Learns which Orca holds a focused workspace on another computer, so the next reads include that runtime. */
+  async function locateFocus() {
+    const ws = await focused().catch(() => null)
+    if (!ws || onThisComputer(ws) || located.has(ws.workspaceId) || now() < (lostUntil.get(ws.workspaceId) ?? 0)) return
+    // Set before the lookup: the poll's own time limit can end it first, and the next tick must not start another.
+    lostUntil.set(ws.workspaceId, now() + POLL_MS)
+    await where(ws.workspaceId).catch(() => {})
   }
 
   orca.panels.handle('epics.open', async (): Out<'epics.open'> => {
@@ -346,22 +403,23 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     const ask = worker ? currentAsks(run, worker).find((a) => a.kind === 'question') : undefined
     if (!ask || !run.run.coordinator) return { sent: false, reason: 'This ticket has no question to answer.' }
     try {
-      await orcaCli(cli, ['orchestration', 'reply', '--id', ask.id, '--body', text, '--from', run.run.coordinator])
+      await orcaCli(cliFor(run.environment), ['orchestration', 'reply', '--id', ask.id, '--body', text, '--from', run.run.coordinator])
     } catch (e) {
       return { sent: false, reason: message(e) }
     }
-    await refresh()
+    void refresh()
     return { sent: true }
   })
 
   orca.panels.handle('session.open', async ({ kind, ticketId, epicId }): Out<'session.open'> => {
     const found = kind === 'lane' && ticketId ? ticketOf(ticketId) : null
     const lane = found?.run ? laneOf(found.run, found.ticket.number).worker : null
-    const handle = kind === 'lane' ? lane?.terminal : epicId ? runs.get(tm.parse(epicId)?.id ?? epicId)?.run.coordinator : null
+    const handleRun = kind === 'lane' ? found?.run : epicId ? runs.get(tm.parse(epicId)?.id ?? epicId) : null
+    const handle = kind === 'lane' ? lane?.terminal : handleRun?.run.coordinator
     let reason = kind === 'lane' ? 'This ticket has no lane session.' : 'This epic has no orchestrator session.'
     if (handle) {
       try {
-        await orcaCli(cli, ['terminal', 'switch', '--terminal', handle])
+        await orcaCli(cliFor(handleRun?.environment), ['terminal', 'switch', '--terminal', handle])
         return { opened: true }
       } catch (e) {
         reason = message(e)

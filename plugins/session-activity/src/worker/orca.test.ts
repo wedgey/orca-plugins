@@ -1,7 +1,7 @@
 import { assert, test } from 'orca/testing'
 import { CliError } from './cli'
 import { fakeCli, fixture } from './fixtures'
-import { isoOf, orca, readRun, readRuns, readTerminals, type OrcaDispatch } from './orca'
+import { isoOf, locate, orca, readRun, readRuns, readTerminals, type OrcaDispatch } from './orca'
 
 const DISPATCH = 'ctx_580a51d77160'
 const LANE = 'term_dde4f306-6374-44b0-b9cb-364188d9ae9d'
@@ -92,4 +92,13 @@ test('a stopped lane whose dispatch has not settled is read again', async () => 
   await readRun(unsettled, run, {}, cache)
   await readRun(unsettled, run, {}, cache)
   assert.equal(unsettled.calls.filter((c) => c[2] === 'worker-show').length, 2)
+})
+
+test('locate keeps the local error when every saved environment fails or stops answering', async () => {
+  const cli = fakeCli({
+    'orca worktree show': (args: string[]) =>
+      args.includes('env_off') ? new Promise(() => {}) : { ok: false, error: { message: args.includes('--environment') ? 'unknown' : 'selector_not_found' } },
+    'orca environment list': { ok: true, result: { environments: [{ id: 'env_off' }, { id: 'env_other' }] } }
+  })
+  await assert.rejects(locate(cli, 'wt_1', 10), /selector_not_found/)
 })

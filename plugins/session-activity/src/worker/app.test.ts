@@ -273,6 +273,97 @@ test('epic.start on another computer keeps the reason when Orca fails', async ()
   await w.deactivate()
 })
 
+/** The devcontainer's Orca knows the workspace; the Mac's own Orca and an offline environment do not. */
+const inDevcontainer = (projectId: string) => ({
+  ...recorded(),
+  'gh repo view': throws(new CliError('failed', 'the folder is on another computer')),
+  'orca worktree show': (args: string[]) => {
+    const env = args[args.indexOf('--environment') + 1]
+    if (!args.includes('--environment')) return { ok: false, error: { code: 'selector_not_found', message: 'selector_not_found' } }
+    if (env === 'env_off') return new Promise(() => {})
+    return env === 'env_dev' ? { ok: true, result: { worktree: { projectId } } } : { ok: false, error: { message: 'selector_not_found' } }
+  },
+  'orca environment list': { ok: true, result: { environments: [{ id: 'env_off', name: 'laptop' }, { id: 'env_other', name: 'other' }, { id: 'env_dev', name: 'contexory.devpod' }] } }
+})
+
+test('epics.open finds a workspace that only a saved Orca environment knows, past an offline one', async () => {
+  const { w, cli } = await mount(inDevcontainer('github:acme/app'), { results: sshWorkspace })
+  assert.equal(((await w.request('epics.open', {})) as { repo: string }).repo, 'acme/app')
+  assert.ok(cli.calls.some((c) => c.join(' ') === 'orca worktree show --worktree id:wt_ssh --environment env_dev --json'))
+  assert.ok(!cli.calls.some((c) => c[1] === 'environment' && c.includes('--environment')))
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+const envOf = (args: string[]) => (args.includes('--environment') ? args[args.indexOf('--environment') + 1] : null)
+/** The epic's run lives in `home`; every other runtime has no runs. */
+const runIn = (home: string | null) => {
+  const answers: Record<string, unknown> = inDevcontainer('github:acme/app')
+  const runs = answers['orca orchestration run-list']
+  return { ...answers, 'orca orchestration run-list': (args: string[]) => (envOf(args) === home ? runs : { ok: true, result: { runs: [] } }) }
+}
+
+test('the panel reads a devcontainer run, and replies and opens its sessions in that environment', async () => {
+  const { w, cli } = await mount(runIn('env_dev'), { results: sshWorkspace })
+  await w.request('epics.open', {})
+  const model = (await w.request('epics.refresh', {})) as Model
+  const ticket = ticketOf(model)
+  assert.equal(ticket.state, 'Needs you')
+  assert.deepEqual(await w.request('reply.send', { ticketId: TICKET, text: 'Use the v2 API.' }), { sent: true })
+  assert.deepEqual(await w.request('session.open', { kind: 'lane', ticketId: TICKET }), { opened: true })
+  for (const verb of ['reply', 'task-list', 'worker-list', 'inbox']) assert.equal(envOf(cli.calls.find((c) => c[2] === verb)!), 'env_dev', verb)
+  assert.equal(envOf(cli.calls.find((c) => c[2] === 'switch')!), 'env_dev')
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+test('a run on this computer keeps its lanes while a devcontainer workspace has the focus', async () => {
+  const { w, cli } = await mount(runIn(null), { results: sshWorkspace })
+  await w.request('epics.open', {})
+  const model = (await w.request('epics.refresh', {})) as Model
+  assert.equal(ticketOf(model).state, 'Needs you')
+  assert.ok(cli.calls.some((c) => c[2] === 'run-list' && envOf(c) === 'env_dev'))
+  assert.equal(envOf(cli.calls.find((c) => c[2] === 'task-list')!), null)
+  assert.equal(model.epics.find((e) => e.id === EPIC)!.readError, null)
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+test('a devcontainer that stops answering keeps its run and shows its error, poll after poll', async () => {
+  let down = false
+  const answers = runIn('env_dev')
+  const up = answers['orca orchestration run-list']
+  const { w } = await mount(
+    { ...answers, 'orca orchestration run-list': (args: string[]) => (down && envOf(args) === 'env_dev' ? { ok: false, error: { message: 'connection lost' } } : up(args)) },
+    { results: sshWorkspace }
+  )
+  await w.request('epics.open', {})
+  await w.request('epics.refresh', {})
+  down = true
+  await w.request('epics.refresh', {})
+  const model = (await w.request('epics.refresh', {})) as Model
+  const epic = model.epics.find((e) => e.id === EPIC)!
+  assert.equal(epic.hasOrchestrator, true)
+  assert.equal(ticketOf(model).state, 'Needs you')
+  assert.deepEqual(epic.readError, { source: 'orca', message: 'connection lost' })
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+test('the worker looks up a workspace once, and waits a poll before it looks again for one no Orca knows', async () => {
+  const found = await mount(inDevcontainer('github:acme/app'), { results: sshWorkspace })
+  await found.w.request('epics.refresh', {})
+  await found.w.request('epics.open', {})
+  assert.equal(found.cli.calls.filter((c) => c[1] === 'environment').length, 1)
+  await found.w.deactivate()
+  const lost = await mount({ ...inDevcontainer('github:acme/app'), 'orca environment list': { ok: true, result: { environments: [] } } }, { results: sshWorkspace })
+  await lost.w.request('epics.refresh', {})
+  await lost.w.request('epics.refresh', {})
+  assert.equal(lost.cli.calls.filter((c) => c[1] === 'environment').length, 1)
+  assert.deepEqual(lost.w.refusals, [])
+  await lost.w.deactivate()
+})
+
 test('epic.start launches Claude with the contract prompt in the focused workspace and records the epic', async () => {
   const settings = { laneCap: 2, orchestratorSkill: 'run-epic' }
   const { w } = await mount(recorded(false), { results: { ...workspace, 'agent.launch': { terminalId: 'term_new' } }, settings })
