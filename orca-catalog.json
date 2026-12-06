@@ -15,11 +15,11 @@
       },
       "releases": [
         {
-          "version": "0.1.0",
-          "commit": "a58a6e58822519c2f4ea6fc5d99f817ef4ec0054",
-          "contentHash": "28f8325b90f4b73431dd88da2821011191d72cb1d7fc3aba33c82a6bf2306d85",
+          "version": "0.2.1",
+          "commit": "851c128e1c435da4d896a5dcbee995cce6b99e8c",
+          "contentHash": "15260fc9457c1159987976f72170b0d7f02cf2ffc66af0834d0166ece058331c",
           "execution": "trusted-worker",
-          "minimumOrca": "1.4.248",
+          "minimumOrca": "1.4.259",
           "name": "Session Activity",
           "contributes": [
             {
@@ -31,17 +31,66 @@
               "name": "Start epic"
             },
             {
+              "kind": "commands",
+              "name": "Session Activity: toggle the right sidebar"
+            },
+            {
+              "kind": "events",
+              "name": "agent.status.changed"
+            },
+            {
               "kind": "statusBarItems",
               "name": "Sessions"
             }
           ],
           "capabilities": [
-            "terminal:send",
-            "terminal:read",
             "agent:read",
+            "agent:launch",
+            "workspace:read",
             "notifications:show",
-            "storage:own"
-          ]
+            "storage:own",
+            "settings:own",
+            "workspace:write"
+          ],
+          "images": {
+            "screenshots": [
+              {
+                "path": "plugins/session-activity/assets/screenshots/listing-shell-real-model-dark.png",
+                "alt": "Session Activity panel in the dark theme: epic #11 with 2 of 9 tickets merged, a progress bar, and each ticket with its state",
+                "sha256": "6c1f7b41d744034134df1a7b656cf85fcfe0dad81997214923ed6a3237dbbf7a",
+                "width": 1920,
+                "height": 1200
+              },
+              {
+                "path": "plugins/session-activity/assets/screenshots/listing-row-needs-you-dark.png",
+                "alt": "A ticket that needs you: its question, the lane profile, and a reply box with Send reply",
+                "sha256": "baf351fd8392b73974c191d4c4a80020990b212304fc3fb9634f10d5ac529fb9",
+                "width": 1920,
+                "height": 1200
+              },
+              {
+                "path": "plugins/session-activity/assets/screenshots/listing-start-card-dark.png",
+                "alt": "Start epic form above two running epics, with a needs-you and a failed callout",
+                "sha256": "687ee4d53164e43ea39548a4a0457da84b3e8f8d7649e570af0270da55835875",
+                "width": 1920,
+                "height": 1200
+              },
+              {
+                "path": "plugins/session-activity/assets/screenshots/listing-end-all-merged-dark.png",
+                "alt": "A finished epic: all 9 tickets merged, with Remove from panel",
+                "sha256": "7d91ed71caee7437258d1fe503dccd2af15fc9aaf631a630468aef7097ceeeb1",
+                "width": 1920,
+                "height": 1200
+              },
+              {
+                "path": "plugins/session-activity/assets/screenshots/listing-shell-real-model-light.png",
+                "alt": "Session Activity panel in the light theme",
+                "sha256": "ab2866a686b49152f8d8c94a373a4b2051a412e7ccec4092ab71bf891936bf05",
+                "width": 1920,
+                "height": 1200
+              }
+            ]
+          }
         },
         {
           "version": "0.2.0",
@@ -74,6 +123,35 @@
             "workspace:read",
             "storage:own",
             "settings:own"
+          ]
+        },
+        {
+          "version": "0.1.0",
+          "commit": "a58a6e58822519c2f4ea6fc5d99f817ef4ec0054",
+          "contentHash": "28f8325b90f4b73431dd88da2821011191d72cb1d7fc3aba33c82a6bf2306d85",
+          "execution": "trusted-worker",
+          "minimumOrca": "1.4.248",
+          "name": "Session Activity",
+          "contributes": [
+            {
+              "kind": "panels",
+              "name": "Session Activity"
+            },
+            {
+              "kind": "commands",
+              "name": "Start epic"
+            },
+            {
+              "kind": "statusBarItems",
+              "name": "Sessions"
+            }
+          ],
+          "capabilities": [
+            "terminal:send",
+            "terminal:read",
+            "agent:read",
+            "notifications:show",
+            "storage:own"
           ]
         }
       ]
