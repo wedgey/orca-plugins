@@ -159,7 +159,7 @@
     {
       "id": "wedgey.command-queue",
       "name": "Command Queue",
-      "description": "Queues heavy tests, builds and e2e runs from parallel agents across local, SSH and devcontainer hosts.",
+      "description": "Queue heavy tests, builds and e2e runs from parallel agents across your machine, SSH hosts and devcontainers, with live progress, stall warnings, priority reordering and stop controls.",
       "source": {
         "kind": "git",
         "url": "https://github.com/wedgey/orca-plugins",
