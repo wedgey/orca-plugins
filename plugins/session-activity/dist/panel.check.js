@@ -426,8 +426,37 @@ var shell = {
   "shell-real-model": serve(model_dump_epic_11_default)
 };
 
+// src/scenarios/status-bar.ts
+function epicWith(number, total, merged, states = [], extra = {}) {
+  const base = number;
+  const all = [...states, ...Array(merged).fill("Merged")];
+  while (all.length < total) all.push("Queued");
+  const tickets = all.map(
+    (s, i) => ticket(number, base + i + 1, `Ticket ${i + 1}`, s, s === "Needs you" ? { question: { text: "Which way?", askedAt: "2026-12-06T10:00:00Z", replySupported: true } } : s === "Failed" ? { error: "check failed twice" } : {})
+  );
+  return epic(number, `Epic ${number}`, tickets, { counts: countEpic(tickets, 3), ...extra });
+}
+var one = (e) => ({ epics: [e], activity: [] });
+var two = (a, b) => ({ epics: [a, b], activity: [] });
+var serve2 = (m) => ({ requests: { "epics.get": m } });
+var statusBar = {
+  "status-single-accent": serve2(one(epicWith(1103, 9, 1, ["Running"]))),
+  "status-single-needs-you": serve2(one(epicWith(1103, 9, 1, ["Needs you"]))),
+  "status-single-failed": serve2(one(epicWith(1103, 9, 1, ["Failed"]))),
+  "status-single-merge-ready": serve2(one(epicWith(1103, 9, 7, ["Merge-ready"]))),
+  "status-single-done": serve2(one(epicWith(1103, 9, 9, [], { end: "done" }))),
+  "status-two-needs-you": serve2(two(epicWith(1103, 9, 1, ["Needs you"]), epicWith(1140, 3, 0, ["Running"]))),
+  "status-two-failed": serve2(two(epicWith(1103, 9, 1, ["Failed"]), epicWith(1140, 3, 0, ["Running"]))),
+  "status-two-accent": serve2(two(epicWith(1103, 9, 1, ["Running"]), epicWith(1140, 3, 1, ["Running"]))),
+  "status-two-done": serve2(two(epicWith(1103, 9, 9, [], { end: "done" }), epicWith(1140, 3, 3, [], { end: "done" }))),
+  "status-no-epic": serve2({ epics: [], activity: [] }),
+  "notification-needs-you": serve2(one(epicWith(1103, 9, 1, ["Needs you"]))),
+  "notification-failed": serve2(one(epicWith(1103, 9, 1, ["Failed"]))),
+  "notification-epic-done": serve2(one(epicWith(1103, 9, 9, [], { end: "done" })))
+};
+
 // src/panel.check.ts
-var panel_check_default = defineCheck({ ...empty, ...shell });
+var panel_check_default = defineCheck({ ...empty, ...shell, ...statusBar });
 export {
   panel_check_default as default
 };

@@ -61,10 +61,10 @@ var plannedProfile = (spec) => {
   const m = PROFILE_LINE.exec(spec);
   return m ? { agent: m[1], model: m[2], effort: m[3] } : null;
 };
-function laneState({ ticket, task, tries, live, needsYou, idleMs }) {
+function laneState({ ticket, task, tries, live, needsYou: needsYou2, idleMs }) {
   if (!ticket.open || ticket.prs.some((p) => p.state === "Merged")) return "Merged";
   if (task?.status === "failed" && tries > MAX_RETRIES) return "Failed";
-  if (needsYou) return "Needs you";
+  if (needsYou2) return "Needs you";
   if (live && idleMs !== null && idleMs > STUCK_MS) return "Stuck";
   const pr = ticket.prs.find((p) => p.state === "Open" || p.state === "Draft");
   if (pr?.state === "Open") return reviewState(pr);
@@ -332,6 +332,51 @@ function gitHub(cli) {
   };
 }
 
+// src/worker/notifications.ts
+var hash = (e) => e.id.slice(e.id.lastIndexOf("#"));
+function noticesFor(epics) {
+  return epics.flatMap((e) => {
+    const lanes = e.tickets.flatMap((t) => {
+      if (t.state === "Needs you" || t.state === "Stuck")
+        return [{ key: `${e.id}|needs|${t.id}|${t.question?.askedAt ?? ""}`, title: `#${t.number} needs you \xB7 Epic ${hash(e)}`, body: t.question?.text }];
+      if (t.state === "Failed") return [{ key: `${e.id}|failed|${t.id}`, title: `#${t.number} failed \xB7 Epic ${hash(e)}`, body: t.error ?? void 0 }];
+      return [];
+    });
+    const done = e.end === "done" ? [{ key: `${e.id}|done`, title: `Epic ${hash(e)} is done`, body: `All ${e.counts.total} tickets are merged.` }] : [];
+    return [...lanes, ...done];
+  });
+}
+function notifier(orca2) {
+  let seen;
+  return async (epics) => {
+    try {
+      seen ??= await orca2.storage.get("notified") ?? [];
+      const unread = new Set(epics.filter((e) => e.readError || !e.tickets.length).map((e) => e.id));
+      const notices = noticesFor(epics.filter((e) => !unread.has(e.id)));
+      const kept = seen.filter((k) => unread.has(k.split("|")[0]));
+      const shown = [];
+      for (const n of notices) {
+        if (!seen.includes(n.key)) {
+          try {
+            await orca2.host.call("notifications.show", { title: n.title, ...n.body && { body: n.body } });
+          } catch (e) {
+            orca2.log(`notifications: ${e instanceof Error ? e.message : String(e)}`);
+            continue;
+          }
+        }
+        shown.push(n.key);
+      }
+      const next = [...kept, ...shown];
+      if (JSON.stringify(next) !== JSON.stringify(seen)) {
+        seen = next;
+        await orca2.storage.set("notified", next);
+      }
+    } catch (e) {
+      orca2.log(`notifications: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+}
+
 // src/worker/orca.ts
 var isoOf = (s) => s ? new Date(/Z|[+-]\d\d:?\d\d$/.test(s) ? s : `${s.replace(" ", "T")}Z`).toISOString() : null;
 async function orca(cli, args) {
@@ -412,6 +457,51 @@ async function readRun(cli, run2, terminals, cache) {
   };
 }
 
+// src/worker/status-bar.ts
+var sum = (epics, f) => epics.reduce((n, e) => n + f(e), 0);
+var needsYou = (e) => e.counts.needsYou + e.counts.stuck;
+var hash2 = (e) => e.id.slice(e.id.lastIndexOf("#"));
+function tooltipLine(e, several) {
+  const needs = needsYou(e);
+  const named = several && needs === 1 ? e.tickets.find((t) => t.state === "Needs you" || t.state === "Stuck") : void 0;
+  const parts = [
+    `${e.counts.activeLanes} of ${e.counts.cap} lanes active`,
+    needs && (named ? `#${named.number} needs you` : `${needs} needs you`),
+    e.counts.failed && `${e.counts.failed} failed`
+  ];
+  return `Epic ${hash2(e)}: ${parts.filter(Boolean).join(", ")}`;
+}
+function statusBarFor(epics) {
+  if (!epics.length) return { visible: false };
+  const several = epics.length > 1;
+  const failed = sum(epics, (e) => e.counts.failed);
+  const needs = sum(epics, needsYou);
+  const merged = sum(epics, (e) => e.counts.merged);
+  const total = sum(epics, (e) => e.counts.total);
+  const progress = merged === total && total > 0 ? `all ${total} merged` : `${merged} of ${total} merged`;
+  const [tone, state] = failed ? ["danger", `${failed} failed`] : needs ? ["warning", several ? `${needs} needs you` : `${needs} needs you \xB7 ${progress}`] : [merged === total && total > 0 ? "success" : "accent", progress];
+  return {
+    visible: true,
+    text: `${several ? `${epics.length} epics` : hash2(epics[0])} \xB7 ${state}`,
+    tone,
+    tooltip: epics.map((e) => tooltipLine(e, several)).join("\n")
+  };
+}
+function statusBar(orca2) {
+  let last = "";
+  return async (epics) => {
+    const item = statusBarFor(epics);
+    const json = JSON.stringify(item);
+    if (json === last) return;
+    try {
+      await orca2.host.call("statusBar.update", { id: "session-activity", icon: "layers", ...item });
+      last = json;
+    } catch (e) {
+      orca2.log(`statusBar: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+}
+
 // src/worker/app.ts
 var POLL_MS = 3e4;
 var GITHUB_MS = 3e4;
@@ -439,6 +529,8 @@ function start(orca2, { cli, now, tm = gitHub(cli) }) {
   let model = { epics: [], activity: [] };
   let posted = "";
   let stopped = false;
+  const showStatusBar = statusBar(orca2);
+  const notify = notifier(orca2);
   let timer;
   const load = async (key, fallback) => {
     try {
@@ -542,6 +634,7 @@ function start(orca2, { cli, now, tm = gitHub(cli) }) {
         posted = json;
         orca2.panels.post("epics.changed", model);
       }
+      if (!stopped) await Promise.all([showStatusBar(model.epics), notify(model.epics)]);
     } catch (e) {
       orca2.log(`refresh: ${message(e)}`);
     }

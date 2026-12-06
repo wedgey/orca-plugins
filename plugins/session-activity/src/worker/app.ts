@@ -6,7 +6,9 @@ import { buildEpic, currentAsks, laneOf, type StoredEpic } from './build'
 import { CliError, type Cli } from './cli'
 import { CONTRACT } from './contract-copy'
 import { gitHub, type TaskManager, type TrackerEpic } from './github'
+import { notifier } from './notifications'
 import { orca as orcaCli, readRun, readRuns, readTerminals, type OrcaDispatch, type OrcaRunState } from './orca'
+import { statusBar } from './status-bar'
 
 export const POLL_MS = 30_000
 export const GITHUB_MS = 30_000
@@ -47,6 +49,8 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli) }: Deps)
   let model: Model = { epics: [], activity: [] }
   let posted = ''
   let stopped = false
+  const showStatusBar = statusBar(orca)
+  const notify = notifier(orca)
   let timer: ReturnType<typeof setTimeout> | undefined
 
   const load = async <T>(key: string, fallback: T): Promise<T> => {
@@ -158,6 +162,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli) }: Deps)
         posted = json
         orca.panels.post('epics.changed', model)
       }
+      if (!stopped) await Promise.all([showStatusBar(model.epics), notify(model.epics)])
     } catch (e) {
       orca.log(`refresh: ${message(e)}`)
     }
