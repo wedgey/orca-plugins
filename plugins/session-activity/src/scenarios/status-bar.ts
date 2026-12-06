@@ -3,9 +3,10 @@ import { countEpic } from '../model/count'
 import type { Epic, LaneState, Model } from '../model/types'
 import { epic, ticket } from './shell-fixtures'
 
+/** One title per number in every scenario; ticket-row.ts draws the same numbers with the same titles. */
 const TITLES: Record<number, string> = {
-  1103: 'Order history: list and detail', 1104: 'Order list', 1105: 'Order details', 1106: 'Order totals chart', 1107: 'Empty and error states',
-  1108: 'Returns editor', 1109: 'Reorder from history', 1110: 'Copy and message keys', 1111: 'Route and nav entry', 1112: 'Export to CSV',
+  1103: 'Order history: list and detail', 1104: 'Order list page', 1105: 'Order details', 1106: 'Order totals chart', 1107: 'Empty and error states',
+  1108: 'Returns editor', 1109: 'Copy and message keys', 1110: 'Reorder from history', 1111: 'Export to CSV', 1112: 'Seed data for e2e',
   1140: 'Cart undo changes', 1141: 'Invoice list', 1142: 'Payment methods', 1143: 'Receipts'
 }
 export const titleOf = (n: number) => TITLES[n] ?? `Ticket ${n}`
@@ -18,7 +19,7 @@ export function epicWith(number: number, total: number, merged: number, states: 
   const tickets = all.map((s, i) =>
     ticket(number, base + i + 1, titleOf(base + i + 1), s, s === 'Needs you' ? { question: { text: 'Which way?', askedAt: '2026-12-06T10:00:00Z', replySupported: true } } : s === 'Failed' ? { error: 'check failed twice' } : {})
   )
-  return epic(number, titleOf(number), tickets, { counts: countEpic(tickets, 3), ...extra })
+  return epic(number, TITLES[number] ?? `Epic ${number}`, tickets, { counts: countEpic(tickets, 3), ...extra })
 }
 
 const one = (e: Epic): Model => ({ epics: [e], activity: [] })

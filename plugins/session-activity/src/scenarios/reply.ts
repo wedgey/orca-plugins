@@ -32,7 +32,7 @@ const sentTicket = (): Ticket => {
 const other = (): CheckScenario => {
   const mine = asking()
   const theirs = ticket(1140, 1146, 'Undo history list', 'Needs you', { question: { text: 'Show the undo history newest first, or oldest first?', askedAt: mins(2), replySupported: true } })
-  const failed = ticket(1103, 1112, 'Export to CSV', 'Failed', { error: 'check failed twice' })
+  const failed = ticket(1103, 1112, 'Seed data for e2e', 'Failed', { error: 'check failed twice' })
   const a = epic(1103, 'Order history: list and detail', [mine, failed], { counts: countEpic([mine, failed], 3) })
   const b = epic(1140, 'Cart undo changes', [theirs], { startedAt: epicB().startedAt, counts: countEpic([theirs], 3) })
   return {

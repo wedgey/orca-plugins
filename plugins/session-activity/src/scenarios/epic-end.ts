@@ -15,7 +15,7 @@ export const allMerged = (): Epic => epicWith(1103, 9, 9, [], { end: 'done' })
 export const mergeReady = (): Epic =>
   epicWith(1103, 9, 7, ['Merge-ready', 'Merge-ready'], {
     end: 'merge-ready',
-    mergeReadyPrs: [{ number: 1110, url: pr(1110), ticketId: id(1104) }, { number: 1111, url: pr(1111), ticketId: id(1105) }]
+    mergeReadyPrs: [{ number: 1119, url: pr(1119), ticketId: id(1104) }, { number: 1116, url: pr(1116), ticketId: id(1105) }]
   })
 
 /** Ticket #1112 failed and its PR #1117 is open; the other eight merged. */

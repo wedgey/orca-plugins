@@ -47,6 +47,7 @@ test('PR facts word the checks and the review', () => {
   assert.equal(prFacts(rows.failed.prs[0]), '· Draft · Checks 3/5 · 2 failing')
   assert.equal(prFacts(rows['pr-open'].prs[0]), '· Open · Checks running')
   assert.equal(prFacts({ ...rows['pr-open'].prs[0], checks: { done: 0, total: 0, failing: 0, running: false } }), '· Open', 'a PR with no checks names none')
+  assert.equal(foldedLine({ ...rows['pr-open'], prs: [{ ...rows['pr-open'].prs[0], checks: { done: 0, total: 0, failing: 0, running: false } }] }, now), null)
 })
 
 test('open detail keeps the board order and values', () => {
