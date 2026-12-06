@@ -1,3 +1,6 @@
+// src/worker/app.ts
+import { existsSync as existsSync2 } from "node:fs";
+
 // src/worker/start-epic.ts
 var PALETTE_TOAST = "Session Activity: pick an epic in the Session Activity tab.";
 function registerStartEpic(orca2) {
@@ -536,7 +539,7 @@ var nextDelay = (current, rateLimited) => rateLimited ? Math.min(current * 2, MA
 var promptFor = (url, { skill: skill2, cap, notes }) => [skill2 && `Load skill ${skill2} first.`, CONTRACT.trim(), `Epic: ${url}`, `Lane cap: ${cap}`, notes?.trim() && `Notes:
 ${notes.trim()}`].filter(Boolean).join("\n\n");
 var message = (e) => e instanceof Error ? e.message : String(e);
-function start(orca2, { cli, now, tm = gitHub(cli) }) {
+function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
   const iso = () => new Date(now()).toISOString();
   let stored = {};
   let activity = [];
@@ -722,7 +725,7 @@ function start(orca2, { cli, now, tm = gitHub(cli) }) {
     const row = workspaces.find((w) => w.id === ctx.workspaceId) ?? workspaces.find((w) => w.branch === ctx.branch && w.name === ctx.displayName);
     return { workspaceId: ctx.workspaceId, path: row?.path ?? ctx.workspaceId.split("::")[1] ?? null, hostId: row?.hostId };
   };
-  const onThisComputer = (ws) => !ws.hostId || ws.hostId === "local";
+  const onThisComputer = (ws) => (!ws.hostId || ws.hostId === "local") && !!ws.path && isHere(ws.path);
   const repoHere = async (ws) => {
     if (!onThisComputer(ws)) {
       const projectId = await projectIdOf(cli, ws.workspaceId).catch((e) => {
@@ -736,7 +739,6 @@ function start(orca2, { cli, now, tm = gitHub(cli) }) {
     try {
       const ws = await focused();
       if (!ws) return { error: "no_workspace", reason: "No workspace is focused." };
-      if (onThisComputer(ws) && !ws.path) return { error: "no_workspace", reason: "The focused workspace has no folder." };
       const repo = await repoHere(ws);
       if (!repo) return { error: "no_workspace", reason: "The focused workspace is not a GitHub repo." };
       return { epics: await tm.openEpics(repo), running: model.epics.filter(isRunning).map((e) => e.id), repo };
@@ -862,7 +864,7 @@ function start(orca2, { cli, now, tm = gitHub(cli) }) {
 
 // src/worker/skill-install.ts
 import { createHash } from "node:crypto";
-import { existsSync as existsSync2, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync as existsSync3, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir as homedir2 } from "node:os";
 import { dirname, isAbsolute, join as join2, relative } from "node:path";
 var NAME = "run-epic";
@@ -903,10 +905,10 @@ async function syncSkill(host, home, text = SKILL_MD, env = process.env) {
     roots = AGENT_SKILL_DIRS.map((agent) => skillsRoot(home, agent, env));
     dir = join2(home, ".agents", "skills", NAME);
     const file = join2(dir, "SKILL.md");
-    const current = existsSync2(file) ? readFileSync(file, "utf8") : null;
+    const current = existsSync3(file) ? readFileSync(file, "utf8") : null;
     if (current !== text) {
       const stored = await host.storage.get(HASH_KEY);
-      const foreign = current === null ? stored == null && existsSync2(dir) && readdirSync(dir).some((f) => f !== "SKILL.md.tmp" && !f.startsWith(".")) : sha(current) !== stored;
+      const foreign = current === null ? stored == null && existsSync3(dir) && readdirSync(dir).some((f) => f !== "SKILL.md.tmp" && !f.startsWith(".")) : sha(current) !== stored;
       if (foreign) {
         host.log(`run-epic skill: ${dir} is not the copy this plugin wrote, so it stays as it is`);
         return;
@@ -923,7 +925,7 @@ async function syncSkill(host, home, text = SKILL_MD, env = process.env) {
   for (const root of roots) {
     const link = join2(root, NAME);
     try {
-      if (!existsSync2(dirname(root)) || present(link)) continue;
+      if (!existsSync3(dirname(root)) || present(link)) continue;
       mkdirSync(root, { recursive: true });
       if (process.platform === "win32") symlinkSync(dir, link, "junction");
       else symlinkSync(relative(realpathSync(root), realpathSync(dir)), link, "dir");
@@ -937,7 +939,7 @@ function removeSkill(host, home, text = SKILL_MD, env = process.env) {
     home ??= homedir2();
     const dir = join2(home, ".agents", "skills", NAME);
     const file = join2(dir, "SKILL.md");
-    if (!existsSync2(file) || readFileSync(file, "utf8") !== text) return;
+    if (!existsSync3(file) || readFileSync(file, "utf8") !== text) return;
     const real = realpathSync(dir);
     for (const agent of AGENT_SKILL_DIRS) {
       const link = join2(skillsRoot(home, agent, env), NAME);

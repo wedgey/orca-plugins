@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import type { PluginRequests } from 'orca'
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { ActivityEvent, Epic, Model, ReadError } from '../model/types'
@@ -30,11 +31,12 @@ export const promptFor = (url: string, { skill, cap, notes }: { skill: string | 
 
 type Out<K extends keyof PluginRequests> = Promise<PluginRequests[K]['output']>
 type Session = { sessionId: string; workspaceId: string | null }
-type Deps = { cli: Cli; now: () => number; tm?: TaskManager }
+/** `isHere` says whether a folder is on this computer; tests fake it. */
+type Deps = { cli: Cli; now: () => number; tm?: TaskManager; isHere?: (path: string) => boolean }
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
-export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli) }: Deps): { stop(): void } {
+export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere = existsSync }: Deps): { stop(): void } {
   const iso = () => new Date(now()).toISOString()
   let stored: Record<string, StoredEpic> = {}
   let activity: ActivityEvent[] = []
@@ -240,7 +242,9 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli) }: Deps)
     return { workspaceId: ctx.workspaceId, path: row?.path ?? ctx.workspaceId.split('::')[1] ?? null, hostId: row?.hostId }
   }
 
-  const onThisComputer = (ws: { hostId?: string | null }) => !ws.hostId || ws.hostId === 'local'
+  // Orca leaves hostId null when a worktree row records no host, SSH ones included, so the folder decides.
+  const onThisComputer = (ws: { path: string | null; hostId?: string | null }) =>
+    (!ws.hostId || ws.hostId === 'local') && !!ws.path && isHere(ws.path)
 
   /** `owner/repo` of the workspace, or null when it is not a GitHub repo. A workspace on another computer has no folder here, so Orca names its repo. */
   const repoHere = async (ws: { workspaceId: string; path: string | null; hostId?: string | null }): Promise<string | null> => {
@@ -258,7 +262,6 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli) }: Deps)
     try {
       const ws = await focused()
       if (!ws) return { error: 'no_workspace', reason: 'No workspace is focused.' }
-      if (onThisComputer(ws) && !ws.path) return { error: 'no_workspace', reason: 'The focused workspace has no folder.' }
       const repo = await repoHere(ws)
       if (!repo) return { error: 'no_workspace', reason: 'The focused workspace is not a GitHub repo.' }
       return { epics: await tm.openEpics(repo), running: model.epics.filter(isRunning).map((e) => e.id), repo }
