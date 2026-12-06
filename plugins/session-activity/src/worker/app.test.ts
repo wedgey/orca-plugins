@@ -329,6 +329,27 @@ test('a run on this computer keeps its lanes while a devcontainer workspace has 
   await w.deactivate()
 })
 
+test('a devcontainer that stops answering keeps its run and shows its error, poll after poll', async () => {
+  let down = false
+  const answers = runIn('env_dev')
+  const up = answers['orca orchestration run-list']
+  const { w } = await mount(
+    { ...answers, 'orca orchestration run-list': (args: string[]) => (down && envOf(args) === 'env_dev' ? { ok: false, error: { message: 'connection lost' } } : up(args)) },
+    { results: sshWorkspace }
+  )
+  await w.request('epics.open', {})
+  await w.request('epics.refresh', {})
+  down = true
+  await w.request('epics.refresh', {})
+  const model = (await w.request('epics.refresh', {})) as Model
+  const epic = model.epics.find((e) => e.id === EPIC)!
+  assert.equal(epic.hasOrchestrator, true)
+  assert.equal(ticketOf(model).state, 'Needs you')
+  assert.deepEqual(epic.readError, { source: 'orca', message: 'connection lost' })
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
 test('the worker looks up a workspace once, and waits a poll before it looks again for one no Orca knows', async () => {
   const found = await mount(inDevcontainer('github:acme/app'), { results: sshWorkspace })
   await found.w.request('epics.refresh', {})

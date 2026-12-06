@@ -34,7 +34,7 @@ export async function orca(cli: Cli, args: string[]): Promise<any> {
 export type Location = { projectId: string | null; environment: string | null }
 const PROBE_MS = 5_000
 
-const within = <T>(ms: number, p: Promise<T>): Promise<T> =>
+export const within = <T>(ms: number, p: Promise<T>): Promise<T> =>
   Promise.race([p, new Promise<never>((_, reject) => setTimeout(() => reject(new CliError('failed', 'timed out')), ms).unref?.())])
 
 /** Orca's project id of a workspace, such as `github:owner/repo`, and the saved environment whose Orca knows it (null for this computer's). */

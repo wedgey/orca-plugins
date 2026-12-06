@@ -545,6 +545,8 @@ function statusBar(orca2) {
 var POLL_MS = 3e4;
 var GITHUB_MS = 3e4;
 var MAX_POLL_MS = 48e4;
+var READ_MS = 15e3;
+var PROBE_MS2 = 5e3;
 var DEFAULT_CAP = 3;
 var MAX_SESSIONS = 100;
 var START_GRACE_MS = 10 * 6e4;
@@ -559,13 +561,14 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
   let snapshot = {};
   let sessions = {};
   const runs = /* @__PURE__ */ new Map();
-  let orcaError = null;
+  const orcaErrors = /* @__PURE__ */ new Map();
   const trackers = /* @__PURE__ */ new Map();
   const ghErrors = /* @__PURE__ */ new Map();
   let ghDelay = GITHUB_MS;
   let ghNext = 0;
   const dispatchCache = /* @__PURE__ */ new Map();
   const located = /* @__PURE__ */ new Map();
+  let environments = [];
   const lostUntil = /* @__PURE__ */ new Map();
   const cliFor = (environment) => environment ? (tool, args, options) => cli(tool, tool === "orca" ? [...args, "--environment", environment] : args, options) : cli;
   let model = { epics: [], activity: [] };
@@ -602,6 +605,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
     activity = await load("activity", activity);
     snapshot = await load("snapshot", snapshot);
     sessions = await load("sessions", sessions);
+    environments = await load("environments", environments);
   })();
   const visible = (id) => {
     const { removed, startedAt } = stored[id] ?? {};
@@ -609,26 +613,29 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
   };
   async function readOrca() {
     try {
-      await locateFocus();
-      const runtimes = [null, ...new Set([...located.values()].map((l) => l.environment).filter((e) => !!e))];
-      const read = await Promise.all(runtimes.map((env) => readRuntime(env).then((states) => ({ env, states }), (e) => ({ env, error: e }))));
-      const failed = read.find((r) => "error" in r);
+      await within(2 * PROBE_MS2, locateFocus()).catch(() => {
+      });
+      const runtimes = [null, ...environments];
+      const read = await Promise.all(
+        runtimes.map((env) => within(READ_MS, readRuntime(env)).then((states) => ({ env, states }), (e) => ({ env, error: e })))
+      );
       const newest = /* @__PURE__ */ new Map();
       const keep = (id, state) => {
         if (!newest.has(id) || newest.get(id).run.createdAt < state.run.createdAt) newest.set(id, state);
       };
       for (const r of read) {
-        if ("states" in r) for (const [id, state] of r.states) keep(id, state);
-        else for (const [id, state] of runs) if ((state.environment ?? null) === r.env) keep(id, state);
-        if ("error" in r && r.env) {
-          for (const [k, l] of located) if (l.environment === r.env) located.delete(k);
+        if ("states" in r) {
+          for (const [id, state] of r.states) keep(id, state);
+          orcaErrors.delete(r.env);
+        } else {
+          for (const [id, state] of runs) if ((state.environment ?? null) === r.env) keep(id, state);
+          orcaErrors.set(r.env, { source: "orca", message: message(r.error) });
         }
       }
       runs.clear();
       for (const [id, state] of newest) if (!(stored[id]?.removed && state.run.createdAt <= stored[id].removed)) runs.set(id, state);
-      orcaError = failed ? { source: "orca", message: message(failed.error) } : null;
     } catch (e) {
-      orcaError = { source: "orca", message: message(e) };
+      orcaErrors.set(null, { source: "orca", message: message(e) });
     }
   }
   async function readRuntime(environment) {
@@ -675,7 +682,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
       const epics = ids.map((id) => {
         const read = trackers.get(id);
         const tracker = read?.epic ?? { id, title: id, url: tm.parse(id)?.url ?? "", kind: tm.kind, tickets: [] };
-        return buildEpic({ tracker, run: runs.get(id) ?? null, stored: stored[id], sessions: sessionKeys, now: now(), cap, lastReadAt: read?.at ?? null, readError: ghErrors.get(id) ?? orcaError });
+        return buildEpic({ tracker, run: runs.get(id) ?? null, stored: stored[id], sessions: sessionKeys, now: now(), cap, lastReadAt: read?.at ?? null, readError: ghErrors.get(id) ?? orcaErrors.get(runs.get(id)?.environment ?? null) ?? null });
       });
       epics.sort((a, b) => (b.startedAt ?? "").localeCompare(a.startedAt ?? ""));
       const { events, next } = diffActivity(snapshot, epics.filter((e) => trackers.has(e.id)), iso());
@@ -774,6 +781,10 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
     const found = located.get(workspaceId) ?? await locate(cli, workspaceId);
     located.set(workspaceId, found);
     lostUntil.delete(workspaceId);
+    if (found.environment && !environments.includes(found.environment)) {
+      environments = [...environments, found.environment];
+      await save("environments", environments);
+    }
     return found;
   };
   async function locateFocus() {

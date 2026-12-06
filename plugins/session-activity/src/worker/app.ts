@@ -9,12 +9,15 @@ import { CliError, type Cli } from './cli'
 import { CONTRACT } from './contract-copy'
 import { gitHub, type TaskManager, type TrackerEpic } from './github'
 import { notifier } from './notifications'
-import { locate, orca as orcaCli, readRun, readRuns, readTerminals, type Location, type OrcaDispatch, type OrcaRunState } from './orca'
+import { locate, within, orca as orcaCli, readRun, readRuns, readTerminals, type Location, type OrcaDispatch, type OrcaRunState } from './orca'
 import { statusBar } from './status-bar'
 
 export const POLL_MS = 30_000
 export const GITHUB_MS = 30_000
 export const MAX_POLL_MS = 480_000
+/** One runtime's whole read; an offline environment must not hold up the others for the CLI's 30 s timeout. */
+const READ_MS = 15_000
+const PROBE_MS = 5_000
 export const DEFAULT_CAP = 3
 const MAX_SESSIONS = 100
 /** How long a start without a run yet counts as running, so a second press does not launch twice. */
@@ -43,13 +46,16 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
   let snapshot: Snapshot = {}
   let sessions: Record<string, Session> = {}
   const runs = new Map<string, OrcaRunState>()
-  let orcaError: ReadError | null = null
+  /** Each runtime's read error; null keys this computer's Orca. */
+  const orcaErrors = new Map<string | null, ReadError>()
   const trackers = new Map<string, { epic: TrackerEpic; at: string }>()
   const ghErrors = new Map<string, ReadError>()
   let ghDelay = GITHUB_MS
   let ghNext = 0
   const dispatchCache = new Map<string, OrcaDispatch>()
   const located = new Map<string, Location>()
+  /** Every saved environment that held a workspace; kept across reloads so a failed read never stops its poll. */
+  let environments: string[] = []
   /** When a lookup that no Orca answered may run again, so a poll does not probe on every tick. */
   const lostUntil = new Map<string, number>()
   const cliFor = (environment: string | null | undefined): Cli =>
@@ -89,6 +95,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     activity = await load('activity', activity)
     snapshot = await load('snapshot', snapshot)
     sessions = await load('sessions', sessions)
+    environments = await load('environments', environments)
   })()
 
   const visible = (id: string) => {
@@ -99,25 +106,29 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
 
   async function readOrca() {
     try {
-      await locateFocus()
-      const runtimes = [null, ...new Set([...located.values()].map((l) => l.environment).filter((e): e is string => !!e))]
-      const read = await Promise.all(runtimes.map((env) => readRuntime(env).then((states) => ({ env, states }), (e: unknown) => ({ env, error: e }))))
-      const failed = read.find((r): r is { env: string | null; error: unknown } => 'error' in r)
+      await within(2 * PROBE_MS, locateFocus()).catch(() => {})
+      const runtimes = [null, ...environments]
+      const read = await Promise.all(
+        runtimes.map((env) => within(READ_MS, readRuntime(env)).then((states) => ({ env, states }), (e: unknown) => ({ env, error: e })))
+      )
       const newest = new Map<string, OrcaRunState>()
       const keep = (id: string, state: OrcaRunState) => {
         if (!newest.has(id) || newest.get(id)!.run.createdAt < state.run.createdAt) newest.set(id, state)
       }
       for (const r of read) {
-        if ('states' in r) for (const [id, state] of r.states) keep(id, state)
-        // A runtime that fails keeps its last runs, so its epics do not lose their lanes for one tick.
-        else for (const [id, state] of runs) if ((state.environment ?? null) === r.env) keep(id, state)
-        if ('error' in r && r.env) for (const [k, l] of located) if (l.environment === r.env) located.delete(k)
+        if ('states' in r) {
+          for (const [id, state] of r.states) keep(id, state)
+          orcaErrors.delete(r.env)
+        } else {
+          // A runtime that fails keeps its last runs, so its epics do not lose their lanes while it is down.
+          for (const [id, state] of runs) if ((state.environment ?? null) === r.env) keep(id, state)
+          orcaErrors.set(r.env, { source: 'orca', message: message(r.error) })
+        }
       }
       runs.clear()
       for (const [id, state] of newest) if (!(stored[id]?.removed && state.run.createdAt <= stored[id].removed!)) runs.set(id, state)
-      orcaError = failed ? { source: 'orca', message: message(failed.error) } : null
     } catch (e) {
-      orcaError = { source: 'orca', message: message(e) }
+      orcaErrors.set(null, { source: 'orca', message: message(e) })
     }
   }
 
@@ -169,7 +180,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
       const epics: Epic[] = ids.map((id) => {
         const read = trackers.get(id)
         const tracker = read?.epic ?? { id, title: id, url: tm.parse(id)?.url ?? '', kind: tm.kind, tickets: [] }
-        return buildEpic({ tracker, run: runs.get(id) ?? null, stored: stored[id], sessions: sessionKeys, now: now(), cap, lastReadAt: read?.at ?? null, readError: ghErrors.get(id) ?? orcaError })
+        return buildEpic({ tracker, run: runs.get(id) ?? null, stored: stored[id], sessions: sessionKeys, now: now(), cap, lastReadAt: read?.at ?? null, readError: ghErrors.get(id) ?? orcaErrors.get(runs.get(id)?.environment ?? null) ?? null })
       })
       epics.sort((a, b) => (b.startedAt ?? '').localeCompare(a.startedAt ?? ''))
       // Only epics read from the task manager feed the log: a placeholder has no tickets yet and would replay them all once read.
@@ -287,6 +298,10 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     const found = located.get(workspaceId) ?? (await locate(cli, workspaceId))
     located.set(workspaceId, found)
     lostUntil.delete(workspaceId)
+    if (found.environment && !environments.includes(found.environment)) {
+      environments = [...environments, found.environment]
+      await save('environments', environments)
+    }
     return found
   }
 
