@@ -4,6 +4,33 @@
   "name": "Session Activity",
   "version": "0.2.0",
   "description": "Watches the agent sessions of an epic and shows which need you.",
+  "screenshots": [
+    {
+      "path": "assets/screenshots/listing-shell-real-model-dark.png",
+      "alt": "Session Activity panel in the dark theme: epic #11 with 2 of 9 tickets merged, a progress bar, and each ticket with its state",
+      "caption": "One epic, every ticket at a glance"
+    },
+    {
+      "path": "assets/screenshots/listing-row-needs-you-dark.png",
+      "alt": "A ticket that needs you: its question, the lane profile, and a reply box with Send reply",
+      "caption": "Reply to a lane from its ticket row"
+    },
+    {
+      "path": "assets/screenshots/listing-start-card-dark.png",
+      "alt": "Start epic form above two running epics, with a needs-you and a failed callout",
+      "caption": "Start an epic from the panel"
+    },
+    {
+      "path": "assets/screenshots/listing-end-all-merged-dark.png",
+      "alt": "A finished epic: all 9 tickets merged, with Remove from panel",
+      "caption": "A clear end"
+    },
+    {
+      "path": "assets/screenshots/listing-shell-real-model-light.png",
+      "alt": "Session Activity panel in the light theme",
+      "caption": "Light theme"
+    }
+  ],
   "engines": { "orca": ">=1.4.248" },
   "execution": "trusted-worker",
   "pluginApi": 1,
