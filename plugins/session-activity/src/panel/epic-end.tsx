@@ -36,9 +36,8 @@ export function EpicEnd({ epic }: { epic: Epic }) {
       )
     case 'merge-ready':
       return (
-        <Callout tone="neutral" icon="info">
+        <Callout tone="neutral" icon="info" title={`#${n} is ready to merge. Merge the ${prs(epic.mergeReadyPrs.length)} and the orchestrator closes the epic.`}>
           <Stack gap="xs">
-            <Text size="xs">{`#${n} is ready to merge. Merge the ${prs(epic.mergeReadyPrs.length)} and the orchestrator closes the epic.`}</Text>
             <Row gap="md" wrap>
               {epic.mergeReadyPrs.map((pr) => <Link key={pr.number} href={pr.url}>{`PR #${pr.number} · #${numberOf(pr.ticketId)}`}</Link>)}
             </Row>
@@ -82,11 +81,8 @@ export function ReadError({ epics, now }: { epics: Epic[]; now: number }) {
   const reads = failing.map((e) => e.lastReadAt).filter((t): t is string => t !== null).sort()
   const age = reads.length ? ` Showing data from ${ago(reads[0], now)} ago.` : ''
   return (
-    <Callout tone="warning" icon="warning">
-      <Stack gap="xs">
-        <Text size="xs">{`Couldn't reach ${source}.${age}`}</Text>
-        <Button size="xs" variant="outline" onPress={() => void tryAgain()}>Try again</Button>
-      </Stack>
+    <Callout tone="warning" icon="warning" title={`Couldn't reach ${source}.${age}`}>
+      <Button size="xs" variant="outline" onPress={() => void tryAgain()}>Try again</Button>
     </Callout>
   )
 }

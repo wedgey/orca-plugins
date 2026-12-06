@@ -255,8 +255,7 @@ function EpicEnd({ epic }) {
     case "done":
       return /* @__PURE__ */ jsx3(Callout2, { tone: "success", icon: "check", title: `#${n} is done. All ${total} tickets are merged.`, children: /* @__PURE__ */ jsx3(Remove, { epic }) });
     case "merge-ready":
-      return /* @__PURE__ */ jsx3(Callout2, { tone: "neutral", icon: "info", children: /* @__PURE__ */ jsxs3(Stack3, { gap: "xs", children: [
-        /* @__PURE__ */ jsx3(Text3, { size: "xs", children: `#${n} is ready to merge. Merge the ${prs(epic.mergeReadyPrs.length)} and the orchestrator closes the epic.` }),
+      return /* @__PURE__ */ jsx3(Callout2, { tone: "neutral", icon: "info", title: `#${n} is ready to merge. Merge the ${prs(epic.mergeReadyPrs.length)} and the orchestrator closes the epic.`, children: /* @__PURE__ */ jsxs3(Stack3, { gap: "xs", children: [
         /* @__PURE__ */ jsx3(Row3, { gap: "md", wrap: true, children: epic.mergeReadyPrs.map((pr) => /* @__PURE__ */ jsx3(Link3, { href: pr.url, children: `PR #${pr.number} \xB7 #${numberOf(pr.ticketId)}` }, pr.number)) }),
         /* @__PURE__ */ jsx3(Remove, { epic })
       ] }) });
@@ -283,10 +282,7 @@ function ReadError({ epics, now }) {
   const source = failing[0].readError?.source === "orca" ? "Orca" : "GitHub";
   const reads = failing.map((e) => e.lastReadAt).filter((t) => t !== null).sort();
   const age = reads.length ? ` Showing data from ${ago(reads[0], now)} ago.` : "";
-  return /* @__PURE__ */ jsx3(Callout2, { tone: "warning", icon: "warning", children: /* @__PURE__ */ jsxs3(Stack3, { gap: "xs", children: [
-    /* @__PURE__ */ jsx3(Text3, { size: "xs", children: `Couldn't reach ${source}.${age}` }),
-    /* @__PURE__ */ jsx3(Button2, { size: "xs", variant: "outline", onPress: () => void tryAgain(), children: "Try again" })
-  ] }) });
+  return /* @__PURE__ */ jsx3(Callout2, { tone: "warning", icon: "warning", title: `Couldn't reach ${source}.${age}`, children: /* @__PURE__ */ jsx3(Button2, { size: "xs", variant: "outline", onPress: () => void tryAgain(), children: "Try again" }) });
 }
 
 // src/panel/start-epic.tsx

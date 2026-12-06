@@ -1,7 +1,7 @@
 import { assert, mockHost, mount, test } from 'orca/testing'
 import * as panel from '../panel'
 import { readFileSync } from 'node:fs'
-import { epicWith, rows } from '../scenarios/ticket-row'
+import { epicWith, rows, ticketRow } from '../scenarios/ticket-row'
 import type { Model } from '../model/types'
 
 const served = (model: unknown, extra: Record<string, unknown> = {}) => mockHost({ requests: { 'epics.get': model, 'session.open': { opened: true }, ...extra } as never })
@@ -87,7 +87,7 @@ test('rows draw from the real model dump', async () => {
   await view.unmount()
 })
 
-test('a long title shrinks beside the Badge: the title Box has no content width', async () => {
+test('the title Box grows from zero width, so a long title shrinks beside the Badge', async () => {
   const view = await one('merged', false)
   const box = view.find({ type: 'Box', text: /#1104 Order list page/ })
   assert.deepEqual([box?.props.grow, box?.props.width, box?.props.minWidth], [true, '0%', 180])
@@ -95,7 +95,7 @@ test('a long title shrinks beside the Badge: the title Box has no content width'
 })
 
 test('#1103 counts 9 tickets in every row scenario, drawn or not', async () => {
-  assert.deepEqual([epicWith([rows['needs-you']]).counts.total, epicWith(Object.values(rows)).counts.total], [9, 13])
+  for (const [name, s] of Object.entries(ticketRow)) assert.equal((s.requests!['epics.get'] as Model).epics[0].counts.total, 9, name)
   const view = await one('needs-you', true)
   assert.equal(view.find({ type: 'Progress' })?.props.label, '0 of 9 merged')
   await view.unmount()
