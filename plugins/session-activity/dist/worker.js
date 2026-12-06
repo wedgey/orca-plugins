@@ -406,7 +406,7 @@ async function orca(cli, args) {
 }
 var PROBE_MS = 5e3;
 var within = (ms, p) => Promise.race([p, new Promise((_, reject) => setTimeout(() => reject(new CliError("failed", "timed out")), ms).unref?.())]);
-async function locate(cli, workspaceId) {
+async function locate(cli, workspaceId, probeMs = PROBE_MS) {
   const selector = workspaceId.startsWith("identity:") ? workspaceId : `id:${workspaceId}`;
   const show = async (environment) => {
     const { worktree } = await orca(cli, ["worktree", "show", "--worktree", selector, ...environment ? ["--environment", environment] : []]);
@@ -417,7 +417,7 @@ async function locate(cli, workspaceId) {
   } catch (local) {
     const listed = await orca(cli, ["environment", "list"]).catch(() => null);
     const ids = (listed?.environments ?? []).map((e) => e.id);
-    return Promise.any(ids.map((id) => within(PROBE_MS, show(id)))).catch(() => {
+    return Promise.any(ids.map((id) => within(probeMs, show(id)))).catch(() => {
       throw local;
     });
   }
@@ -566,8 +566,8 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
   let ghNext = 0;
   const dispatchCache = /* @__PURE__ */ new Map();
   const located = /* @__PURE__ */ new Map();
-  let environment = null;
-  const remote = (tool, args, options) => cli(tool, tool === "orca" && environment && args[0] !== "environment" ? [...args, "--environment", environment] : args, options);
+  const lostUntil = /* @__PURE__ */ new Map();
+  const cliFor = (environment) => environment ? (tool, args, options) => cli(tool, tool === "orca" ? [...args, "--environment", environment] : args, options) : cli;
   let model = { epics: [], activity: [] };
   let posted = "";
   let stopped = false;
@@ -609,21 +609,39 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
   };
   async function readOrca() {
     try {
-      await followFocus();
-      const [all, terminals] = await Promise.all([readRuns(remote), readTerminals(remote)]);
+      await locateFocus();
+      const runtimes = [null, ...new Set([...located.values()].map((l) => l.environment).filter((e) => !!e))];
+      const read = await Promise.all(runtimes.map((env) => readRuntime(env).then((states) => ({ env, states }), (e) => ({ env, error: e }))));
+      const failed = read.find((r) => "error" in r);
       const newest = /* @__PURE__ */ new Map();
-      for (const r of all) {
-        const id = r.objective.split(/\s+/).map((w) => tm.parse(w)?.id).find(Boolean);
-        if (id && (!newest.has(id) || newest.get(id).createdAt < r.createdAt)) newest.set(id, r);
+      const keep = (id, state) => {
+        if (!newest.has(id) || newest.get(id).run.createdAt < state.run.createdAt) newest.set(id, state);
+      };
+      for (const r of read) {
+        if ("states" in r) for (const [id, state] of r.states) keep(id, state);
+        else for (const [id, state] of runs) if ((state.environment ?? null) === r.env) keep(id, state);
+        if ("error" in r && r.env) {
+          for (const [k, l] of located) if (l.environment === r.env) located.delete(k);
+        }
       }
-      for (const [id, r] of newest) if (stored[id]?.removed && r.createdAt <= stored[id].removed) newest.delete(id);
-      const read = await Promise.all([...newest].map(async ([id, r]) => [id, await readRun(remote, r, terminals, dispatchCache)]));
       runs.clear();
-      for (const [id, state] of read) runs.set(id, state);
-      orcaError = null;
+      for (const [id, state] of newest) if (!(stored[id]?.removed && state.run.createdAt <= stored[id].removed)) runs.set(id, state);
+      orcaError = failed ? { source: "orca", message: message(failed.error) } : null;
     } catch (e) {
       orcaError = { source: "orca", message: message(e) };
     }
+  }
+  async function readRuntime(environment) {
+    const c = cliFor(environment);
+    const [all, terminals] = await Promise.all([readRuns(c), readTerminals(c)]);
+    const newest = /* @__PURE__ */ new Map();
+    for (const r of all) {
+      const id = r.objective.split(/\s+/).map((w) => tm.parse(w)?.id).find(Boolean);
+      if (id && (!newest.has(id) || newest.get(id).createdAt < r.createdAt)) newest.set(id, r);
+    }
+    for (const [id, r] of newest) if (stored[id]?.removed && r.createdAt <= stored[id].removed) newest.delete(id);
+    const states = await Promise.all([...newest].map(async ([id, r]) => [id, { ...await readRun(c, r, terminals, dispatchCache), environment }]));
+    return new Map(states);
   }
   async function readGitHub(ids, all) {
     const t = now();
@@ -755,14 +773,13 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
   const where = async (workspaceId) => {
     const found = located.get(workspaceId) ?? await locate(cli, workspaceId);
     located.set(workspaceId, found);
-    environment = found.environment;
+    lostUntil.delete(workspaceId);
     return found;
   };
-  async function followFocus() {
+  async function locateFocus() {
     const ws = await focused().catch(() => null);
-    if (!ws) return;
-    if (onThisComputer(ws)) environment = null;
-    else await where(ws.workspaceId).catch(() => environment = null);
+    if (!ws || onThisComputer(ws) || located.has(ws.workspaceId) || now() < (lostUntil.get(ws.workspaceId) ?? 0)) return;
+    await where(ws.workspaceId).catch(() => lostUntil.set(ws.workspaceId, now() + POLL_MS));
   }
   orca2.panels.handle("epics.open", async () => {
     try {
@@ -849,7 +866,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
     const ask = worker ? currentAsks(run2, worker).find((a) => a.kind === "question") : void 0;
     if (!ask || !run2.run.coordinator) return { sent: false, reason: "This ticket has no question to answer." };
     try {
-      await orca(remote, ["orchestration", "reply", "--id", ask.id, "--body", text, "--from", run2.run.coordinator]);
+      await orca(cliFor(run2.environment), ["orchestration", "reply", "--id", ask.id, "--body", text, "--from", run2.run.coordinator]);
     } catch (e) {
       return { sent: false, reason: message(e) };
     }
@@ -859,11 +876,12 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
   orca2.panels.handle("session.open", async ({ kind, ticketId, epicId }) => {
     const found = kind === "lane" && ticketId ? ticketOf(ticketId) : null;
     const lane = found?.run ? laneOf(found.run, found.ticket.number).worker : null;
-    const handle = kind === "lane" ? lane?.terminal : epicId ? runs.get(tm.parse(epicId)?.id ?? epicId)?.run.coordinator : null;
+    const handleRun = kind === "lane" ? found?.run : epicId ? runs.get(tm.parse(epicId)?.id ?? epicId) : null;
+    const handle = kind === "lane" ? lane?.terminal : handleRun?.run.coordinator;
     let reason = kind === "lane" ? "This ticket has no lane session." : "This epic has no orchestrator session.";
     if (handle) {
       try {
-        await orca(remote, ["terminal", "switch", "--terminal", handle]);
+        await orca(cliFor(handleRun?.environment), ["terminal", "switch", "--terminal", handle]);
         return { opened: true };
       } catch (e) {
         reason = message(e);
