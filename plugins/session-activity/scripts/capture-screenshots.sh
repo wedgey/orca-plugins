@@ -5,7 +5,7 @@
 # Copy the plugin folder without node_modules; rebuild dist/ elsewhere only if you changed src/.
 # macOS only: hides Orca while it shoots (scenario shots refuse a visible window) and pads with `sips`.
 # You can run it from Orca's own terminal. macOS may ask once to let your terminal control System Events.
-# Usage: scripts/capture-screenshots.sh [scenario-regex]   e.g. 'start-|reply-'
+# Usage: scripts/capture-screenshots.sh [scenario-regex (grep -E)]   e.g. 'start-|reply-'
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -17,15 +17,15 @@ rm -rf "$PROOF"
 mkdir -p "$PROOF" "$OUT"
 
 # JXA's run() returns its result on stdout; a throw exits 1 with the message on stderr.
-jxa() { osascript -l JavaScript -e "ObjC.import('Foundation'); function run(a) { $1 }" "${@:2}"; }
+jxa() { osascript -l JavaScript -e "function run(a) { $1 }" "${@:2}"; }
 
 echo "Reading the scenario list from orca plugin check..."
-orca plugin check "$ROOT" --json > "$PROOF/.check.json" || { echo "orca plugin check failed" >&2; exit 1; }
-LIST="$(jxa 'const r = JSON.parse($.NSString.stringWithContentsOfFileEncodingError(a[0], $.NSUTF8StringEncoding, null).js).result
+orca plugin check "$ROOT" --json > "$PROOF/.check.json" || { cat "$PROOF/.check.json" >&2; echo "orca plugin check failed" >&2; exit 1; }
+LIST="$(jxa 'ObjC.import("Foundation"); const r = JSON.parse($.NSString.stringWithContentsOfFileEncodingError(a[0], $.NSUTF8StringEncoding, null).js).result
   if (!r.valid) throw new Error(JSON.stringify(r.errors))
   return Array.from(new Set(r.panels.map(function (p) { return p.scenario }))).join("\n")' "$PROOF/.check.json")" \
   || { echo "Could not read the scenario list (see above)" >&2; exit 1; }
-if printf '%s\n' "$LIST" | grep -vE '^[a-z0-9-]+$' >/dev/null; then echo "Unsafe scenario name in: $LIST" >&2; exit 1; fi
+if printf '%s\n' "$LIST" | grep -vE '^([a-z0-9-]+)?$' >/dev/null; then echo "Unsafe scenario name in: $LIST" >&2; exit 1; fi
 LIST="$(printf '%s\n' "$LIST" | grep -E -- "$FILTER" || true)"
 SCENARIOS=()
 while IFS= read -r s; do [ -n "$s" ] && SCENARIOS+=("$s"); done <<< "$LIST"
@@ -47,7 +47,7 @@ shot() { # scenario theme width out [height]
     FAILED+=("$1 $2 $3"); echo "   FAILED: $res $(cat "$ERR")" >&2; return 0
   fi
   if [ "$(jxa 'const r = JSON.parse(a[0]), x = r.result || r
-    return r.ok === false || (x.errors && x.errors.length) || x.settled === false ? "bad" : "ok"' "$res" 2>/dev/null)" != ok ]; then
+    return r.ok === false || (x.errors && x.errors.length) || x.settled === false ? "bad" : "ok"' "$res")" != ok ]; then
     FAILED+=("$1 $2 $3 (errors or not settled)"); echo "   ERRORS: $res" >&2
   fi
 }

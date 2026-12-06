@@ -38,7 +38,7 @@ data, at 350 and 220 px, dark and light, into `plugins/session-activity/.orca/sh
 look through them. It also writes the catalog listing screenshots to `plugins/session-activity/assets/screenshots/`.
 It needs only the `orca` CLI and macOS, not Node or git: copy the `plugins/session-activity` folder to the Mac
 (without `node_modules`) and run it from there. `dist/` is committed, so rebuild only after you change `src/`.
-Pass a regex to shoot some scenarios only:
+Pass a `grep -E` regex to shoot some scenarios only:
 
 ```sh
 cd session-activity
