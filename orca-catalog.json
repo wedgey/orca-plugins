@@ -1,1 +1,34 @@
-{}
+{
+  "catalogVersion": 2,
+  "name": "wedgey orca-plugins",
+  "owner": "wedgey",
+  "plugins": [
+    {
+      "id": "wedgey.session-activity",
+      "name": "Session Activity",
+      "description": "Watches the agent sessions of an epic and shows which need you.",
+      "source": {
+        "kind": "git",
+        "url": "https://github.com/wedgey/orca-plugins",
+        "ref": "main",
+        "path": "plugins/session-activity"
+      },
+      "releases": [
+        {
+          "version": "0.1.0",
+          "commit": "558693c9ced35993c9d101576f6abb171aa7ed91",
+          "contentHash": "91330fc23512ba33d8a69f2215ada55344ad5f66e8dec73555b7ebb9d2091735",
+          "execution": "trusted-worker",
+          "minimumOrca": "1.4.248",
+          "name": "Session Activity",
+          "contributes": [
+            { "kind": "panels", "name": "Session Activity" },
+            { "kind": "commands", "name": "Start epic" },
+            { "kind": "statusBarItems", "name": "Sessions" }
+          ],
+          "capabilities": ["terminal:send", "terminal:read", "agent:read", "notifications:show", "storage:own"]
+        }
+      ]
+    }
+  ]
+}
