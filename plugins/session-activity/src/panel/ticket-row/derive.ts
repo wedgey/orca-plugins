@@ -21,9 +21,10 @@ function reviewState(t: Ticket): 'reviewing' | 'approved' | 'changes requested' 
   return review === 'Changes requested' ? 'changes requested' : review === 'Approved' ? 'approved' : null
 }
 
-/** A PR's checks as the board words them: "Checks running", "Checks 9/12" or "Checks 3/5 · 2 failing". */
-export function checksText(pr: PullRequest): string {
+/** A PR's checks as the board words them: "Checks running", "Checks 9/12" or "Checks 3/5 · 2 failing"; null when it has none. */
+export function checksText(pr: PullRequest): string | null {
   const { done, total, failing, running } = pr.checks
+  if (total === 0 && !running) return null
   if (failing > 0) return `Checks ${done}/${total} · ${failing} failing`
   return running ? 'Checks running' : `Checks ${done}/${total}`
 }

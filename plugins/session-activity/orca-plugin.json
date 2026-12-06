@@ -31,7 +31,7 @@
       "caption": "Light theme"
     }
   ],
-  "engines": { "orca": ">=1.4.248" },
+  "engines": { "orca": ">=1.4.259" },
   "execution": "trusted-worker",
   "pluginApi": 1,
   "main": "dist/worker.js",

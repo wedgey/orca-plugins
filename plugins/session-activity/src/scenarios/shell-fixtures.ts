@@ -54,11 +54,11 @@ const asks = (text: string, m: number) => ({ text, askedAt: minsAgo(m), replySup
 
 export const epicA = (): Epic =>
   epic(1103, 'Order history: list and detail', [
-    ticket(1103, 1104, 'Order list', 'Merged'),
+    ticket(1103, 1104, 'Order list page', 'Merged'),
     ticket(1103, 1105, 'Order details', 'In review', { prs: [{ number: 31, url: 'https://github.com/wedgey/orca-plugins/pull/31', state: 'Open', checks: { done: 3, total: 3, failing: 0, running: false }, review: null }], verdict: { state: 'changes requested', findings: 2 } }),
     ticket(1103, 1107, 'Empty and error states', 'Needs you', { question: asks('Should an empty history show the Start epic button, or only a short line saying there is nothing yet?', 6) }),
-    ticket(1103, 1109, 'Reorder from history', 'Queued'),
-    ticket(1103, 1112, 'Export to CSV', 'Failed', { error: 'check failed twice', retry: { count: 1, max: 1, firstProfile: null, firstError: 'check failed' } })
+    ticket(1103, 1109, 'Copy and message keys', 'Queued'),
+    ticket(1103, 1112, 'Seed data for e2e', 'Failed', { error: 'check failed twice', retry: { count: 1, max: 1, firstProfile: null, firstError: 'check failed' } })
   ])
 
 export const epicB = (): Epic =>
