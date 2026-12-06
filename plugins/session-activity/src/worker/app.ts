@@ -299,7 +299,8 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli) }: Deps)
     return { started: true }
   }
 
-  orca.panels.handle('epic.remove', async ({ epicId }): Out<'epic.remove'> => {
+  orca.panels.handle('epic.remove', async ({ epicId: given }): Out<'epic.remove'> => {
+    const epicId = tm.parse(given)?.id ?? given
     stored[epicId] = { removed: iso() }
     delete snapshot[epicId]
     await save('epics', stored)
@@ -328,7 +329,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli) }: Deps)
   orca.panels.handle('session.open', async ({ kind, ticketId, epicId }): Out<'session.open'> => {
     const found = kind === 'lane' && ticketId ? ticketOf(ticketId) : null
     const lane = found?.run ? laneOf(found.run, found.ticket.number).worker : null
-    const handle = kind === 'lane' ? lane?.terminal : epicId ? runs.get(epicId)?.run.coordinator : null
+    const handle = kind === 'lane' ? lane?.terminal : epicId ? runs.get(tm.parse(epicId)?.id ?? epicId)?.run.coordinator : null
     let reason = kind === 'lane' ? 'This ticket has no lane session.' : 'This epic has no orchestrator session.'
     if (handle) {
       try {

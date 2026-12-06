@@ -174,7 +174,7 @@ export function gitHub(cli: Cli): TaskManager {
       if (res.errors?.length) throw new Error(res.errors[0].message)
       return (res.data?.repository.issues.nodes ?? [])
         .filter((i) => i.subIssuesSummary.total > 0)
-        .map((i) => ({ id: `${nameWithOwner}#${i.number}`, title: i.title, ticketCount: i.subIssuesSummary.total }))
+        .map((i) => ({ id: `${nameWithOwner}#${i.number}`.toLowerCase(), title: i.title, ticketCount: i.subIssuesSummary.total }))
     }
   }
 }

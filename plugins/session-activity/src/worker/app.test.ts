@@ -149,6 +149,22 @@ test('epics.open lists the open issues with sub-issues in the focused repo, and 
   await w.deactivate()
 })
 
+test('epics.open marks a running epic in a repo named in another case', async () => {
+  const { w } = await mount({ ...recorded(), 'gh repo view': { nameWithOwner: 'Acme/App' } }, { results: workspace })
+  assert.deepEqual(await w.request('epics.open', {}), { epics: [{ id: EPIC, title: 'Handwritten epic', ticketCount: 4 }], running: [EPIC] })
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+test('epic.remove hides the epic whatever case its id is given in', async () => {
+  const { w } = await mount(recorded())
+  await w.request('epic.remove', { epicId: 'Acme/App#99' })
+  const model = (await w.request('epics.get', {})) as Model
+  assert.deepEqual(model.epics, [])
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
 test('epics.open answers each source error', async () => {
   const none = await mount(recorded(), { results: { 'workspace.readContext': null } })
   assert.equal(((await none.w.request('epics.open', {})) as { error: string }).error, 'no_workspace')
@@ -210,7 +226,7 @@ test('epic.start after epic.remove shows the epic without the removed run', asyn
   assert.equal(model.epics[0].id, EPIC)
   assert.equal(model.epics[0].hasOrchestrator, false, 'the removed run stays hidden')
   assert.notEqual(ticketOf(model).state, 'Needs you')
-  assert.deepEqual(model.activity.filter((a) => a.type !== 'Epic started'), [], 'the removed run\'s events stay hidden')
+  assert.deepEqual(model.activity.filter((a) => a.at < stored.removed!), [], 'the removed run\'s events stay hidden')
   assert.deepEqual(w.refusals, [])
   await w.deactivate()
 })
@@ -228,7 +244,7 @@ test('epic.start ends its grace once a run created after the start shows', async
 test('a run linked in another case lands on the same epic', async () => {
   const answers = recorded(true)
   ;(answers['orca orchestration run-list'] as { result: { runs: { objective: string }[] } }).result.runs[0].objective = 'https://github.com/Acme/App/issues/99 Handwritten epic'
-  const { w, model } = await mount(answers)
+  const { w, model } = await mount(answers, { storage: { epics: { [EPIC]: { startedAt: '2026-12-06T01:30:00.000Z', startedBy: 'start-epic' } } } })
   assert.deepEqual(model.epics.map((e) => e.id), [EPIC])
   assert.equal(model.epics[0].hasOrchestrator, true)
   assert.deepEqual(w.refusals, [])

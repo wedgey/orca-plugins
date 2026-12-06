@@ -326,7 +326,7 @@ function gitHub(cli) {
       const [owner, repo] = nameWithOwner.split("/");
       const res = await cli("gh", ["api", "graphql", "-f", `query=${OPEN_EPICS_QUERY}`, "-f", `owner=${owner}`, "-f", `repo=${repo}`]);
       if (res.errors?.length) throw new Error(res.errors[0].message);
-      return (res.data?.repository.issues.nodes ?? []).filter((i) => i.subIssuesSummary.total > 0).map((i) => ({ id: `${nameWithOwner}#${i.number}`, title: i.title, ticketCount: i.subIssuesSummary.total }));
+      return (res.data?.repository.issues.nodes ?? []).filter((i) => i.subIssuesSummary.total > 0).map((i) => ({ id: `${nameWithOwner}#${i.number}`.toLowerCase(), title: i.title, ticketCount: i.subIssuesSummary.total }));
     }
   };
 }
@@ -668,7 +668,8 @@ function start(orca2, { cli, now, tm = gitHub(cli) }) {
     await refresh();
     return { started: true };
   }
-  orca2.panels.handle("epic.remove", async ({ epicId }) => {
+  orca2.panels.handle("epic.remove", async ({ epicId: given }) => {
+    const epicId = tm.parse(given)?.id ?? given;
     stored[epicId] = { removed: iso() };
     delete snapshot[epicId];
     await save("epics", stored);
@@ -695,7 +696,7 @@ function start(orca2, { cli, now, tm = gitHub(cli) }) {
   orca2.panels.handle("session.open", async ({ kind, ticketId, epicId }) => {
     const found = kind === "lane" && ticketId ? ticketOf(ticketId) : null;
     const lane = found?.run ? laneOf(found.run, found.ticket.number).worker : null;
-    const handle = kind === "lane" ? lane?.terminal : epicId ? runs.get(epicId)?.run.coordinator : null;
+    const handle = kind === "lane" ? lane?.terminal : epicId ? runs.get(tm.parse(epicId)?.id ?? epicId)?.run.coordinator : null;
     let reason = kind === "lane" ? "This ticket has no lane session." : "This epic has no orchestrator session.";
     if (handle) {
       try {
