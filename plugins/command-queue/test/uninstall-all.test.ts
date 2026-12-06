@@ -78,13 +78,14 @@ describe('uninstall.all', () => {
   it('uninstalls from every set-up SSH host, then removes the local install', async () => {
     await startWorker([
       { id: 'ssh:box', name: 'box', sshTarget: 'box', remotePort: 0, enabled: false, remoteSetupAt: 1 },
+      { id: 'ssh:hooks', name: 'hooks', sshTarget: 'hooks', remotePort: 0, enabled: false, installedHooks: ['claude'] },
       { id: 'ssh:never', name: 'never', sshTarget: 'never', remotePort: 0, enabled: false },
     ])
 
     const res = (await rpc.get('uninstall.all')!(undefined, {})) as ActionResult
 
     assert.equal(res.ok, true)
-    assert.deepEqual(readFileSync(sshLog(), 'utf8').trim().split('\n'), ['box'])
+    assert.deepEqual(readFileSync(sshLog(), 'utf8').trim().split('\n').sort(), ['box', 'hooks'])
     assert.equal(existsSync(root()), false)
     assert.match(res.message, /box/)
   })

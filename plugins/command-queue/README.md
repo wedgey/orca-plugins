@@ -72,6 +72,14 @@ also use the [Open in Orca](https://orca.dev/plugins/wedgey.command-queue?catalo
 
 Then open the **Command Queue** panel from the right sidebar or from the status bar.
 
+## Uninstall
+
+Orca does not tell a plugin when you remove it. The hooks, the CLI and the launcher are in
+`~/.agents` on each host, and they stay when you remove the plugin. So before you remove it, open
+**Settings → Uninstall everything** in the panel. This removes them on this machine and on every SSH
+host with a setup. If a host cannot be reached, nothing local is removed. Retry, or remove that host
+in the **Hosts** tab first.
+
 ## Use from an agent or a terminal
 
 ```sh
