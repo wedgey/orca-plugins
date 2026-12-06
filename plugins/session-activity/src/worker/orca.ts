@@ -29,6 +29,12 @@ export async function orca(cli: Cli, args: string[]): Promise<any> {
   return out?.result
 }
 
+/** Orca's project id of a workspace, such as `github:owner/repo`; Orca reads it on the workspace's own computer. */
+export async function projectIdOf(cli: Cli, workspaceId: string): Promise<string | null> {
+  const { worktree } = await orca(cli, ['worktree', 'show', '--worktree', `id:${workspaceId}`])
+  return worktree?.projectId ?? null
+}
+
 export async function readRuns(cli: Cli): Promise<OrcaRun[]> {
   const { runs } = await orca(cli, ['orchestration', 'run-list', '--full'])
   return (runs as any[]).map((r) => ({ id: r.id, objective: r.objective ?? '', coordinator: r.coordinator_handle ?? null, createdAt: isoOf(r.created_at)! }))

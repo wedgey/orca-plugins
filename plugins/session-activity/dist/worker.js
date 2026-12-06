@@ -179,6 +179,7 @@ function buildEpic({ tracker, run: run2, stored, sessions, now, cap, lastReadAt,
 
 // src/worker/cli.ts
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 var CliError = class extends Error {
@@ -198,6 +199,7 @@ var run = (file, args, cwd) => new Promise(
 );
 var RATE_LIMIT = /rate limit/i;
 async function runJson(files, args, cwd) {
+  if (cwd && !existsSync(cwd)) throw new CliError("failed", `Folder not found on this computer: ${cwd}`);
   for (const file of files) {
     const ran = await run(file, args, cwd);
     if (!ran.ok && ran.enoent) continue;
@@ -258,6 +260,7 @@ var OPEN_EPICS_QUERY = `query($owner: String!, $repo: String!) {
 }`;
 var ISSUE_URL = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/issues\/(\d+)/;
 var ISSUE_ID = /^([\w.-]+)\/([\w.-]+)#(\d+)$/;
+var PROJECT_ID = /^github:([\w.-]+\/[\w.-]+)$/;
 var parseGitHubIssue = (s) => {
   const m = ISSUE_URL.exec(s.trim()) ?? ISSUE_ID.exec(s.trim());
   if (!m) return null;
@@ -332,8 +335,8 @@ function gitHub(cli) {
       return parseEpic(await cli("gh", args));
     },
     repoOf,
-    async openEpics(cwd) {
-      const nameWithOwner = await repoOf(cwd);
+    repoOfProject: (projectId) => PROJECT_ID.exec(projectId)?.[1] ?? null,
+    async openEpics(nameWithOwner) {
       const [owner, repo] = nameWithOwner.split("/");
       const res = await cli("gh", ["api", "graphql", "-f", `query=${OPEN_EPICS_QUERY}`, "-f", `owner=${owner}`, "-f", `repo=${repo}`]);
       if (res.errors?.length) throw new Error(res.errors[0].message);
@@ -397,6 +400,10 @@ async function orca(cli, args) {
   const out = await cli("orca", [...args, "--json"]);
   if (out?.ok === false) throw new CliError("failed", out.error?.message ?? `orca ${args.join(" ")} failed`);
   return out?.result;
+}
+async function projectIdOf(cli, workspaceId) {
+  const { worktree } = await orca(cli, ["worktree", "show", "--worktree", `id:${workspaceId}`]);
+  return worktree?.projectId ?? null;
 }
 async function readRuns(cli) {
   const { runs } = await orca(cli, ["orchestration", "run-list", "--full"]);
@@ -712,14 +719,24 @@ function start(orca2, { cli, now, tm = gitHub(cli) }) {
     if (!ctx?.workspaceId) return null;
     const { workspaces } = await orca2.host.call("workspace.list", {});
     const row = workspaces.find((w) => w.id === ctx.workspaceId) ?? workspaces.find((w) => w.branch === ctx.branch && w.name === ctx.displayName);
-    return { workspaceId: ctx.workspaceId, path: row?.path ?? ctx.workspaceId.split("::")[1] ?? null };
+    return { workspaceId: ctx.workspaceId, path: row?.path ?? ctx.workspaceId.split("::")[1] ?? null, hostId: row?.hostId };
+  };
+  const onThisComputer = (ws) => !ws.hostId || ws.hostId === "local";
+  const repoHere = async (ws) => {
+    if (!onThisComputer(ws)) {
+      const projectId = await projectIdOf(cli, ws.workspaceId);
+      return projectId ? tm.repoOfProject(projectId) : null;
+    }
+    return ws.path ? tm.repoOf(ws.path) : null;
   };
   orca2.panels.handle("epics.open", async () => {
     try {
       const ws = await focused();
       if (!ws) return { error: "no_workspace", reason: "No workspace is focused." };
-      if (!ws.path) return { error: "no_workspace", reason: "The focused workspace has no folder." };
-      return { epics: await tm.openEpics(ws.path), running: model.epics.filter(isRunning).map((e) => e.id), repo: await tm.repoOf(ws.path) };
+      if (onThisComputer(ws) && !ws.path) return { error: "no_workspace", reason: "The focused workspace has no folder." };
+      const repo = await repoHere(ws);
+      if (!repo) return { error: "no_workspace", reason: "The focused workspace is not a GitHub repo." };
+      return { epics: await tm.openEpics(repo), running: model.epics.filter(isRunning).map((e) => e.id), repo };
     } catch (e) {
       return { error: e instanceof CliError ? e.code : "failed", reason: message(e) };
     }
@@ -758,9 +775,10 @@ function start(orca2, { cli, now, tm = gitHub(cli) }) {
     const repo = parsed.id.slice(0, parsed.id.lastIndexOf("#"));
     let here = null;
     try {
-      here = ws.path ? await tm.repoOf(ws.path) : null;
+      here = await repoHere(ws);
     } catch (e) {
       if (e instanceof CliError && e.code !== "failed") return { error: e.code, reason: message(e) };
+      if (!onThisComputer(ws)) return { error: "no_workspace", reason: message(e) };
     }
     if (here?.toLowerCase() !== repo.toLowerCase()) return { error: "no_workspace", reason: `The focused workspace is ${here ?? "not a GitHub repo"}. Open a workspace of ${repo} first.` };
     const { workspaceId } = ws;
@@ -841,7 +859,7 @@ function start(orca2, { cli, now, tm = gitHub(cli) }) {
 
 // src/worker/skill-install.ts
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync as existsSync2, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir as homedir2 } from "node:os";
 import { dirname, isAbsolute, join as join2, relative } from "node:path";
 var NAME = "run-epic";
@@ -882,10 +900,10 @@ async function syncSkill(host, home, text = SKILL_MD, env = process.env) {
     roots = AGENT_SKILL_DIRS.map((agent) => skillsRoot(home, agent, env));
     dir = join2(home, ".agents", "skills", NAME);
     const file = join2(dir, "SKILL.md");
-    const current = existsSync(file) ? readFileSync(file, "utf8") : null;
+    const current = existsSync2(file) ? readFileSync(file, "utf8") : null;
     if (current !== text) {
       const stored = await host.storage.get(HASH_KEY);
-      const foreign = current === null ? stored == null && existsSync(dir) && readdirSync(dir).some((f) => f !== "SKILL.md.tmp" && !f.startsWith(".")) : sha(current) !== stored;
+      const foreign = current === null ? stored == null && existsSync2(dir) && readdirSync(dir).some((f) => f !== "SKILL.md.tmp" && !f.startsWith(".")) : sha(current) !== stored;
       if (foreign) {
         host.log(`run-epic skill: ${dir} is not the copy this plugin wrote, so it stays as it is`);
         return;
@@ -902,7 +920,7 @@ async function syncSkill(host, home, text = SKILL_MD, env = process.env) {
   for (const root of roots) {
     const link = join2(root, NAME);
     try {
-      if (!existsSync(dirname(root)) || present(link)) continue;
+      if (!existsSync2(dirname(root)) || present(link)) continue;
       mkdirSync(root, { recursive: true });
       if (process.platform === "win32") symlinkSync(dir, link, "junction");
       else symlinkSync(relative(realpathSync(root), realpathSync(dir)), link, "dir");
@@ -916,7 +934,7 @@ function removeSkill(host, home, text = SKILL_MD, env = process.env) {
     home ??= homedir2();
     const dir = join2(home, ".agents", "skills", NAME);
     const file = join2(dir, "SKILL.md");
-    if (!existsSync(file) || readFileSync(file, "utf8") !== text) return;
+    if (!existsSync2(file) || readFileSync(file, "utf8") !== text) return;
     const real = realpathSync(dir);
     for (const agent of AGENT_SKILL_DIRS) {
       const link = join2(skillsRoot(home, agent, env), NAME);

@@ -344,7 +344,7 @@ async function startEpic(f, epicId, onOpenChange) {
 
 // src/panel/start-epic.tsx
 import { jsx as jsx4, jsxs as jsxs4 } from "orca/jsx-runtime";
-var NO_TASK_MANAGER = "Connect GitHub, GitLab, Linear or Jira in Orca Settings to run an epic.";
+var GH_MISSING = "Install the GitHub CLI (gh) on this computer to run an epic.";
 var hashes = (ids) => {
   const n = ids.map((id) => `#${numberOf(id)}`);
   return n.length < 2 ? n.join("") : `${n.slice(0, -1).join(", ")} and ${n[n.length - 1]}`;
@@ -391,7 +391,7 @@ function Body({ f, placement, onOpenChange }) {
   ] });
   if ("error" in list) {
     if (list.error === "not_found") return /* @__PURE__ */ jsxs4(Stack4, { gap: "sm", children: [
-      /* @__PURE__ */ jsx4(Text4, { children: NO_TASK_MANAGER }),
+      /* @__PURE__ */ jsx4(Text4, { children: GH_MISSING }),
       cancelButton
     ] });
     return /* @__PURE__ */ jsx4(Callout3, { tone: "danger", icon: "error", title: "Couldn't load open epics", children: /* @__PURE__ */ jsxs4(Stack4, { gap: "sm", children: [
