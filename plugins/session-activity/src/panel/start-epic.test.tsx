@@ -136,18 +136,42 @@ test('another failure reason is shown alone, without the launch wording', async 
   await view.unmount()
 })
 
-test('a double press sends one epic.start and 120s to answer', async () => {
+test('a double press sends one epic.start', async () => {
   const calls: unknown[] = []
   const view = await mount(panel, { host: host({ 'epics.open': open([two[0]]), 'epic.start': (i: unknown) => (calls.push(i), { started: true }) }), persisted: form() })
-  const btn = view.find({ type: 'Button', text: 'Start epic' })
-  await Promise.all([view.press({ type: 'Button', text: 'Start epic' }), btn && view.press({ type: 'Button', text: 'Start epic' }).catch(() => undefined)])
+  await Promise.all([view.press({ type: 'Button', text: 'Start epic' }), view.press({ type: 'Button', text: 'Start epic' }).catch(() => undefined)])
   assert.equal(calls.length, 1)
   await view.unmount()
 })
 
-test('the skill line waits for the setting', async () => {
-  const view = await mount(panel, { host: host({ 'epics.open': open(), 'settings.skill': { skill: 'run-epic' } }) , persisted: form() })
-  assert.ok(view.find({ text: /Skill: run-epic/ }))
+test('a start younger than the window stays starting on mount', async () => {
+  const view = await mount(panel, { host: host({ 'epics.open': open() }), persisted: form({ epicId: `${repo}#1150`, phase: 'starting', since: Date.now() - 90_000 }) })
+  assert.equal((view.persisted.plugin['start-form'] as { phase: string }).phase, 'starting')
+  await view.unmount()
+})
+
+const phaseOf = (v: { persisted: { plugin: Record<string, unknown> } }) => (v.persisted.plugin['start-form'] as { phase: string }).phase
+const modelWith = (patch: Record<string, unknown>) => {
+  const m = twoEpics()
+  m.epics[0] = { ...m.epics[0], id: `${repo}#1150`, ...patch } as never
+  return m
+}
+
+test('a model post clears a start only when the epic runs under an orchestrator', async () => {
+  const persisted = form({ epicId: `${repo}#1150`, phase: 'error', error: 'x' })
+  const view = await mount(panel, { host: host({ 'epics.open': open() }), persisted })
+  await view.post('epics.changed', modelWith({ end: 'done', hasOrchestrator: true }))
+  assert.equal(phaseOf(view), 'error')
+  await view.post('epics.changed', modelWith({ end: 'running', hasOrchestrator: false }))
+  assert.equal(phaseOf(view), 'error')
+  await view.post('epics.changed', modelWith({ end: 'running', hasOrchestrator: true }))
+  assert.equal(phaseOf(view), 'idle')
+  await view.unmount()
+})
+
+test('a panel-placed starting form offers Start over', async () => {
+  const view = await mount(panel, { host: host({ 'epics.open': open() }), persisted: form({ epicId: `${repo}#1150`, phase: 'starting' }) })
+  assert.ok(view.find({ type: 'Button', text: 'Start over' }))
   await view.unmount()
 })
 

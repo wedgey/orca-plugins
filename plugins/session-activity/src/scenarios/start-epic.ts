@@ -20,6 +20,7 @@ export const startEpic: Record<string, CheckScenario> = {
   'start-select-loading': { requests: { ...empty, 'epics.open': () => new Promise((r) => setTimeout(() => r(open()), 1500)) } },
   'start-no-open-epics': { requests: { ...withEpics, 'epics.open': open([], [A, B]) }, persisted: form({}) },
   'start-starting': { requests: { ...withEpics, 'epics.open': open(), ...skill }, persisted: form({ epicId: `${repo}#1150`, phase: 'starting' }) },
+  'start-starting-panel': { requests: { ...empty, 'epics.open': open(), ...skill }, persisted: form({ epicId: `${repo}#1150`, phase: 'starting' }) },
   'start-error': {
     requests: { ...withEpics, 'epics.open': open(), ...skill },
     persisted: form({ epicId: `${repo}#1150`, phase: 'error', error: "The orchestrator session didn't open: claude isn't installed in this workspace." })
