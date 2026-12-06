@@ -37,7 +37,7 @@ export function ReplyBox({ ticket, epic, now }: { ticket: Ticket; epic: Epic; no
   if (mode === 'sent') {
     return (
       <Stack gap="sm">
-        <Callout tone="success" icon="check"><Text size="xs">{`Reply sent. #${ticket.number} is running again.`}</Text></Callout>
+        <Callout tone="success" icon="check" title={`Reply sent. #${ticket.number} is running again.`} />
         <Row gap="xs" align="center" wrap>
           <Text size="xs">{`Your reply: ${text}`}</Text>
           <RelativeTime at={currentOf(ticket, rec)?.at ?? now} muted />
@@ -47,13 +47,13 @@ export function ReplyBox({ ticket, epic, now }: { ticket: Ticket; epic: Epic; no
   }
 
   const question = (
-    <Callout tone="warning" icon="warning"><Text size="xs">{ticket.question?.text ?? ''}</Text></Callout>
+    <Callout tone="warning" icon="warning" title={ticket.question?.text ?? ''} />
   )
   if (mode === 'fallback') {
     return (
       <Stack gap="sm">
         {question}
-        <Callout tone="neutral" icon="info"><Text size="xs">You can reply in the orchestrator session.</Text></Callout>
+        <Callout tone="neutral" icon="info" title="You can reply in the orchestrator session." />
         {openSession && <Button variant="outline" onPress={openSession}>Open orchestrator session</Button>}
       </Stack>
     )
@@ -63,7 +63,7 @@ export function ReplyBox({ ticket, epic, now }: { ticket: Ticket; epic: Epic; no
   return (
     <Stack gap="sm">
       {question}
-      {mode === 'failed' && <Callout tone="danger"><Text size="xs">Reply not sent. The orchestrator session didn't respond.</Text></Callout>}
+      {mode === 'failed' && <Callout tone="danger" icon="error" title="Reply not sent. The orchestrator session didn't respond." />}
       <Textarea
         label={`Reply to #${ticket.number}`}
         rows={3}

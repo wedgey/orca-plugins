@@ -26,7 +26,7 @@ function GoTo({ epic, ticket, button }: { epic: Epic; ticket: Ticket; button: bo
   return button ? (
     <Button size="xs" variant="outline" onPress={() => goTo(epic, ticket)}>{label}</Button>
   ) : (
-    <Link onPress={() => goTo(epic, ticket)}>{label}</Link>
+    <Row><Link onPress={() => goTo(epic, ticket)}>{label}</Link></Row>
   )
 }
 
@@ -185,7 +185,7 @@ function Header({ epics }: { epics: Epic[] }) {
   return (
     <Stack gap="sm">
       <Heading level={3}>{epicTitle(one)}</Heading>
-      <Link href={one.url}>{`#${numberOf(one.id)} on GitHub`}</Link>
+      <Row><Link href={one.url}>{`#${numberOf(one.id)} on GitHub`}</Link></Row>
       {!isFirstLoad(one) && <Progress label={mergedLine(one)} value={percent(one)} />}
       {!isFirstLoad(one) && (
         <Row gap="sm" align="center" wrap>
