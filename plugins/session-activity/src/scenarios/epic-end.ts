@@ -1,0 +1,43 @@
+import type { CheckScenario } from 'orca/testing'
+import type { Epic, Model, Ticket } from '../model/types'
+import { epicWith } from './status-bar'
+import { epic, epicA, ticket } from './shell-fixtures'
+
+const id = (n: number) => `wedgey/orca-plugins#${n}`
+const pr = (n: number) => `https://github.com/wedgey/orca-plugins/pull/${n}`
+const serve = (...epics: Epic[]): CheckScenario => ({ requests: { 'epics.get': { epics, activity: [] } satisfies Model } })
+const open = (epicId: string): CheckScenario['persisted'] => ({ plugin: { 'open-epics': { [epicId]: true } } })
+
+const patch = (e: Epic, number: number, extra: Partial<Ticket>): Epic => ({ ...e, tickets: e.tickets.map((t) => (t.number === number ? { ...t, ...extra } : t)) })
+
+export const allMerged = (): Epic => epicWith(1103, 9, 9, [], { end: 'done' })
+
+export const mergeReady = (): Epic =>
+  epicWith(1103, 9, 7, ['Merge-ready', 'Merge-ready'], {
+    end: 'merge-ready',
+    mergeReadyPrs: [{ number: 1110, url: pr(1110), ticketId: id(1104) }, { number: 1111, url: pr(1111), ticketId: id(1105) }]
+  })
+
+/** Ticket #1112 failed and its PR #1117 is open; the other eight merged. */
+export const endedFailed = (): Epic =>
+  patch(epicWith(1103, 9, 0, [...Array<'Merged'>(8).fill('Merged'), 'Failed'], { end: 'failed', failed: { ticketId: id(1112) } }), 1112, {
+    hasSession: true,
+    prs: [{ number: 1117, url: pr(1117), state: 'Open', checks: { done: 3, total: 3, failing: 1, running: false }, review: null }]
+  })
+
+const doneB = (): Epic => epic(1140, 'Cart undo changes', [1141, 1142, 1143].map((n, i) => ticket(1140, n, `Ticket ${i + 1}`, 'Merged')), { end: 'done' })
+const endedB = (): Epic => epic(1140, 'Cart undo changes', [ticket(1140, 1141, 'Invoice list', 'Merged'), ticket(1140, 1142, 'Payment methods', 'Merged'), ticket(1140, 1143, 'Receipts', 'Failed', { error: 'check failed twice' })], { end: 'failed', failed: { ticketId: id(1143) } })
+
+export const readError = (): Epic => ({ ...epicA(), readError: { source: 'github', message: 'HTTP 502' }, lastReadAt: new Date(Date.now() - 4 * 60_000).toISOString() })
+
+export const epicEnd: Record<string, CheckScenario> = {
+  'end-all-merged': serve(allMerged()),
+  'end-merge-ready': serve(mergeReady()),
+  'end-failed': serve(endedFailed()),
+  'end-folded-done': serve(epicA(), doneB()),
+  'end-done-open': { ...serve(epicA(), doneB()), persisted: open(id(1140)) },
+  'end-ended-folded': serve(epicA(), endedB()),
+  'read-error': serve(readError())
+}
+
+export { doneB, endedB }

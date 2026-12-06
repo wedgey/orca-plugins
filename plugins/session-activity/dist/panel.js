@@ -1,8 +1,11 @@
 // src/panel.tsx
-import { plugin as plugin3, set as set2 } from "orca";
+import { plugin as plugin4, set as set3 } from "orca";
 
 // src/panel/shell.tsx
-import { Badge as Badge2, Button as Button2, Callout as Callout2, Card as Card2, Collapsible as Collapsible2, Heading, Link as Link3, List, ListItem, Progress, RelativeTime, Row as Row2, Separator, Spinner, Stack as Stack3, Tab, Tabs, Text as Text3, read as read2, set, update as update2 } from "orca";
+import { Badge as Badge2, Button as Button3, Callout as Callout3, Card as Card2, Collapsible as Collapsible2, Heading, Link as Link4, List, ListItem, Progress, RelativeTime, Row as Row3, Separator, Spinner, Stack as Stack4, Tab, Tabs, Text as Text4, read as read2, set as set2, update as update2 } from "orca";
+
+// src/panel/epic-end.tsx
+import { Button, Callout as Callout2, Link as Link2, Row, Stack as Stack2, Text, plugin as plugin2, set } from "orca";
 
 // src/panel/lane-link.tsx
 import { Callout, Link, Stack, atom, plugin, read, update } from "orca";
@@ -28,23 +31,12 @@ function LaneLink({ ticketId }) {
   ] });
 }
 
-// src/panel/start-epic.tsx
-import { Button, Card, Text } from "orca";
-import { jsx as jsx2 } from "orca/jsx-runtime";
-function StartEpic({ placement, open: open2, onOpenChange }) {
-  if (placement === "button") {
-    return /* @__PURE__ */ jsx2(Button, { size: "xs", variant: "outline", onPress: () => onOpenChange(!open2), children: "Start epic" });
-  }
-  if (placement === "form" && !open2) return null;
-  return /* @__PURE__ */ jsx2(Card, { title: "Start epic", children: /* @__PURE__ */ jsx2(Text, { muted: true, size: "xs", children: "The form arrives with #15." }) });
-}
-
-// src/panel/ticket-row.tsx
-import { Badge, Box, Collapsible, KeyValue, Link as Link2, Row, Stack as Stack2, Text as Text2 } from "orca";
-
 // src/panel/shell-derive.ts
 var numberOf = (id) => id.slice(id.lastIndexOf("#") + 1);
 var epicTitle = (e) => e.title && e.title !== e.id ? `#${numberOf(e.id)} ${e.title}` : `#${numberOf(e.id)}`;
+var FOLDED = { done: "done", failed: "ended", stopped: "stopped" };
+var foldedTitle = (e) => FOLDED[e.end] ? `${epicTitle(e)} \xB7 ${FOLDED[e.end]}` : epicTitle(e);
+var finishedLast = (epics) => [...epics.filter((e) => e.end === "running"), ...epics.filter((e) => e.end !== "running")];
 function ago(from, now) {
   const mins = Math.max(1, Math.floor((now - Date.parse(from)) / 6e4));
   if (mins < 60) return `${mins} min`;
@@ -107,6 +99,77 @@ function eventLine(ev) {
       return { title: ev.type, icon: "rocket", pr: null };
   }
 }
+
+// src/panel/shell-state.ts
+import { atom as atom2 } from "orca";
+var modelAtom = atom2(null);
+var tabAtom = atom2("tab", "tickets", { persist: "plugin" });
+var openEpicsAtom = atom2("open-epics", {}, { persist: "plugin" });
+var openTicketsAtom = atom2("open-tickets", {}, { persist: "plugin" });
+var startOpenAtom = atom2(false);
+
+// src/panel/epic-end.tsx
+import { jsx as jsx2, jsxs as jsxs2 } from "orca/jsx-runtime";
+var settle = (p) => p.catch(() => void 0);
+var remove = (epic) => settle(plugin2.request("epic.remove", { epicId: epic.id }).then(() => plugin2.request("epics.get", {})).then((m) => set(modelAtom, m)));
+var tryAgain = () => settle(plugin2.request("epics.refresh", {}).then((m) => set(modelAtom, m)));
+var prs = (n) => `${n} PR${n === 1 ? "" : "s"}`;
+function Remove({ epic }) {
+  return /* @__PURE__ */ jsxs2(Row, { gap: "sm", align: "center", wrap: true, children: [
+    /* @__PURE__ */ jsx2(Button, { size: "xs", variant: "outline", onPress: () => void remove(epic), children: "Remove from panel" }),
+    /* @__PURE__ */ jsx2(Text, { muted: true, size: "xs", children: "This doesn't change the epic in GitHub." })
+  ] });
+}
+function EpicEnd({ epic }) {
+  const n = numberOf(epic.id);
+  const { merged, total } = epic.counts;
+  switch (epic.end) {
+    case "done":
+      return /* @__PURE__ */ jsx2(Callout2, { tone: "success", icon: "check", title: `#${n} is done. All ${total} tickets are merged.`, children: /* @__PURE__ */ jsx2(Remove, { epic }) });
+    case "merge-ready":
+      return /* @__PURE__ */ jsx2(Callout2, { tone: "neutral", icon: "info", title: `#${n} is ready to merge. Merge the ${prs(epic.mergeReadyPrs.length)} and the orchestrator closes the epic.`, children: /* @__PURE__ */ jsxs2(Stack2, { gap: "xs", children: [
+        /* @__PURE__ */ jsx2(Row, { gap: "md", wrap: true, children: epic.mergeReadyPrs.map((pr) => /* @__PURE__ */ jsx2(Link2, { href: pr.url, children: `PR #${pr.number} \xB7 #${numberOf(pr.ticketId)}` }, pr.number)) }),
+        /* @__PURE__ */ jsx2(Remove, { epic })
+      ] }) });
+    case "failed": {
+      const ticket = epic.tickets.find((t) => t.id === epic.failed?.ticketId);
+      const pr = ticket?.prs[0];
+      return /* @__PURE__ */ jsx2(Callout2, { tone: "warning", icon: "warning", title: `#${n} ended: ${merged} of ${total} merged${ticket ? `, #${ticket.number} failed` : ""}.`, children: /* @__PURE__ */ jsxs2(Stack2, { gap: "xs", children: [
+        (ticket?.hasSession || pr) && /* @__PURE__ */ jsxs2(Row, { gap: "md", wrap: true, children: [
+          ticket?.hasSession && /* @__PURE__ */ jsx2(LaneLink, { ticketId: ticket.id }),
+          pr && /* @__PURE__ */ jsx2(Link2, { href: pr.url, children: `PR #${pr.number}` })
+        ] }),
+        /* @__PURE__ */ jsx2(Remove, { epic })
+      ] }) });
+    }
+    case "stopped":
+      return /* @__PURE__ */ jsx2(Callout2, { tone: "warning", icon: "warning", title: `#${n} stopped: ${merged} of ${total} merged. The orchestrator is no longer running.`, children: /* @__PURE__ */ jsx2(Remove, { epic }) });
+    default:
+      return null;
+  }
+}
+function ReadError({ epics, now }) {
+  const failing = epics.filter((e) => e.readError);
+  if (!failing.length) return null;
+  const source = failing[0].readError?.source === "orca" ? "Orca" : "GitHub";
+  const reads = failing.map((e) => e.lastReadAt).filter((t) => t !== null).sort();
+  const age = reads.length ? ` Showing data from ${ago(reads[0], now)} ago.` : "";
+  return /* @__PURE__ */ jsx2(Callout2, { tone: "warning", icon: "warning", title: `Couldn't reach ${source}.${age}`, children: /* @__PURE__ */ jsx2(Button, { size: "xs", variant: "outline", onPress: () => void tryAgain(), children: "Try again" }) });
+}
+
+// src/panel/start-epic.tsx
+import { Button as Button2, Card, Text as Text2 } from "orca";
+import { jsx as jsx3 } from "orca/jsx-runtime";
+function StartEpic({ placement, open: open2, onOpenChange }) {
+  if (placement === "button") {
+    return /* @__PURE__ */ jsx3(Button2, { size: "xs", variant: "outline", onPress: () => onOpenChange(!open2), children: "Start epic" });
+  }
+  if (placement === "form" && !open2) return null;
+  return /* @__PURE__ */ jsx3(Card, { title: "Start epic", children: /* @__PURE__ */ jsx3(Text2, { muted: true, size: "xs", children: "The form arrives with #15." }) });
+}
+
+// src/panel/ticket-row.tsx
+import { Badge, Box, Collapsible, KeyValue, Link as Link3, Row as Row2, Stack as Stack3, Text as Text3 } from "orca";
 
 // src/panel/ticket-row/derive.ts
 var agoOf = (from, now) => {
@@ -211,120 +274,113 @@ function issueUrl(id, epic) {
 }
 
 // src/panel/ticket-row.tsx
-import { Fragment, jsx as jsx3, jsxs as jsxs2 } from "orca/jsx-runtime";
+import { Fragment, jsx as jsx4, jsxs as jsxs3 } from "orca/jsx-runtime";
 var TITLE_MIN_WIDTH = 180;
 function PrLines({ ticket }) {
-  return /* @__PURE__ */ jsx3(Fragment, { children: ticket.prs.map((pr) => /* @__PURE__ */ jsxs2(Row, { gap: "xs", align: "center", wrap: true, children: [
-    /* @__PURE__ */ jsx3(Text2, { muted: true, size: "xs", children: "PR" }),
-    /* @__PURE__ */ jsx3(Link2, { href: pr.url, children: `#${pr.number}` }),
-    /* @__PURE__ */ jsx3(Text2, { size: "xs", children: prFacts(pr) })
+  return /* @__PURE__ */ jsx4(Fragment, { children: ticket.prs.map((pr) => /* @__PURE__ */ jsxs3(Row2, { gap: "xs", align: "center", wrap: true, children: [
+    /* @__PURE__ */ jsx4(Text3, { muted: true, size: "xs", children: "PR" }),
+    /* @__PURE__ */ jsx4(Link3, { href: pr.url, children: `#${pr.number}` }),
+    /* @__PURE__ */ jsx4(Text3, { size: "xs", children: prFacts(pr) })
   ] }, pr.number)) });
 }
 function Blockers({ ticket, epic }) {
   if (ticket.blockers.length === 0) return null;
-  return /* @__PURE__ */ jsxs2(Row, { gap: "sm", align: "center", wrap: true, children: [
-    /* @__PURE__ */ jsx3(Text2, { muted: true, size: "xs", children: "Blocked by" }),
-    ticket.blockers.map((b) => /* @__PURE__ */ jsx3(Link2, { href: issueUrl(b, epic), children: `#${numberOf(b)}` }, b))
+  return /* @__PURE__ */ jsxs3(Row2, { gap: "sm", align: "center", wrap: true, children: [
+    /* @__PURE__ */ jsx4(Text3, { muted: true, size: "xs", children: "Blocked by" }),
+    ticket.blockers.map((b) => /* @__PURE__ */ jsx4(Link3, { href: issueUrl(b, epic), children: `#${numberOf(b)}` }, b))
   ] });
 }
 function Detail({ ticket, epic, now }) {
   const items = detailItems(ticket, epic, now);
   const note = ticket.state !== "Failed" ? ticket.retry.firstError : null;
-  return /* @__PURE__ */ jsxs2(Stack2, { gap: "sm", children: [
-    /* @__PURE__ */ jsxs2(Row, { gap: "sm", align: "center", wrap: true, children: [
-      /* @__PURE__ */ jsx3(Badge, { tone: stateTone(ticket.state), children: ticket.state }),
-      /* @__PURE__ */ jsx3(Link2, { href: ticket.url, children: `#${ticket.number} on GitHub` })
+  return /* @__PURE__ */ jsxs3(Stack3, { gap: "sm", children: [
+    /* @__PURE__ */ jsxs3(Row2, { gap: "sm", align: "center", wrap: true, children: [
+      /* @__PURE__ */ jsx4(Badge, { tone: stateTone(ticket.state), children: ticket.state }),
+      /* @__PURE__ */ jsx4(Link3, { href: ticket.url, children: `#${ticket.number} on GitHub` })
     ] }),
-    /* @__PURE__ */ jsx3(PrLines, { ticket }),
-    /* @__PURE__ */ jsx3(Blockers, { ticket, epic }),
-    note && /* @__PURE__ */ jsx3(Text2, { size: "xs", children: `First try failed: ${note}` }),
-    items.length > 0 && /* @__PURE__ */ jsx3(KeyValue, { label: `Ticket #${ticket.number}`, items }),
-    ticket.state === "Failed" && ticket.error && /* @__PURE__ */ jsx3(Text2, { size: "xs", tone: "danger", children: ticket.error }),
-    (ticket.state === "Failed" || ticket.state === "Stuck") && ticket.hasSession && /* @__PURE__ */ jsx3(LaneLink, { ticketId: ticket.id })
+    /* @__PURE__ */ jsx4(PrLines, { ticket }),
+    /* @__PURE__ */ jsx4(Blockers, { ticket, epic }),
+    note && /* @__PURE__ */ jsx4(Text3, { size: "xs", children: `First try failed: ${note}` }),
+    items.length > 0 && /* @__PURE__ */ jsx4(KeyValue, { label: `Ticket #${ticket.number}`, items }),
+    ticket.state === "Failed" && ticket.error && /* @__PURE__ */ jsx4(Text3, { size: "xs", tone: "danger", children: ticket.error }),
+    (ticket.state === "Failed" || ticket.state === "Stuck") && ticket.hasSession && /* @__PURE__ */ jsx4(LaneLink, { ticketId: ticket.id })
   ] });
 }
 function TicketRow({ ticket, epic, open: open2, onOpenChange, now }) {
   const line = foldedLine(ticket, now);
   const description = open2 && hiddenWhenOpen(ticket) ? void 0 : line ?? void 0;
-  return /* @__PURE__ */ jsxs2(Row, { gap: "sm", align: "start", wrap: true, children: [
-    /* @__PURE__ */ jsx3(Box, { grow: true, minWidth: TITLE_MIN_WIDTH, children: /* @__PURE__ */ jsx3(Collapsible, { title: `#${ticket.number} ${ticket.title}`, description, open: open2, onChange: onOpenChange, children: /* @__PURE__ */ jsx3(Detail, { ticket, epic, now }) }) }),
-    !open2 && /* @__PURE__ */ jsx3(Box, { paddingY: "sm", children: /* @__PURE__ */ jsx3(Badge, { tone: stateTone(ticket.state), children: ticket.state }) })
+  return /* @__PURE__ */ jsxs3(Row2, { gap: "sm", align: "start", wrap: true, children: [
+    /* @__PURE__ */ jsx4(Box, { grow: true, minWidth: TITLE_MIN_WIDTH, children: /* @__PURE__ */ jsx4(Collapsible, { title: `#${ticket.number} ${ticket.title}`, description, open: open2, onChange: onOpenChange, children: /* @__PURE__ */ jsx4(Detail, { ticket, epic, now }) }) }),
+    !open2 && /* @__PURE__ */ jsx4(Box, { paddingY: "sm", children: /* @__PURE__ */ jsx4(Badge, { tone: stateTone(ticket.state), children: ticket.state }) })
   ] });
 }
 
-// src/panel/shell-state.ts
-import { atom as atom2 } from "orca";
-var modelAtom = atom2(null);
-var tabAtom = atom2("tab", "tickets", { persist: "plugin" });
-var openEpicsAtom = atom2("open-epics", {}, { persist: "plugin" });
-var openTicketsAtom = atom2("open-tickets", {}, { persist: "plugin" });
-var startOpenAtom = atom2(false);
-
 // src/panel/shell.tsx
-import { Fragment as Fragment2, jsx as jsx4, jsxs as jsxs3 } from "orca/jsx-runtime";
+import { Fragment as Fragment2, jsx as jsx5, jsxs as jsxs4 } from "orca/jsx-runtime";
 var isFirstLoad = (e) => e.lastReadAt === null && e.tickets.length === 0;
 var mergedLine = (e) => `${e.counts.merged} of ${e.counts.total} merged`;
 var lanesLine = (e) => `${e.counts.activeLanes} of ${e.counts.cap} lanes active`;
 var percent = (e) => e.counts.total ? Math.round(100 * e.counts.merged / e.counts.total) : 0;
-var loading = (e) => /* @__PURE__ */ jsx4(Spinner, { label: `Loading #${numberOf(e.id)} from GitHub\u2026` });
+var loading = (e) => /* @__PURE__ */ jsx5(Spinner, { label: `Loading #${numberOf(e.id)} from GitHub\u2026` });
 function goTo(epic, ticket) {
-  set(tabAtom, "tickets");
+  set2(tabAtom, "tickets");
   update2(openEpicsAtom, (m) => ({ ...m, [epic.id]: true }));
   update2(openTicketsAtom, (m) => ({ ...m, [ticket.id]: true }));
 }
 function GoTo({ epic, ticket, button }) {
   const label = `Go to #${ticket.number}`;
-  return button ? /* @__PURE__ */ jsx4(Button2, { size: "xs", variant: "outline", onPress: () => goTo(epic, ticket), children: label }) : /* @__PURE__ */ jsx4(Link3, { onPress: () => goTo(epic, ticket), children: label });
+  return button ? /* @__PURE__ */ jsx5(Button3, { size: "xs", variant: "outline", onPress: () => goTo(epic, ticket), children: label }) : /* @__PURE__ */ jsx5(Link4, { onPress: () => goTo(epic, ticket), children: label });
 }
 function Alerts({ epics, now }) {
   const many = epics.length > 1;
   const { asks, failed } = callouts(epics);
   const where = (e) => many ? ` \xB7 in #${numberOf(e.id)}` : "";
-  return /* @__PURE__ */ jsxs3(Stack3, { gap: "sm", children: [
-    asks.map(({ epic, ticket }) => /* @__PURE__ */ jsx4(Callout2, { tone: "warning", icon: "warning", title: many ? `#${ticket.number} ${ticket.title}${where(epic)}` : `#${ticket.number} needs you`, children: /* @__PURE__ */ jsxs3(Stack3, { gap: "xs", children: [
-      many && /* @__PURE__ */ jsx4(Text3, { muted: true, size: "xs", children: askedLine(ticket, now) ?? "" }),
-      many && /* @__PURE__ */ jsx4(Text3, { size: "xs", children: clamp(ticket.question?.text ?? "") }),
-      /* @__PURE__ */ jsx4(GoTo, { epic, ticket, button: many })
+  return /* @__PURE__ */ jsxs4(Stack4, { gap: "sm", children: [
+    asks.map(({ epic, ticket }) => /* @__PURE__ */ jsx5(Callout3, { tone: "warning", icon: "warning", title: many ? `#${ticket.number} ${ticket.title}${where(epic)}` : `#${ticket.number} needs you`, children: /* @__PURE__ */ jsxs4(Stack4, { gap: "xs", children: [
+      many && /* @__PURE__ */ jsx5(Text4, { muted: true, size: "xs", children: askedLine(ticket, now) ?? "" }),
+      many && /* @__PURE__ */ jsx5(Text4, { size: "xs", children: clamp(ticket.question?.text ?? "") }),
+      /* @__PURE__ */ jsx5(GoTo, { epic, ticket, button: many })
     ] }) }, ticket.id)),
-    failed.map(({ epic, ticket }) => /* @__PURE__ */ jsx4(Callout2, { tone: "danger", icon: "error", title: `#${ticket.number} failed${where(epic)}`, children: /* @__PURE__ */ jsx4(GoTo, { epic, ticket, button: false }) }, ticket.id))
+    failed.map(({ epic, ticket }) => /* @__PURE__ */ jsx5(Callout3, { tone: "danger", icon: "error", title: `#${ticket.number} failed${where(epic)}`, children: /* @__PURE__ */ jsx5(GoTo, { epic, ticket, button: false }) }, ticket.id))
   ] });
 }
 function Tickets({ epic, now }) {
   const openTickets = read2(openTicketsAtom);
-  return /* @__PURE__ */ jsx4(Stack3, { gap: "sm", children: [...epic.tickets].sort((a, b) => a.number - b.number).map((t) => /* @__PURE__ */ jsx4(TicketRow, { ticket: t, epic, now, open: openTickets[t.id] ?? false, onOpenChange: (o) => update2(openTicketsAtom, (m) => ({ ...m, [t.id]: o })) }, t.id)) });
+  return /* @__PURE__ */ jsx5(Stack4, { gap: "sm", children: [...epic.tickets].sort((a, b) => a.number - b.number).map((t) => /* @__PURE__ */ jsx5(TicketRow, { ticket: t, epic, now, open: openTickets[t.id] ?? false, onOpenChange: (o) => update2(openTicketsAtom, (m) => ({ ...m, [t.id]: o })) }, t.id)) });
 }
 function Group({ epic, index, now }) {
   const open2 = read2(openEpicsAtom)[epic.id] ?? index === 0;
-  return /* @__PURE__ */ jsx4(Collapsible2, { title: epicTitle(epic), description: `${mergedLine(epic)} \xB7 ${lanesLine(epic)}`, open: open2, onChange: (o) => update2(openEpicsAtom, (m) => ({ ...m, [epic.id]: o })), children: isFirstLoad(epic) ? loading(epic) : /* @__PURE__ */ jsxs3(Stack3, { gap: "sm", children: [
-    /* @__PURE__ */ jsx4(Progress, { label: mergedLine(epic), value: percent(epic) }),
-    /* @__PURE__ */ jsx4(Tickets, { epic, now })
+  return /* @__PURE__ */ jsx5(Collapsible2, { title: foldedTitle(epic), description: `${mergedLine(epic)} \xB7 ${lanesLine(epic)}`, open: open2, onChange: (o) => update2(openEpicsAtom, (m) => ({ ...m, [epic.id]: o })), children: isFirstLoad(epic) ? loading(epic) : /* @__PURE__ */ jsxs4(Stack4, { gap: "sm", children: [
+    /* @__PURE__ */ jsx5(EpicEnd, { epic }),
+    /* @__PURE__ */ jsx5(Progress, { label: mergedLine(epic), value: percent(epic) }),
+    /* @__PURE__ */ jsx5(Tickets, { epic, now })
   ] }) });
 }
 function TicketsTab({ epics, now }) {
-  if (epics.length === 1) return /* @__PURE__ */ jsx4(Tickets, { epic: epics[0], now });
-  return /* @__PURE__ */ jsx4(Stack3, { gap: "sm", children: epics.map((e, i) => /* @__PURE__ */ jsx4(Group, { epic: e, index: i, now }, e.id)) });
+  if (epics.length === 1) return /* @__PURE__ */ jsx5(Tickets, { epic: epics[0], now });
+  return /* @__PURE__ */ jsx5(Stack4, { gap: "sm", children: epics.map((e, i) => /* @__PURE__ */ jsx5(Group, { epic: e, index: i, now }, e.id)) });
 }
 function LanesTab({ epics, now }) {
-  return /* @__PURE__ */ jsx4(Stack3, { gap: "md", children: epics.map((epic, i) => {
+  return /* @__PURE__ */ jsx5(Stack4, { gap: "md", children: epics.map((epic, i) => {
     const { cards, queued } = lanesOf(epic);
-    return /* @__PURE__ */ jsxs3(Stack3, { gap: "sm", children: [
-      i > 0 && /* @__PURE__ */ jsx4(Separator, {}),
-      /* @__PURE__ */ jsx4(Text3, { weight: "semibold", children: epicTitle(epic) }),
-      /* @__PURE__ */ jsx4(Text3, { muted: true, size: "xs", children: `${mergedLine(epic)} \xB7 ${lanesLine(epic)}` }),
-      cards.map((t) => /* @__PURE__ */ jsx4(Card2, { title: `#${t.number} ${t.title}`, description: profileLine(t.profile), children: /* @__PURE__ */ jsxs3(Stack3, { gap: "xs", children: [
-        /* @__PURE__ */ jsxs3(Row2, { gap: "sm", align: "center", wrap: true, children: [
-          /* @__PURE__ */ jsx4(Badge2, { tone: stateTone(t.state), children: t.state }),
-          /* @__PURE__ */ jsx4(Text3, { muted: true, size: "xs", children: laneStateLine(t, now) ?? "" })
+    return /* @__PURE__ */ jsxs4(Stack4, { gap: "sm", children: [
+      i > 0 && /* @__PURE__ */ jsx5(Separator, {}),
+      /* @__PURE__ */ jsx5(Text4, { weight: "semibold", children: foldedTitle(epic) }),
+      /* @__PURE__ */ jsx5(Text4, { muted: true, size: "xs", children: `${mergedLine(epic)} \xB7 ${lanesLine(epic)}` }),
+      cards.map((t) => /* @__PURE__ */ jsx5(Card2, { title: `#${t.number} ${t.title}`, description: profileLine(t.profile), children: /* @__PURE__ */ jsxs4(Stack4, { gap: "xs", children: [
+        /* @__PURE__ */ jsxs4(Row3, { gap: "sm", align: "center", wrap: true, children: [
+          /* @__PURE__ */ jsx5(Badge2, { tone: stateTone(t.state), children: t.state }),
+          /* @__PURE__ */ jsx5(Text4, { muted: true, size: "xs", children: laneStateLine(t, now) ?? "" })
         ] }),
-        /* @__PURE__ */ jsxs3(Row2, { gap: "md", wrap: true, children: [
-          /* @__PURE__ */ jsx4(Link3, { href: t.url, children: `#${t.number} on GitHub` }),
-          t.hasSession && /* @__PURE__ */ jsx4(LaneLink, { ticketId: t.id })
+        /* @__PURE__ */ jsxs4(Row3, { gap: "md", wrap: true, children: [
+          /* @__PURE__ */ jsx5(Link4, { href: t.url, children: `#${t.number} on GitHub` }),
+          t.hasSession && /* @__PURE__ */ jsx5(LaneLink, { ticketId: t.id })
         ] })
       ] }) }, t.id)),
-      queued.map((t) => /* @__PURE__ */ jsxs3(Row2, { gap: "sm", align: "center", wrap: true, children: [
-        /* @__PURE__ */ jsx4(Badge2, { tone: "neutral", children: "Queued" }),
-        /* @__PURE__ */ jsx4(Link3, { href: t.url, children: `#${t.number}` }),
-        /* @__PURE__ */ jsx4(Text3, { muted: true, size: "xs", children: "starts when a lane is free" })
+      queued.map((t) => /* @__PURE__ */ jsxs4(Row3, { gap: "sm", align: "center", wrap: true, children: [
+        /* @__PURE__ */ jsx5(Badge2, { tone: "neutral", children: "Queued" }),
+        /* @__PURE__ */ jsx5(Link4, { href: t.url, children: `#${t.number}` }),
+        /* @__PURE__ */ jsx5(Text4, { muted: true, size: "xs", children: "starts when a lane is free" })
       ] }, t.id))
     ] }, epic.id);
   }) });
@@ -333,48 +389,48 @@ var ACTIVITY_MAX = 50;
 function ActivityTab({ model }) {
   const byId = new Map(model.epics.flatMap((e) => e.tickets.map((t) => [t.id, t])));
   const events = [...model.activity].sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, ACTIVITY_MAX);
-  return /* @__PURE__ */ jsx4(List, { label: "Newest first", children: events.map((ev, i) => {
+  return /* @__PURE__ */ jsx5(List, { label: "Newest first", children: events.map((ev, i) => {
     const t = ev.ticketId ? byId.get(ev.ticketId) : void 0;
     const line = eventLine(ev);
-    return /* @__PURE__ */ jsx4(ListItem, { icon: line.icon, title: line.title, children: /* @__PURE__ */ jsxs3(Row2, { gap: "sm", align: "center", wrap: true, children: [
-      t && /* @__PURE__ */ jsx4(Link3, { href: t.url, children: `#${t.number}` }),
-      line.pr && /* @__PURE__ */ jsx4(Link3, { href: line.pr.url, children: `PR #${line.pr.number}` }),
-      /* @__PURE__ */ jsx4(Link3, { href: model.epics.find((e) => e.id === ev.epicId)?.url, children: `#${numberOf(ev.epicId)}` }),
-      /* @__PURE__ */ jsx4(RelativeTime, { at: Date.parse(ev.at), muted: true }),
-      ev.type === "Needs you" && t?.state === "Needs you" && /* @__PURE__ */ jsx4(Badge2, { tone: "warning", children: "Needs you" })
+    return /* @__PURE__ */ jsx5(ListItem, { icon: line.icon, title: line.title, children: /* @__PURE__ */ jsxs4(Row3, { gap: "sm", align: "center", wrap: true, children: [
+      t && /* @__PURE__ */ jsx5(Link4, { href: t.url, children: `#${t.number}` }),
+      line.pr && /* @__PURE__ */ jsx5(Link4, { href: line.pr.url, children: `PR #${line.pr.number}` }),
+      /* @__PURE__ */ jsx5(Link4, { href: model.epics.find((e) => e.id === ev.epicId)?.url, children: `#${numberOf(ev.epicId)}` }),
+      /* @__PURE__ */ jsx5(RelativeTime, { at: Date.parse(ev.at), muted: true }),
+      ev.type === "Needs you" && t?.state === "Needs you" && /* @__PURE__ */ jsx5(Badge2, { tone: "warning", children: "Needs you" })
     ] }) }, `${ev.at}-${ev.type}-${ev.ticketId ?? ev.epicId}-${i}`);
   }) });
 }
 function useStart(epics) {
-  return { runningEpicIds: epics.map((e) => e.id), open: read2(startOpenAtom), onOpenChange: (o) => set(startOpenAtom, o) };
+  return { runningEpicIds: epics.map((e) => e.id), open: read2(startOpenAtom), onOpenChange: (o) => set2(startOpenAtom, o) };
 }
 function Badges({ epics }) {
   const sum = totals(epics);
-  return /* @__PURE__ */ jsxs3(Fragment2, { children: [
-    sum.needsYou > 0 && /* @__PURE__ */ jsx4(Badge2, { tone: "warning", children: `${sum.needsYou} needs you` }),
-    sum.failed > 0 && /* @__PURE__ */ jsx4(Badge2, { tone: "danger", children: `${sum.failed} failed` })
+  return /* @__PURE__ */ jsxs4(Fragment2, { children: [
+    sum.needsYou > 0 && /* @__PURE__ */ jsx5(Badge2, { tone: "warning", children: `${sum.needsYou} needs you` }),
+    sum.failed > 0 && /* @__PURE__ */ jsx5(Badge2, { tone: "danger", children: `${sum.failed} failed` })
   ] });
 }
 function Header({ epics }) {
   const start = useStart(epics);
   const [one] = epics;
   if (epics.length > 1) {
-    return /* @__PURE__ */ jsxs3(Stack3, { gap: "sm", children: [
-      /* @__PURE__ */ jsxs3(Row2, { gap: "sm", align: "center", wrap: true, children: [
-        /* @__PURE__ */ jsx4(Heading, { level: 3, children: `${epics.length} epics` }),
-        /* @__PURE__ */ jsx4(Badges, { epics })
+    return /* @__PURE__ */ jsxs4(Stack4, { gap: "sm", children: [
+      /* @__PURE__ */ jsxs4(Row3, { gap: "sm", align: "center", wrap: true, children: [
+        /* @__PURE__ */ jsx5(Heading, { level: 3, children: `${epics.length} epics` }),
+        /* @__PURE__ */ jsx5(Badges, { epics })
       ] }),
-      /* @__PURE__ */ jsx4(StartEpic, { ...start, placement: "button" })
+      /* @__PURE__ */ jsx5(StartEpic, { ...start, placement: "button" })
     ] });
   }
-  return /* @__PURE__ */ jsxs3(Stack3, { gap: "sm", children: [
-    /* @__PURE__ */ jsx4(Heading, { level: 3, children: epicTitle(one) }),
-    /* @__PURE__ */ jsx4(Link3, { href: one.url, children: `#${numberOf(one.id)} on GitHub` }),
-    !isFirstLoad(one) && /* @__PURE__ */ jsx4(Progress, { label: mergedLine(one), value: percent(one) }),
-    !isFirstLoad(one) && /* @__PURE__ */ jsxs3(Row2, { gap: "sm", align: "center", wrap: true, children: [
-      /* @__PURE__ */ jsx4(Badges, { epics }),
-      /* @__PURE__ */ jsx4(Text3, { muted: true, size: "xs", children: lanesLine(one) }),
-      /* @__PURE__ */ jsx4(StartEpic, { ...start, placement: "button" })
+  return /* @__PURE__ */ jsxs4(Stack4, { gap: "sm", children: [
+    /* @__PURE__ */ jsx5(Heading, { level: 3, children: epicTitle(one) }),
+    /* @__PURE__ */ jsx5(Link4, { href: one.url, children: `#${numberOf(one.id)} on GitHub` }),
+    !isFirstLoad(one) && /* @__PURE__ */ jsx5(Progress, { label: mergedLine(one), value: percent(one) }),
+    !isFirstLoad(one) && /* @__PURE__ */ jsxs4(Row3, { gap: "sm", align: "center", wrap: true, children: [
+      /* @__PURE__ */ jsx5(Badges, { epics }),
+      /* @__PURE__ */ jsx5(Text4, { muted: true, size: "xs", children: lanesLine(one) }),
+      /* @__PURE__ */ jsx5(StartEpic, { ...start, placement: "button" })
     ] })
   ] });
 }
@@ -383,44 +439,46 @@ function Shell() {
   const tab = read2(tabAtom);
   const start = useStart(model?.epics ?? []);
   const now = Date.now();
-  if (!model) return /* @__PURE__ */ jsx4(Spinner, { label: "Loading", labelHidden: true });
-  if (model.epics.length === 0) return /* @__PURE__ */ jsx4(StartEpic, { ...start, placement: "panel" });
-  const epics = [...model.epics].sort((a, b) => (a.startedAt ?? "").localeCompare(b.startedAt ?? ""));
+  if (!model) return /* @__PURE__ */ jsx5(Spinner, { label: "Loading", labelHidden: true });
+  if (model.epics.length === 0) return /* @__PURE__ */ jsx5(StartEpic, { ...start, placement: "panel" });
+  const epics = finishedLast([...model.epics].sort((a, b) => (a.startedAt ?? "").localeCompare(b.startedAt ?? "")));
   if (epics.length === 1 && isFirstLoad(epics[0])) {
-    return /* @__PURE__ */ jsxs3(Stack3, { gap: "md", children: [
-      /* @__PURE__ */ jsx4(Header, { epics }),
+    return /* @__PURE__ */ jsxs4(Stack4, { gap: "md", children: [
+      /* @__PURE__ */ jsx5(Header, { epics }),
       loading(epics[0])
     ] });
   }
-  return /* @__PURE__ */ jsxs3(Stack3, { gap: "md", children: [
-    /* @__PURE__ */ jsx4(Header, { epics }),
-    /* @__PURE__ */ jsx4(StartEpic, { ...start, placement: "form" }),
-    /* @__PURE__ */ jsxs3(Tabs, { label: "Panel", value: tab, onChange: (v) => set(tabAtom, v), children: [
-      /* @__PURE__ */ jsx4(Tab, { value: "tickets", label: "Tickets" }),
-      /* @__PURE__ */ jsx4(Tab, { value: "lanes", label: "Lanes" }),
-      /* @__PURE__ */ jsx4(Tab, { value: "activity", label: "Activity" })
+  return /* @__PURE__ */ jsxs4(Stack4, { gap: "md", children: [
+    /* @__PURE__ */ jsx5(Header, { epics }),
+    /* @__PURE__ */ jsx5(ReadError, { epics, now }),
+    epics.length === 1 && /* @__PURE__ */ jsx5(EpicEnd, { epic: epics[0] }),
+    /* @__PURE__ */ jsx5(StartEpic, { ...start, placement: "form" }),
+    /* @__PURE__ */ jsxs4(Tabs, { label: "Panel", value: tab, onChange: (v) => set2(tabAtom, v), children: [
+      /* @__PURE__ */ jsx5(Tab, { value: "tickets", label: "Tickets" }),
+      /* @__PURE__ */ jsx5(Tab, { value: "lanes", label: "Lanes" }),
+      /* @__PURE__ */ jsx5(Tab, { value: "activity", label: "Activity" })
     ] }),
-    tab === "tickets" && /* @__PURE__ */ jsxs3(Stack3, { gap: "md", children: [
-      /* @__PURE__ */ jsx4(Alerts, { epics, now }),
-      /* @__PURE__ */ jsx4(TicketsTab, { epics, now })
+    tab === "tickets" && /* @__PURE__ */ jsxs4(Stack4, { gap: "md", children: [
+      /* @__PURE__ */ jsx5(Alerts, { epics, now }),
+      /* @__PURE__ */ jsx5(TicketsTab, { epics, now })
     ] }),
-    tab === "lanes" && /* @__PURE__ */ jsx4(LanesTab, { epics, now }),
-    tab === "activity" && /* @__PURE__ */ jsx4(ActivityTab, { model })
+    tab === "lanes" && /* @__PURE__ */ jsx5(LanesTab, { epics, now }),
+    tab === "activity" && /* @__PURE__ */ jsx5(ActivityTab, { model })
   ] });
 }
 
 // src/panel.tsx
-import { jsx as jsx5 } from "orca/jsx-runtime";
+import { jsx as jsx6 } from "orca/jsx-runtime";
 function setup(ctx) {
-  ctx.subscriptions.push(plugin3.on("epics.changed", (model) => set2(modelAtom, model)));
-  plugin3.request("epics.get", {}).then(
-    (model) => ctx.signal.aborted || set2(modelAtom, model),
+  ctx.subscriptions.push(plugin4.on("epics.changed", (model) => set3(modelAtom, model)));
+  plugin4.request("epics.get", {}).then(
+    (model) => ctx.signal.aborted || set3(modelAtom, model),
     // shortcut: a failed first read shows no epics; the read-error states are #17's.
-    () => ctx.signal.aborted || set2(modelAtom, { epics: [], activity: [] })
+    () => ctx.signal.aborted || set3(modelAtom, { epics: [], activity: [] })
   );
 }
 function Panel() {
-  return /* @__PURE__ */ jsx5(Shell, {});
+  return /* @__PURE__ */ jsx6(Shell, {});
 }
 export {
   Panel as default,

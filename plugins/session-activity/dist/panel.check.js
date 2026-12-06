@@ -1,6 +1,152 @@
 // src/panel.check.ts
 import { defineCheck } from "orca/testing";
 
+// src/model/count.ts
+function countEpic(tickets, cap) {
+  const n = (s) => tickets.filter((t) => t.state === s).length;
+  return {
+    merged: n("Merged"),
+    total: tickets.length,
+    mergeReady: n("Merge-ready"),
+    needsYou: n("Needs you"),
+    stuck: n("Stuck"),
+    failed: n("Failed"),
+    activeLanes: tickets.filter((t) => t.holdsLane).length,
+    cap
+  };
+}
+
+// src/scenarios/shell-fixtures.ts
+var T0 = Date.now();
+var minsAgo = (m) => new Date(T0 - m * 6e4).toISOString();
+function ticket(epicNumber, number, title, state, extra = {}) {
+  const live = ["Running", "Needs you", "PR open", "In review", "Merge-ready"].includes(state);
+  return {
+    id: `wedgey/orca-plugins#${number}`,
+    number,
+    title,
+    url: `https://github.com/wedgey/orca-plugins/issues/${number}`,
+    state,
+    profile: live ? { agent: "claude", model: "sonnet", effort: "medium" } : null,
+    planned: false,
+    retry: { count: 0, max: 1, firstProfile: null, firstError: null },
+    prs: [],
+    verdict: null,
+    blockers: [],
+    branch: null,
+    startedAt: live ? minsAgo(30) : null,
+    lastActivityAt: live ? minsAgo(2) : null,
+    error: null,
+    hasSession: live,
+    holdsLane: live,
+    question: null,
+    ...extra
+  };
+}
+function epic(number, title, tickets, extra = {}) {
+  return {
+    id: `wedgey/orca-plugins#${number}`,
+    title,
+    url: `https://github.com/wedgey/orca-plugins/issues/${number}`,
+    source: { kind: "github" },
+    counts: countEpic(tickets, 3),
+    startedAt: minsAgo(120),
+    startedBy: "start-epic",
+    hasOrchestrator: true,
+    end: "running",
+    mergeReadyPrs: [],
+    failed: null,
+    lastReadAt: minsAgo(1),
+    readError: null,
+    tickets,
+    ...extra
+  };
+}
+var asks = (text, m) => ({ text, askedAt: minsAgo(m), replySupported: true });
+var epicA = () => epic(1103, "Order history: list and detail", [
+  ticket(1103, 1104, "Order list", "Merged"),
+  ticket(1103, 1105, "Order details", "In review", { prs: [{ number: 31, url: "https://github.com/wedgey/orca-plugins/pull/31", state: "Open", checks: { done: 3, total: 3, failing: 0, running: false }, review: null }], verdict: { state: "changes requested", findings: 2 } }),
+  ticket(1103, 1107, "Empty and error states", "Needs you", { question: asks("Should an empty history show the Start epic button, or only a short line saying there is nothing yet?", 6) }),
+  ticket(1103, 1109, "Reorder from history", "Queued"),
+  ticket(1103, 1112, "Export to CSV", "Failed", { error: "check failed twice", retry: { count: 1, max: 1, firstProfile: null, firstError: "check failed" } })
+]);
+var epicB = () => epic(1140, "Cart undo changes", [
+  ticket(1140, 1141, "Invoice list", "Running"),
+  ticket(1140, 1142, "Payment methods", "Running"),
+  ticket(1140, 1143, "Receipts", "Queued")
+], { startedAt: minsAgo(40) });
+var loadingEpic = () => epic(1103, "wedgey/orca-plugins#1103", [], { lastReadAt: null, counts: countEpic([], 3) });
+var act = (type, epicId, ticketId, m, detail) => ({ type, epicId, ticketId, at: minsAgo(m), ...detail && { detail } });
+var id = (n) => `wedgey/orca-plugins#${n}`;
+var activity = () => [
+  act("Needs you", id(1103), id(1107), 6),
+  act("Reviewer verdict", id(1103), id(1105), 14, { verdict: { state: "changes requested", findings: 2 } }),
+  act("PR opened", id(1103), id(1105), 25, { pr: { number: 31, url: "https://github.com/wedgey/orca-plugins/pull/31" } }),
+  act("Merged", id(1103), id(1104), 61, { pr: { number: 30, url: "https://github.com/wedgey/orca-plugins/pull/30" } }),
+  act("Failed after retry", id(1103), id(1112), 90, { retry: { count: 1, max: 1 } }),
+  act("Lane started", id(1103), id(1105), 118),
+  act("Epic started", id(1103), null, 120)
+];
+var twoEpics = () => ({ epics: [epicB(), epicA()], activity: activity() });
+var oneEpic = () => ({ epics: [epicA()], activity: activity() });
+
+// src/scenarios/status-bar.ts
+function epicWith(number, total, merged, states = [], extra = {}) {
+  const base = number;
+  const all = [...states, ...Array(merged).fill("Merged")];
+  while (all.length < total) all.push("Queued");
+  const tickets = all.map(
+    (s, i) => ticket(number, base + i + 1, `Ticket ${i + 1}`, s, s === "Needs you" ? { question: { text: "Which way?", askedAt: "2026-12-06T10:00:00Z", replySupported: true } } : s === "Failed" ? { error: "check failed twice" } : {})
+  );
+  return epic(number, `Epic ${number}`, tickets, { counts: countEpic(tickets, 3), ...extra });
+}
+var one = (e) => ({ epics: [e], activity: [] });
+var two = (a, b) => ({ epics: [a, b], activity: [] });
+var serve = (m) => ({ requests: { "epics.get": m } });
+var statusBar = {
+  "status-single-accent": serve(one(epicWith(1103, 9, 1, ["Running"]))),
+  "status-single-needs-you": serve(one(epicWith(1103, 9, 1, ["Needs you"]))),
+  "status-single-failed": serve(one(epicWith(1103, 9, 1, ["Failed"]))),
+  "status-single-merge-ready": serve(one(epicWith(1103, 9, 7, ["Merge-ready"]))),
+  "status-single-done": serve(one(epicWith(1103, 9, 9, [], { end: "done" }))),
+  "status-two-needs-you": serve(two(epicWith(1103, 9, 1, ["Needs you"]), epicWith(1140, 3, 0, ["Running"]))),
+  "status-two-failed": serve(two(epicWith(1103, 9, 1, ["Failed"]), epicWith(1140, 3, 0, ["Running"]))),
+  "status-two-accent": serve(two(epicWith(1103, 9, 1, ["Running"]), epicWith(1140, 3, 1, ["Running"]))),
+  "status-two-done": serve(two(epicWith(1103, 9, 9, [], { end: "done" }), epicWith(1140, 3, 3, [], { end: "done" }))),
+  "status-no-epic": serve({ epics: [], activity: [] }),
+  "notification-needs-you": serve(one(epicWith(1103, 9, 1, ["Needs you"]))),
+  "notification-failed": serve(one(epicWith(1103, 9, 1, ["Failed"]))),
+  "notification-epic-done": serve(one(epicWith(1103, 9, 9, [], { end: "done" })))
+};
+
+// src/scenarios/epic-end.ts
+var id2 = (n) => `wedgey/orca-plugins#${n}`;
+var pr = (n) => `https://github.com/wedgey/orca-plugins/pull/${n}`;
+var serve2 = (...epics) => ({ requests: { "epics.get": { epics, activity: [] } } });
+var open = (epicId) => ({ plugin: { "open-epics": { [epicId]: true } } });
+var patch = (e, number, extra) => ({ ...e, tickets: e.tickets.map((t) => t.number === number ? { ...t, ...extra } : t) });
+var allMerged = () => epicWith(1103, 9, 9, [], { end: "done" });
+var mergeReady = () => epicWith(1103, 9, 7, ["Merge-ready", "Merge-ready"], {
+  end: "merge-ready",
+  mergeReadyPrs: [{ number: 1110, url: pr(1110), ticketId: id2(1104) }, { number: 1111, url: pr(1111), ticketId: id2(1105) }]
+});
+var endedFailed = () => patch(epicWith(1103, 9, 0, [...Array(8).fill("Merged"), "Failed"], { end: "failed", failed: { ticketId: id2(1112) } }), 1112, {
+  hasSession: true,
+  prs: [{ number: 1117, url: pr(1117), state: "Open", checks: { done: 3, total: 3, failing: 1, running: false }, review: null }]
+});
+var doneB = () => epic(1140, "Cart undo changes", [1141, 1142, 1143].map((n, i) => ticket(1140, n, `Ticket ${i + 1}`, "Merged")), { end: "done" });
+var endedB = () => epic(1140, "Cart undo changes", [ticket(1140, 1141, "Invoice list", "Merged"), ticket(1140, 1142, "Payment methods", "Merged"), ticket(1140, 1143, "Receipts", "Failed", { error: "check failed twice" })], { end: "failed", failed: { ticketId: id2(1143) } });
+var readError = () => ({ ...epicA(), readError: { source: "github", message: "HTTP 502" }, lastReadAt: new Date(Date.now() - 4 * 6e4).toISOString() });
+var epicEnd = {
+  "end-all-merged": serve2(allMerged()),
+  "end-merge-ready": serve2(mergeReady()),
+  "end-failed": serve2(endedFailed()),
+  "end-folded-done": serve2(epicA(), doneB()),
+  "end-done-open": { ...serve2(epicA(), doneB()), persisted: open(id2(1140)) },
+  "end-ended-folded": serve2(epicA(), endedB()),
+  "read-error": serve2(readError())
+};
+
 // src/scenarios/empty.ts
 var empty = { empty: {} };
 
@@ -322,137 +468,19 @@ var model_dump_epic_11_default = {
   ]
 };
 
-// src/model/count.ts
-function countEpic(tickets, cap) {
-  const n = (s) => tickets.filter((t) => t.state === s).length;
-  return {
-    merged: n("Merged"),
-    total: tickets.length,
-    mergeReady: n("Merge-ready"),
-    needsYou: n("Needs you"),
-    stuck: n("Stuck"),
-    failed: n("Failed"),
-    activeLanes: tickets.filter((t) => t.holdsLane).length,
-    cap
-  };
-}
-
-// src/scenarios/shell-fixtures.ts
-var T0 = Date.now();
-var minsAgo = (m) => new Date(T0 - m * 6e4).toISOString();
-function ticket(epicNumber, number, title, state, extra = {}) {
-  const live = ["Running", "Needs you", "PR open", "In review", "Merge-ready"].includes(state);
-  return {
-    id: `wedgey/orca-plugins#${number}`,
-    number,
-    title,
-    url: `https://github.com/wedgey/orca-plugins/issues/${number}`,
-    state,
-    profile: live ? { agent: "claude", model: "sonnet", effort: "medium" } : null,
-    planned: false,
-    retry: { count: 0, max: 1, firstProfile: null, firstError: null },
-    prs: [],
-    verdict: null,
-    blockers: [],
-    branch: null,
-    startedAt: live ? minsAgo(30) : null,
-    lastActivityAt: live ? minsAgo(2) : null,
-    error: null,
-    hasSession: live,
-    holdsLane: live,
-    question: null,
-    ...extra
-  };
-}
-function epic(number, title, tickets, extra = {}) {
-  return {
-    id: `wedgey/orca-plugins#${number}`,
-    title,
-    url: `https://github.com/wedgey/orca-plugins/issues/${number}`,
-    source: { kind: "github" },
-    counts: countEpic(tickets, 3),
-    startedAt: minsAgo(120),
-    startedBy: "start-epic",
-    hasOrchestrator: true,
-    end: "running",
-    mergeReadyPrs: [],
-    failed: null,
-    lastReadAt: minsAgo(1),
-    readError: null,
-    tickets,
-    ...extra
-  };
-}
-var asks = (text, m) => ({ text, askedAt: minsAgo(m), replySupported: true });
-var epicA = () => epic(1103, "Order history: list and detail", [
-  ticket(1103, 1104, "Order list", "Merged"),
-  ticket(1103, 1105, "Order details", "In review", { prs: [{ number: 31, url: "https://github.com/wedgey/orca-plugins/pull/31", state: "Open", checks: { done: 3, total: 3, failing: 0, running: false }, review: null }], verdict: { state: "changes requested", findings: 2 } }),
-  ticket(1103, 1107, "Empty and error states", "Needs you", { question: asks("Should an empty history show the Start epic button, or only a short line saying there is nothing yet?", 6) }),
-  ticket(1103, 1109, "Reorder from history", "Queued"),
-  ticket(1103, 1112, "Export to CSV", "Failed", { error: "check failed twice", retry: { count: 1, max: 1, firstProfile: null, firstError: "check failed" } })
-]);
-var epicB = () => epic(1140, "Cart undo changes", [
-  ticket(1140, 1141, "Invoice list", "Running"),
-  ticket(1140, 1142, "Payment methods", "Running"),
-  ticket(1140, 1143, "Receipts", "Queued")
-], { startedAt: minsAgo(40) });
-var loadingEpic = () => epic(1103, "wedgey/orca-plugins#1103", [], { lastReadAt: null, counts: countEpic([], 3) });
-var act = (type, epicId, ticketId, m, detail) => ({ type, epicId, ticketId, at: minsAgo(m), ...detail && { detail } });
-var id = (n) => `wedgey/orca-plugins#${n}`;
-var activity = () => [
-  act("Needs you", id(1103), id(1107), 6),
-  act("Reviewer verdict", id(1103), id(1105), 14, { verdict: { state: "changes requested", findings: 2 } }),
-  act("PR opened", id(1103), id(1105), 25, { pr: { number: 31, url: "https://github.com/wedgey/orca-plugins/pull/31" } }),
-  act("Merged", id(1103), id(1104), 61, { pr: { number: 30, url: "https://github.com/wedgey/orca-plugins/pull/30" } }),
-  act("Failed after retry", id(1103), id(1112), 90, { retry: { count: 1, max: 1 } }),
-  act("Lane started", id(1103), id(1105), 118),
-  act("Epic started", id(1103), null, 120)
-];
-var twoEpics = () => ({ epics: [epicB(), epicA()], activity: activity() });
-var oneEpic = () => ({ epics: [epicA()], activity: activity() });
-
 // src/scenarios/shell.ts
-var serve = (model) => ({ requests: { "epics.get": model } });
+var serve3 = (model) => ({ requests: { "epics.get": model } });
 var shell = {
-  "shell-two-epics": serve(twoEpics()),
-  "shell-second-epic-open": { ...serve(twoEpics()), persisted: { plugin: { "open-epics": { "wedgey/orca-plugins#1103": false, "wedgey/orca-plugins#1140": true } } } },
+  "shell-two-epics": serve3(twoEpics()),
+  "shell-second-epic-open": { ...serve3(twoEpics()), persisted: { plugin: { "open-epics": { "wedgey/orca-plugins#1103": false, "wedgey/orca-plugins#1140": true } } } },
   // shortcut: a check frame has no act, so keyboard focus is not drawn; the ring is host-drawn on the same frame, shot on the Mac.
-  "shell-focus-epic-row": { ...serve(twoEpics()), persisted: { plugin: { "open-epics": { "wedgey/orca-plugins#1103": false, "wedgey/orca-plugins#1140": true } } } },
-  "shell-first-load": serve({ epics: [loadingEpic()], activity: [] }),
-  "shell-one-epic": serve(oneEpic()),
-  "shell-narrow": serve(twoEpics()),
-  "lanes-tab": { ...serve(twoEpics()), persisted: { plugin: { tab: "lanes" } } },
-  "activity-tab": { ...serve(twoEpics()), persisted: { plugin: { tab: "activity" } } },
-  "shell-real-model": serve(model_dump_epic_11_default)
-};
-
-// src/scenarios/status-bar.ts
-function epicWith(number, total, merged, states = [], extra = {}) {
-  const base = number;
-  const all = [...states, ...Array(merged).fill("Merged")];
-  while (all.length < total) all.push("Queued");
-  const tickets = all.map(
-    (s, i) => ticket(number, base + i + 1, `Ticket ${i + 1}`, s, s === "Needs you" ? { question: { text: "Which way?", askedAt: "2026-12-06T10:00:00Z", replySupported: true } } : s === "Failed" ? { error: "check failed twice" } : {})
-  );
-  return epic(number, `Epic ${number}`, tickets, { counts: countEpic(tickets, 3), ...extra });
-}
-var one = (e) => ({ epics: [e], activity: [] });
-var two = (a, b) => ({ epics: [a, b], activity: [] });
-var serve2 = (m) => ({ requests: { "epics.get": m } });
-var statusBar = {
-  "status-single-accent": serve2(one(epicWith(1103, 9, 1, ["Running"]))),
-  "status-single-needs-you": serve2(one(epicWith(1103, 9, 1, ["Needs you"]))),
-  "status-single-failed": serve2(one(epicWith(1103, 9, 1, ["Failed"]))),
-  "status-single-merge-ready": serve2(one(epicWith(1103, 9, 7, ["Merge-ready"]))),
-  "status-single-done": serve2(one(epicWith(1103, 9, 9, [], { end: "done" }))),
-  "status-two-needs-you": serve2(two(epicWith(1103, 9, 1, ["Needs you"]), epicWith(1140, 3, 0, ["Running"]))),
-  "status-two-failed": serve2(two(epicWith(1103, 9, 1, ["Failed"]), epicWith(1140, 3, 0, ["Running"]))),
-  "status-two-accent": serve2(two(epicWith(1103, 9, 1, ["Running"]), epicWith(1140, 3, 1, ["Running"]))),
-  "status-two-done": serve2(two(epicWith(1103, 9, 9, [], { end: "done" }), epicWith(1140, 3, 3, [], { end: "done" }))),
-  "status-no-epic": serve2({ epics: [], activity: [] }),
-  "notification-needs-you": serve2(one(epicWith(1103, 9, 1, ["Needs you"]))),
-  "notification-failed": serve2(one(epicWith(1103, 9, 1, ["Failed"]))),
-  "notification-epic-done": serve2(one(epicWith(1103, 9, 9, [], { end: "done" })))
+  "shell-focus-epic-row": { ...serve3(twoEpics()), persisted: { plugin: { "open-epics": { "wedgey/orca-plugins#1103": false, "wedgey/orca-plugins#1140": true } } } },
+  "shell-first-load": serve3({ epics: [loadingEpic()], activity: [] }),
+  "shell-one-epic": serve3(oneEpic()),
+  "shell-narrow": serve3(twoEpics()),
+  "lanes-tab": { ...serve3(twoEpics()), persisted: { plugin: { tab: "lanes" } } },
+  "activity-tab": { ...serve3(twoEpics()), persisted: { plugin: { tab: "activity" } } },
+  "shell-real-model": serve3(model_dump_epic_11_default)
 };
 
 // src/scenarios/ticket-row.ts
@@ -462,7 +490,7 @@ var sonnet = profile("sonnet", "medium");
 var opus = profile("opus", "high");
 var haiku = profile("haiku", "low");
 var ok = (n) => ({ done: n, total: n, failing: 0, running: false });
-var pr = (number, state, checks, review = null) => ({ number, url: `https://github.com/wedgey/orca-plugins/pull/${number}`, state, checks, review });
+var pr2 = (number, state, checks, review = null) => ({ number, url: `https://github.com/wedgey/orca-plugins/pull/${number}`, state, checks, review });
 var idOf = (n) => `wedgey/orca-plugins#${n}`;
 var row = (n, title, state, extra) => ticket(11, n, title, state, { profile: opus, ...extra });
 var rows = {
@@ -471,30 +499,30 @@ var rows = {
   running: row(1106, "Order totals chart", "Running", { startedAt: mins(18), lastActivityAt: mins(1), branch: "wedgey/1106-order-totals" }),
   "retry-running": row(1112, "Seed data for e2e", "Running", { startedAt: mins(0), lastActivityAt: mins(0), branch: "wedgey/1112-seed-data", retry: { count: 1, max: 1, firstProfile: sonnet, firstError: "Seed script times out after 120 s on the CI runner." } }),
   "needs-you": row(1107, "Empty and error states", "Needs you", { profile: sonnet, question: { text: "Which empty state?", askedAt: mins(6), replySupported: true } }),
-  "pr-open": row(1114, "Route and nav entry", "PR open", { profile: haiku, prs: [pr(1115, "Open", { done: 0, total: 8, failing: 0, running: true })] }),
-  "in-review-two-prs": row(1105, "Order details", "In review", { profile: sonnet, branch: "wedgey/1105-order-detail", verdict: { state: "changes requested", findings: 2 }, prs: [pr(1118, "Merged", ok(6), "Approved"), pr(1111, "Open", ok(12), "Changes requested")] }),
-  "checks-failing": row(1105, "Order details", "PR open", { profile: sonnet, branch: "wedgey/1105-order-detail", prs: [pr(1111, "Open", { done: 9, total: 12, failing: 1, running: true })] }),
-  "review-required": row(1114, "Route and nav entry", "In review", { profile: haiku, verdict: { state: "reviewing", findings: null }, prs: [pr(1115, "Open", ok(8), "Review required")] }),
-  "merge-ready": row(1114, "Route and nav entry", "Merge-ready", { profile: haiku, verdict: { state: "approved", findings: null }, prs: [pr(1115, "Open", ok(8), "Approved")] }),
-  merged: row(1104, "Order list page", "Merged", { profile: sonnet, lastActivityAt: mins(41), prs: [pr(1110, "Merged", ok(14), "Approved")] }),
-  failed: row(1112, "Seed data for e2e", "Failed", { hasSession: true, branch: "wedgey/1112-seed-data", error: "Seed script times out after 120 s on the CI runner.", retry: { count: 1, max: 1, firstProfile: sonnet, firstError: null }, prs: [pr(1117, "Draft", { done: 3, total: 5, failing: 2, running: false })] }),
+  "pr-open": row(1114, "Route and nav entry", "PR open", { profile: haiku, prs: [pr2(1115, "Open", { done: 0, total: 8, failing: 0, running: true })] }),
+  "in-review-two-prs": row(1105, "Order details", "In review", { profile: sonnet, branch: "wedgey/1105-order-detail", verdict: { state: "changes requested", findings: 2 }, prs: [pr2(1118, "Merged", ok(6), "Approved"), pr2(1111, "Open", ok(12), "Changes requested")] }),
+  "checks-failing": row(1105, "Order details", "PR open", { profile: sonnet, branch: "wedgey/1105-order-detail", prs: [pr2(1111, "Open", { done: 9, total: 12, failing: 1, running: true })] }),
+  "review-required": row(1114, "Route and nav entry", "In review", { profile: haiku, verdict: { state: "reviewing", findings: null }, prs: [pr2(1115, "Open", ok(8), "Review required")] }),
+  "merge-ready": row(1114, "Route and nav entry", "Merge-ready", { profile: haiku, verdict: { state: "approved", findings: null }, prs: [pr2(1115, "Open", ok(8), "Approved")] }),
+  merged: row(1104, "Order list page", "Merged", { profile: sonnet, lastActivityAt: mins(41), prs: [pr2(1110, "Merged", ok(14), "Approved")] }),
+  failed: row(1112, "Seed data for e2e", "Failed", { hasSession: true, branch: "wedgey/1112-seed-data", error: "Seed script times out after 120 s on the CI runner.", retry: { count: 1, max: 1, firstProfile: sonnet, firstError: null }, prs: [pr2(1117, "Draft", { done: 3, total: 5, failing: 2, running: false })] }),
   stuck: row(1106, "Order totals chart", "Stuck", { hasSession: true, startedAt: mins(52), lastActivityAt: mins(34), branch: "wedgey/1106-order-totals" })
 };
 var epicWith2 = (tickets) => epic(11, "Order history: list and detail", tickets, { counts: countEpic(tickets, 3) });
-var serve3 = (tickets, open) => ({
+var serve4 = (tickets, open2) => ({
   requests: { "epics.get": { epics: [epicWith2(tickets)], activity: [] } },
-  persisted: { plugin: { "open-tickets": Object.fromEntries(tickets.map((t) => [t.id, open])) } }
+  persisted: { plugin: { "open-tickets": Object.fromEntries(tickets.map((t) => [t.id, open2])) } }
 });
 var endToEnd = row(1113, "End-to-end spec", "Blocked", { profile: null, blockers: [idOf(1107), idOf(1108)] });
 var strip = [rows.merged, rows["in-review-two-prs"], rows.running, rows["needs-you"], rows.blocked, rows.queued, rows.failed, endToEnd, { ...rows["merge-ready"], holdsLane: false }];
 var ticketRow = {
-  ...Object.fromEntries(Object.entries(rows).flatMap(([name, t]) => [[`row-${name}`, serve3([t], true)], [`row-${name}-folded`, serve3([t], false)]])),
-  "row-folded-350": serve3(strip, false),
-  "row-folded-220": serve3(strip, false)
+  ...Object.fromEntries(Object.entries(rows).flatMap(([name, t]) => [[`row-${name}`, serve4([t], true)], [`row-${name}-folded`, serve4([t], false)]])),
+  "row-folded-350": serve4(strip, false),
+  "row-folded-220": serve4(strip, false)
 };
 
 // src/panel.check.ts
-var panel_check_default = defineCheck({ ...empty, ...shell, ...statusBar, ...ticketRow });
+var panel_check_default = defineCheck({ ...empty, ...epicEnd, ...shell, ...statusBar, ...ticketRow });
 export {
   panel_check_default as default
 };
