@@ -4,6 +4,7 @@ import os from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, it } from 'node:test'
 import type { OrcaWorkerApi } from 'orca/worker'
+import { uninstallOnSshHost } from '../src/core/ssh.ts'
 import activate, { deactivate } from '../src/worker/main.ts'
 
 type ActionResult = { ok: boolean; message: string }
@@ -55,7 +56,7 @@ beforeEach(() => {
   // Fake ssh: logs its target, swallows the script, and fails for the "offline" target.
   writeFileSync(
     join(bin, 'ssh'),
-    `#!/bin/sh\ncat >/dev/null\nfor a; do [ "$a" = node ] && break; p="$a"; done\necho "$p" >> "${sshLog()}"\n[ "$p" = offline ] && { echo "connect timed out" >&2; exit 255; }\nexit 0\n`,
+    `#!/bin/sh\ncat >/dev/null\nfor a; do [ "$a" = node ] && break; p="$a"; done\necho "$p" >> "${sshLog()}"\n[ "$p" = offline ] && { echo "connect timed out" >&2; exit 255; }\n[ "$p" = hang ] && exec sleep 5\nexit 0\n`,
   )
   chmodSync(join(bin, 'ssh'), 0o755)
   process.env.HOME = tmp
@@ -87,7 +88,7 @@ describe('uninstall.all', () => {
     assert.equal(res.ok, true)
     assert.deepEqual(readFileSync(sshLog(), 'utf8').trim().split('\n').sort(), ['box', 'hooks'])
     assert.equal(existsSync(root()), false)
-    assert.match(res.message, /box/)
+    assert.match(res.message, /Also uninstalled from (box, hooks|hooks, box)\./)
   })
 
   it('uninstalls everywhere it can and reports the hosts it could not reach', async () => {
@@ -101,7 +102,26 @@ describe('uninstall.all', () => {
     assert.equal(res.ok, false)
     assert.deepEqual(readFileSync(sshLog(), 'utf8').trim().split('\n').sort(), ['box', 'offline'])
     assert.equal(existsSync(root()), false)
-    assert.match(res.message, /box/)
-    assert.match(res.message, /offline: connect timed out/)
+    assert.match(res.message, /Also uninstalled from box\./)
+    assert.match(res.message, /Could not uninstall from offline: connect timed out/)
+  })
+
+  it('still uninstalls from the hosts when a local step fails', async () => {
+    mkdirSync(join(tmp, '.claude'))
+    writeFileSync(join(tmp, '.claude', 'settings.json'), '[]')
+    await startWorker([{ id: 'ssh:box', name: 'box', sshTarget: 'box', remotePort: 0, enabled: false, remoteSetupAt: 1 }])
+
+    const res = (await rpc.get('uninstall.all')!(undefined, {})) as ActionResult
+
+    assert.equal(res.ok, false)
+    assert.deepEqual(readFileSync(sshLog(), 'utf8').trim().split('\n'), ['box'])
+    assert.match(res.message, /Local uninstall failed: .*is not a JSON object/)
+    assert.match(res.message, /Also uninstalled from box\./)
+  })
+
+  it('gives up on a host that does not answer in time', async () => {
+    const res = await uninstallOnSshHost('hang', 200)
+
+    assert.deepEqual(res, { ok: false, error: 'timed out after 0.2s' })
   })
 })
