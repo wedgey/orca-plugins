@@ -156,10 +156,10 @@ function ReadError({ epics, now }) {
   const source = failing[0].readError?.source === "orca" ? "Orca" : "GitHub";
   const reads = failing.map((e) => e.lastReadAt).filter((t) => t !== null).sort();
   const age = reads.length ? ` Showing data from ${ago(reads[0], now)} ago.` : "";
-  return /* @__PURE__ */ jsxs2(Callout, { tone: "warning", icon: "warning", children: [
+  return /* @__PURE__ */ jsx2(Callout, { tone: "warning", icon: "warning", children: /* @__PURE__ */ jsxs2(Stack2, { gap: "xs", children: [
     /* @__PURE__ */ jsx2(Text2, { size: "xs", children: `Couldn't reach ${source}.${age}` }),
     /* @__PURE__ */ jsx2(Button, { size: "xs", variant: "outline", onPress: () => void tryAgain(), children: "Try again" })
-  ] });
+  ] }) });
 }
 
 // src/panel/start-epic.tsx

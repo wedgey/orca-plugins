@@ -83,8 +83,10 @@ export function ReadError({ epics, now }: { epics: Epic[]; now: number }) {
   const age = reads.length ? ` Showing data from ${ago(reads[0], now)} ago.` : ''
   return (
     <Callout tone="warning" icon="warning">
-      <Text size="xs">{`Couldn't reach ${source}.${age}`}</Text>
-      <Button size="xs" variant="outline" onPress={() => void tryAgain()}>Try again</Button>
+      <Stack gap="xs">
+        <Text size="xs">{`Couldn't reach ${source}.${age}`}</Text>
+        <Button size="xs" variant="outline" onPress={() => void tryAgain()}>Try again</Button>
+      </Stack>
     </Callout>
   )
 }

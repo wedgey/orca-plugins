@@ -23,7 +23,8 @@ test('all merged: a success Callout, Remove from panel and its helper', async ()
 test('merge-ready: one Link per PR, PR number then ticket number, to the PR url', async () => {
   const view = await mount(panel, { host: served(model(mergeReady())) })
   assert.deepEqual(['tone', 'icon'].map((k) => view.find({ type: 'Callout' })!.props[k]), ['neutral', 'info'])
-  assert.ok(view.find({ type: 'Callout', text: /#1103 is ready to merge\. Merge the 2 PRs and the orchestrator closes the epic\./ }))
+  assert.ok(view.find({ type: 'Callout', text: /ready to merge/ }) && !view.find({ type: 'Callout', text: /ready to merge/ })!.props.title, 'the sentence is body text')
+  assert.ok(view.find({ type: 'Text', text: '#1103 is ready to merge. Merge the 2 PRs and the orchestrator closes the epic.' }))
   const link = view.find({ type: 'Link', text: 'PR #1111 · #1105' })
   assert.ok(link && view.find({ type: 'Link', text: 'PR #1110 · #1104' }))
   assert.equal(JSON.stringify(view.tree()).includes('https://github.com/wedgey/orca-plugins/pull/1111'), true)
@@ -89,6 +90,7 @@ test('a done epic folds under a running one with " · done", and opens to its Ca
 test('an ended epic folds as " · ended", on the Lanes tab too', async () => {
   const view = await mount(panel, { host: served(model(epicA(), endedB())), persisted: { plugin: { tab: 'lanes' } } })
   assert.ok(view.find({ type: 'Text', text: '#1140 Cart undo changes · ended' }))
+  assert.ok(view.find({ type: 'Text', text: '2 of 3 merged' }) && !view.find({ type: 'Text', text: /#1140.*lanes active|^2 of 3 merged · / }), 'no lanes line for a finished epic')
   await view.unmount()
 })
 
@@ -116,8 +118,9 @@ test('read error: the age comes from the last good read, rows keep their times, 
   assert.deepEqual(view.errors, [])
   const c = view.find({ type: 'Callout', text: /Couldn't reach GitHub\. Showing data from 4 min ago\./ })!
   assert.ok(c)
+  assert.ok(!c.props.title && view.find({ type: 'Text', text: "Couldn't reach GitHub. Showing data from 4 min ago." }), 'the sentence is body text')
   assert.deepEqual([c.props.tone, c.props.icon], ['warning', 'warning'])
-  assert.ok(view.find({ text: /asked 6 min/ }) ?? view.find({ text: /last activity/ }), 'rows keep their times')
+  assert.ok(view.find({ text: /asked 6 min/ }), 'rows keep the asked time')
   await view.press({ type: 'Button', text: 'Try again' })
   assert.equal(calls.length, 1)
   assert.equal(view.find({ type: 'Button', text: 'Try again' }), null)
@@ -145,5 +148,13 @@ test('a failed Open lane session inside the end Callout shows its reason as text
   await view.press({ type: 'Link', text: 'Open lane session' })
   assert.ok(view.find({ type: 'Text', text: 'That lane session has ended.' }))
   assert.equal(view.findAll({ type: 'Callout' }).length, before)
+  await view.unmount()
+})
+
+test('a failed press shows its reason only where it was pressed', async () => {
+  const id = endedFailed().failed!.ticketId
+  const view = await mount(panel, { host: served(model(endedFailed()), { 'session.open': { opened: false, reason: 'That lane session has ended.' } }), persisted: { plugin: { 'open-tickets': { [id]: true } } } })
+  await view.press({ type: 'Link', text: 'Open lane session' })
+  assert.equal(view.findAll({ type: 'Text', text: 'That lane session has ended.' }).length, 1)
   await view.unmount()
 })

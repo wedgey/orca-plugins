@@ -217,3 +217,11 @@ test('the ticket verdict is the open PR\'s, not an older merged PR\'s', () => {
   const fresh = build(null, ticket({ prs: [pr({ number: 12 }), merged] })).tickets[0]
   assert.equal(fresh.verdict, null, 'a new PR the reviewer has not read yet has no verdict')
 })
+
+test('the verdict follows the newest PR that is not Closed, as the lane state does', () => {
+  const merged = pr({ number: 9, state: 'Merged', verdict: { state: 'approved', findings: null } })
+  const closed = pr({ number: 12, state: 'Closed', verdict: { state: 'changes requested', findings: 3 } })
+  assert.deepEqual(build(null, ticket({ prs: [closed, merged] })).tickets[0].verdict, merged.verdict)
+  const open = pr({ number: 7, verdict: { state: 'changes requested', findings: 2 } })
+  assert.deepEqual(build(null, ticket({ prs: [merged, open] })).tickets[0].verdict, merged.verdict)
+})
