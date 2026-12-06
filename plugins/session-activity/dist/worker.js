@@ -885,7 +885,7 @@ async function syncSkill(host, home, text = SKILL_MD, env = process.env) {
     const current = existsSync(file) ? readFileSync(file, "utf8") : null;
     if (current !== text) {
       const stored = await host.storage.get(HASH_KEY);
-      const foreign = current === null ? stored == null && existsSync(dir) && readdirSync(dir).some((f) => f !== "SKILL.md.tmp") : sha(current) !== stored;
+      const foreign = current === null ? stored == null && existsSync(dir) && readdirSync(dir).some((f) => f !== "SKILL.md.tmp" && !f.startsWith(".")) : sha(current) !== stored;
       if (foreign) {
         host.log(`run-epic skill: ${dir} is not the copy this plugin wrote, so it stays as it is`);
         return;

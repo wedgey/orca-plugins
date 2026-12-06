@@ -17,7 +17,7 @@ export async function deactivate(): Promise<void> {
   if (!skill) return
   const { installing, log } = skill
   skill = undefined
-  // Orca has no uninstall hook for workers, so the skill lives only while the worker runs.
+  // Orca has no uninstall hook for workers, so deactivate removes the skill.
   await installing
   removeSkill({ log })
 }

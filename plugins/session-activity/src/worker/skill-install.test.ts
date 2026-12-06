@@ -200,6 +200,16 @@ test('remove keeps an agent link named run-epic that points at another skill', a
   assert.equal(existsSync(skillDir(home)), false)
 })
 
+test('a folder that holds only dotfiles and no stored hash still gets the skill', async () => {
+  const home = newHome()
+  mkdirSync(skillDir(home), { recursive: true })
+  writeFileSync(join(skillDir(home), '.DS_Store'), '')
+  const { host, logs } = fakeHost()
+  await syncSkill(host, home, SKILL_MD, noEnv)
+  assert.equal(readFileSync(skillFile(home), 'utf8'), SKILL_MD)
+  assert.deepEqual(logs, [])
+})
+
 test('remove with nothing installed does nothing', () => {
   const { host, logs } = fakeHost()
   removeSkill(host, newHome('.claude'), SKILL_MD, noEnv)
