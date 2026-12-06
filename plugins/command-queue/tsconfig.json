@@ -10,5 +10,5 @@
     "types": ["node"]
   },
   "include": ["src/core", "src/cli", "test", "scripts"],
-  "exclude": ["test/worker.test.ts"]
+  "exclude": ["test/worker.test.ts", "test/uninstall-all.test.ts"]
 }
