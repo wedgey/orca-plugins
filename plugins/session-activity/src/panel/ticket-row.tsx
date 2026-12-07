@@ -1,4 +1,4 @@
-import { Badge, Box, Collapsible, KeyValue, Link, Row, Stack, Text, read } from 'orca'
+import { Badge, Box, Collapsible, KeyValue, Link, Row, Stack, Text, read, update } from 'orca'
 import type { Epic, Ticket } from '../model/types'
 import type { TicketRowProps } from './seams'
 import { LaneLink } from './lane-link'
@@ -6,24 +6,22 @@ import { ReplyBox } from './reply-box'
 import { currentOf, modeOf } from './reply-box/derive'
 import { repliesAtom } from './reply-box/state'
 import { ago, numberOf, stateTone } from './shell-derive'
-import { detailItems, foldedLine, hiddenWhenOpen, issueUrl, prFacts } from './ticket-row/derive'
+import { detailItems, foldedLine, issueUrl } from './ticket-row/derive'
+import { PrParts } from './pr-parts'
+import { openDetailsAtom } from './shell-state'
 
 /** Beside the description a Badge needs this much room; under it the Row wraps and the Badge drops below. */
 const TITLE_MIN_WIDTH = 180
 // width 0% keeps a long title from sizing the Box: without it the title's full length decides the wrap and the Badge drops at any width.
 const TITLE_BASIS = '0%'
 
-function PrLines({ ticket }: { ticket: Ticket }) {
+/** "Issue", then each PR newest first with its facts. */
+function LinksRow({ ticket }: { ticket: Ticket }) {
   return (
-    <>
-      {ticket.prs.map((pr) => (
-        <Row key={pr.number} gap="xs" align="center" wrap>
-          <Text muted size="xs">PR</Text>
-          <Link href={pr.url}>{`#${pr.number}`}</Link>
-          <Text size="xs">{prFacts(pr)}</Text>
-        </Row>
-      ))}
-    </>
+    <Row gap="sm" align="center" wrap>
+      <Link href={ticket.url}>Issue</Link>
+      {ticket.prs.map((pr) => <PrParts key={pr.number} pr={pr} />)}
+    </Row>
   )
 }
 
@@ -37,7 +35,7 @@ function Blockers({ ticket, epic }: { ticket: Ticket; epic: Epic }) {
   )
 }
 
-/** The open row. Its order never moves: id, PRs, blockers, note, KeyValue, error and link, then (#14) the reply. */
+/** The open row. Its order never moves: links, blockers, note, error and lane link, the reply, then Details. */
 function Detail({ ticket, epic, now }: { ticket: Ticket; epic: Epic; now: number }) {
   const rec = read(repliesAtom)[ticket.id]
   const items = detailItems(ticket, epic, now)
@@ -48,38 +46,37 @@ function Detail({ ticket, epic, now }: { ticket: Ticket; epic: Epic; now: number
     items.splice(at < 0 ? items.length : at, 0, sent)
   }
   const note = ticket.state !== 'Failed' ? ticket.retry.firstError : null
+  const details = read(openDetailsAtom)[ticket.id] ?? false
   return (
     <Stack gap="sm">
-      <Row gap="sm" align="center" wrap>
-        <Badge tone={stateTone(ticket.state)}>{ticket.state}</Badge>
-        <Link href={ticket.url}>{`#${ticket.number} on GitHub`}</Link>
-      </Row>
-      <PrLines ticket={ticket} />
+      <LinksRow ticket={ticket} />
       <Blockers ticket={ticket} epic={epic} />
       {note && <Text size="xs">{`First try failed: ${note}`}</Text>}
-      {items.length > 0 && <KeyValue label={`Ticket #${ticket.number}`} items={items} />}
       {ticket.state === 'Failed' && ticket.error && <Text size="xs" tone="danger">{ticket.error}</Text>}
       {(ticket.state === 'Failed' || ticket.state === 'Stuck') && ticket.hasSession && <LaneLink ticketId={ticket.id} place="row" />}
       <ReplyBox ticket={ticket} epic={epic} now={now} />
+      {items.length > 0 && (
+        <Collapsible title="Details" open={details} onChange={(o) => update(openDetailsAtom, (m) => ({ ...m, [ticket.id]: o }))}>
+          <KeyValue label={`Ticket #${ticket.number}`} items={items} />
+        </Collapsible>
+      )}
     </Stack>
   )
 }
 
 export function TicketRow({ ticket, epic, open, onOpenChange, now }: TicketRowProps) {
   const line = foldedLine(ticket, now)
-  const description = open && hiddenWhenOpen(ticket) ? undefined : line ?? undefined
   return (
     <Row gap="sm" align="start" wrap>
       <Box grow width={TITLE_BASIS} minWidth={TITLE_MIN_WIDTH}>
-        <Collapsible title={`#${ticket.number} ${ticket.title}`} description={description} open={open} onChange={onOpenChange}>
+        <Collapsible title={`#${ticket.number} ${ticket.title}`} description={line ?? undefined} open={open} onChange={onOpenChange}>
           <Detail ticket={ticket} epic={epic} now={now} />
         </Collapsible>
       </Box>
-      {!open && (
-        <Box paddingY="sm">
-          <Badge tone={stateTone(ticket.state)}>{ticket.state}</Badge>
-        </Box>
-      )}
+      {/* shortcut: at 220 the Row wraps the Badge under the open body, not to line 2; fine once a host Collapsible takes a trailing slot. */}
+      <Box paddingY="sm">
+        <Badge tone={stateTone(ticket.state)}>{ticket.state}</Badge>
+      </Box>
     </Row>
   )
 }

@@ -1,6 +1,6 @@
 import { assert, test } from 'orca/testing'
 import type { ActivityEvent, Epic, Ticket } from '../model/types'
-import { ago, askedLine, callouts, clamp, epicTitle, eventLine, lanesOf, laneStateLine, profileLine, totals } from './shell-derive'
+import { ago, askedLine, callouts, clamp, epicTitle, eventLine, foldedAsks, lanesInUse, lanesOf, laneLine, profileLine, totals } from './shell-derive'
 
 const NOW = Date.parse('2026-12-06T12:00:00Z')
 const min = (n: number) => new Date(NOW - n * 60_000).toISOString()
@@ -63,23 +63,45 @@ test('profile line names the agent, model and effort', () => {
   assert.equal(profileLine(null), undefined)
 })
 
-test('lane state line follows the ticket', () => {
-  assert.equal(laneStateLine(ticket(1, { state: 'Needs you' }), NOW), 'keeps its lane while it waits')
-  assert.equal(
-    laneStateLine(ticket(1, { verdict: { state: 'changes requested', findings: 2 } }), NOW),
-    'fixing 2 review comments'
-  )
-  assert.equal(laneStateLine(ticket(1, { verdict: { state: 'changes requested', findings: 1 } }), NOW), 'fixing 1 review comment')
-  assert.equal(laneStateLine(ticket(1, { lastActivityAt: min(1) }), NOW), 'last activity 1 min ago')
-  assert.equal(laneStateLine(ticket(1), NOW), null)
+test('lane line 2: the ask, else last activity, warning from 30 min', () => {
+  assert.deepEqual(laneLine(ticket(1, { state: 'Needs you', lastActivityAt: min(40) }), NOW), { text: 'keeps its lane while it waits', tone: undefined })
+  assert.deepEqual(laneLine(ticket(1, { lastActivityAt: min(1) }), NOW), { text: 'last activity 1 min ago', tone: undefined })
+  assert.deepEqual(laneLine(ticket(1, { lastActivityAt: min(29) }), NOW), { text: 'last activity 29 min ago', tone: undefined })
+  assert.deepEqual(laneLine(ticket(1, { state: 'Stuck', lastActivityAt: min(34) }), NOW), { text: 'last activity 34 min ago', tone: 'warning' })
+  assert.equal(laneLine(ticket(1), NOW), null)
+})
+
+test('lanes in use add up across epics against one cap', () => {
+  const e = (active: number, cap: number) => ({ ...epic(1, []), counts: { ...epic(1, []).counts, activeLanes: active, cap } })
+  assert.equal(lanesInUse([e(2, 3), e(1, 3)]), '3 of 3 lanes in use')
+  assert.equal(lanesInUse([e(0, 3)]), '0 of 3 lanes in use')
+})
+
+test('the needs-you chip counts asks no open row shows', () => {
+  const ask = (n: number) => ticket(n, { state: 'Needs you' })
+  const a = epic(10, [ask(1), ticket(2)])
+  const b = epic(20, [ask(3)])
+  assert.equal(foldedAsks([a], {}, {}), 1, 'a folded row')
+  assert.equal(foldedAsks([a], { 'a/b#1': true }, {}), 0, 'its row is open')
+  assert.equal(foldedAsks([a, b], { 'a/b#1': true, 'a/b#3': true }, {}), 1, 'the second group is folded by default')
+  assert.equal(foldedAsks([a, b], { 'a/b#1': true, 'a/b#3': true }, { 'a/b#20': true }), 0)
+  assert.equal(foldedAsks([a, b], { 'a/b#1': true, 'a/b#3': true }, { 'a/b#10': false, 'a/b#20': true }), 1, 'the first group closed')
 })
 
 test('event lines read the detail kept with the event, not the ticket now', () => {
-  const ev = (type: ActivityEvent['type'], detail?: ActivityEvent['detail']): ActivityEvent => ({ type, epicId: 'a/b#10', ticketId: 'a/b#1', at: min(1), detail })
-  assert.equal(eventLine(ev('Reviewer verdict', { verdict: { state: 'approved', findings: 0 } })).title, 'Reviewer: Approved')
-  assert.equal(eventLine(ev('Reviewer verdict', { verdict: { state: 'changes requested', findings: 2 } })).title, 'Changes requested (2)')
-  assert.equal(eventLine(ev('Reviewer verdict', { verdict: { state: 'reviewing', findings: null } })).title, 'Reviewer: Reviewing')
-  assert.equal(eventLine(ev('Failed after retry', { retry: { count: 1, max: 2 } })).title, 'Failed after Retry 1 of 2')
-  assert.deepEqual(eventLine(ev('PR opened', { pr: { number: 9, url: 'p' } })), { title: 'PR opened', icon: 'branch', pr: { number: 9, url: 'p' } })
-  assert.equal(eventLine(ev('Needs you')).icon, 'warning')
+  const ev = (type: ActivityEvent['type'], detail?: ActivityEvent['detail'], ticketId: string | null = 'a/b#7'): ActivityEvent => ({ type, epicId: 'a/b#10', ticketId, at: min(1), detail })
+  assert.equal(eventLine(ev('Reviewer verdict', { verdict: { state: 'approved', findings: 0 } })), '#7 Reviewer: Approved')
+  assert.equal(eventLine(ev('Reviewer verdict', { verdict: { state: 'changes requested', findings: 2 } })), '#7 Reviewer: Changes requested (2)')
+  assert.equal(eventLine(ev('Reviewer verdict', { verdict: { state: 'reviewing', findings: null } })), '#7 Reviewer: Reviewing')
+  assert.equal(eventLine(ev('Reviewer verdict')), '#7 Reviewer: Reviewing')
+  assert.equal(eventLine(ev('Failed after retry', { retry: { count: 1, max: 2 } })), '#7 Failed after Retry 1 of 2')
+  assert.equal(eventLine(ev('Failed after retry')), '#7 Failed after Retry 1 of 1')
+  assert.equal(eventLine(ev('PR opened', { pr: { number: 9, url: 'p' } })), 'PR #9 opened for #7')
+  assert.equal(eventLine(ev('PR opened')), '#7 PR opened')
+  assert.equal(eventLine(ev('Merged', { pr: { number: 9, url: 'p' } })), '#7 Merged (PR #9)')
+  assert.equal(eventLine(ev('Merged')), '#7 Merged')
+  assert.equal(eventLine(ev('Needs you')), '#7 needs you')
+  assert.equal(eventLine(ev('Lane started')), '#7 Lane started')
+  assert.equal(eventLine(ev('Epic started', undefined, null)), 'Epic #10 started')
+  assert.equal(eventLine(ev('Lane started', undefined, null)), 'Lane started', 'no ticket, no id')
 })

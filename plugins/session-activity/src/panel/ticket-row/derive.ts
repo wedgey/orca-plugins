@@ -1,5 +1,5 @@
 // Pure reads of one ticket for the row: every line the row draws is a unit test here.
-import type { KeyValueItem } from 'orca'
+import type { KeyValueItem, Tone } from 'orca'
 import type { Epic, PullRequest, Ticket } from '../../model/types'
 import { ago, numberOf, profileLine } from '../shell-derive'
 
@@ -29,8 +29,17 @@ export function checksText(pr: PullRequest): string | null {
   return running ? 'Checks running' : `Checks ${done}/${total}`
 }
 
-/** The text after "PR #n": "· Open · Checks 12/12 · Changes requested". */
-export const prFacts = (pr: PullRequest): string => `· ${[pr.state, checksText(pr), pr.review].filter(Boolean).join(' · ')}`
+/** The links row after "PR #n": state, checks, the failing checks in danger, the review. */
+export function prSegments(pr: PullRequest): { text: string; tone?: Tone }[] {
+  const { done, total, failing, running } = pr.checks
+  const checks = total === 0 && !running ? null : running && failing === 0 ? 'Checks running' : `Checks ${done}/${total}`
+  return [
+    { text: pr.state },
+    ...(checks ? [{ text: checks }] : []),
+    ...(failing > 0 ? [{ text: `${failing} ${failing === 1 ? 'check' : 'checks'} failing`, tone: 'danger' as const }] : []),
+    ...(pr.review ? [{ text: pr.review }] : [])
+  ]
+}
 
 /** One line of state under the title. Null draws no description. */
 export function foldedLine(t: Ticket, now: number): string | null {
@@ -64,9 +73,6 @@ export function foldedLine(t: Ticket, now: number): string | null {
       return t.lastActivityAt ? `No activity for ${ago(t.lastActivityAt, now)}` : null
   }
 }
-
-/** An open row hides the line its detail already repeats (L5 draws it for #1105 in review and #1112 failed). */
-export const hiddenWhenOpen = (t: Ticket): boolean => t.state === 'Failed' || (t.state === 'In review' && reviewState(t) === 'changes requested')
 
 function laneValue(t: Ticket): string | null {
   switch (t.state) {
