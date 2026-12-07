@@ -49,7 +49,7 @@ export function laneState({ ticket, task, tries, live, needsYou, idleMs }: LaneI
 }
 
 /** The fresh reviewer's verdict wins over GitHub's review decision; a PR with no checks counts as passing. */
-function reviewState(pr: TrackerPr): LaneState {
+export function reviewState(pr: TrackerPr): LaneState {
   const approved = pr.verdict ? pr.verdict.state === 'approved' : pr.review === 'Approved'
   const green = pr.checks.failing === 0 && !pr.checks.running
   if (approved && green) return 'Merge-ready'
@@ -61,7 +61,7 @@ function reviewState(pr: TrackerPr): LaneState {
 export const currentAsks = (run: OrcaRunState, worker: OrcaWorker) =>
   run.asks.filter((a) => a.dispatchId === worker.dispatchId).sort((a, b) => b.at.localeCompare(a.at))
 
-function questionOf(run: OrcaRunState, worker: OrcaWorker): Question | null {
+export function questionOf(run: OrcaRunState, worker: OrcaWorker): Question | null {
   const mine = currentAsks(run, worker)
   if (worker.attention.includes('input')) {
     const q = mine.find((a) => a.kind === 'question')

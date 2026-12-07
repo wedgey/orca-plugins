@@ -1,6 +1,6 @@
 import { assert, test } from 'orca/testing'
-import { fakeCli, fixture } from './fixtures'
-import { EPIC_QUERY, gitHub, parseEpic, parseGitHubIssue, verdictOf } from './github'
+import { fakeCli, fixture, issueAnswer } from './fixtures'
+import { EPIC_QUERY, gitHub, ISSUE_QUERY, parseEpic, parseGitHubIssue, parseIssue, verdictOf } from './github'
 
 test('parses an issue URL and an owner/repo#n id to the same epic', () => {
   const want = { owner: 'wedgey', repo: 'orca-plugins', n: 11, id: 'wedgey/orca-plugins#11', url: 'https://github.com/wedgey/orca-plugins/issues/11' }
@@ -74,4 +74,27 @@ test('repoOfProject reads owner/repo from an Orca github.com project id only', (
   const tm = gitHub(fakeCli({}))
   assert.equal(tm.repoOfProject('github:wedgey/contexory'), 'wedgey/contexory')
   for (const id of ['github:ghe.example.com/acme/app', 'git:example.com/acme/app', 'repo:abc', '']) assert.equal(tm.repoOfProject(id), null, id)
+})
+
+test('an issue started on its own reads its open state and its PRs, newest first, with the epic read\'s PR shape', async () => {
+  const cli = fakeCli({ 'gh api graphql': issueAnswer(3) })
+  const issue = await gitHub(cli).issue('acme/app#3')
+  assert.deepEqual(cli.calls[0].slice(4), [`query=${ISSUE_QUERY}`, '-f', 'owner=acme', '-f', 'repo=app', '-F', 'n=3'])
+  assert.equal(issue.id, 'acme/app#3')
+  assert.equal(issue.open, true)
+  assert.deepEqual(issue.prs.map((p) => p.state), parseEpic(fixture('gh-epic-handwritten.json')).tickets[2].prs.map((p) => p.state))
+  assert.equal(parseIssue(issueAnswer(1, { state: 'CLOSED' }) as any).open, false)
+  assert.throws(() => parseIssue({ errors: [{ message: 'Could not resolve' }] }), /Could not resolve/)
+  assert.throws(() => parseIssue({ data: { repository: { issue: null } } }), /not found/)
+  await assert.rejects(gitHub(cli).issue('#3'), /Not a GitHub issue/)
+})
+
+test('openIssues lists only issues without sub-issues; an error answer throws', async () => {
+  const nodes = [
+    { number: 11, title: 'Epic', url: 'https://github.com/Wedgey/orca-plugins/issues/11', subIssuesSummary: { total: 9 } },
+    { number: 30, title: 'Plain', url: 'https://github.com/Wedgey/orca-plugins/issues/30', subIssuesSummary: { total: 0 } }
+  ]
+  const tm = gitHub(fakeCli({ 'gh api graphql': { data: { repository: { issues: { nodes } } } } }))
+  assert.deepEqual(await tm.openIssues('Wedgey/orca-plugins'), [{ id: 'wedgey/orca-plugins#30', title: 'Plain' }])
+  await assert.rejects(gitHub(fakeCli({ 'gh api graphql': { errors: [{ message: 'boom' }] } })).openIssues('a/b'), /boom/)
 })

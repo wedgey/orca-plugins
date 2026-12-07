@@ -19,7 +19,7 @@ const rec = (t: Ticket, status: ReplyRecord['status'], text: string): Record<str
   [t.id]: { status, text, at: Date.now(), askedAt: t.question?.askedAt ?? '' }
 })
 const serve = (t: Ticket, status?: ReplyRecord['status'], text = ''): CheckScenario => ({
-  requests: { 'epics.get': { epics: [epicWith([t])], activity: [] } },
+  requests: { 'epics.get': { epics: [epicWith([t])], runs: [], lanes: { inUse: 0, cap: 3 }, activity: [] } },
   ...open(t, status ? rec(t, status, text) : {})
 })
 
@@ -36,7 +36,7 @@ const other = (): CheckScenario => {
   const a = epic(1103, 'Order history: list and detail', [mine, failed], { counts: countEpic([mine, failed], 3) })
   const b = epic(1140, 'Cart undo changes', [theirs], { startedAt: epicB().startedAt, counts: countEpic([theirs], 3) })
   return {
-    requests: { 'epics.get': { epics: [b, a], activity: [] } },
+    requests: { 'epics.get': { epics: [b, a], runs: [], lanes: { inUse: 0, cap: 3 }, activity: [] } },
     persisted: { plugin: { 'open-epics': { [a.id]: true, [b.id]: true }, 'open-tickets': { [theirs.id]: true } } }
   }
 }

@@ -1,7 +1,7 @@
 import { assert, test } from 'orca/testing'
 import { CliError } from './cli'
 import { fakeCli, fixture } from './fixtures'
-import { isoOf, locate, orca, readRun, readRuns, readTerminals, type OrcaDispatch } from './orca'
+import { isoOf, locate, orca, readAgents, readRun, readRuns, readTerminalList, readTerminals, type OrcaDispatch } from './orca'
 
 const DISPATCH = 'ctx_580a51d77160'
 const LANE = 'term_dde4f306-6374-44b0-b9cb-364188d9ae9d'
@@ -37,12 +37,39 @@ test('recorded: runs with their coordinator, and terminals with their last outpu
   assert.ok(cli.calls.every((c) => c.at(-1) === '--json'))
 })
 
+test('recorded: a terminal names its pane, folder, branch and agent; the agent list gives each pane its state and last message', async () => {
+  const { panes } = await readTerminalList(recorded())
+  assert.deepEqual(panes[LANE], { paneKey: '9af2319b-237c-4ee8-a2f0-c76aa4f05283:c351512b-95f2-4eaf-97a9-4c9c2cfd2efc', path: '/var/tmp/spike18/repo', branch: 'main', agent: 'claude' })
+  assert.equal(panes[COORDINATOR].agent, null)
+  const agents = await readAgents(fakeCli({ 'orca agent list': fixture('orca-agent-list.json') }))
+  assert.deepEqual(agents['9af2319b-237c-4ee8-a2f0-c76aa4f05283:c351512b-95f2-4eaf-97a9-4c9c2cfd2efc'], { state: 'waiting', message: null, updatedAt: 1796520964531 })
+})
+
+test('a task reads its deps from the JSON string, and a bad one as none', async () => {
+  const tasks = fixture('orca-task-list-full.json')
+  tasks.result.tasks[0].deps = '["task_a","task_b"]'
+  const cli = fakeCli({ 'orca orchestration task-list': tasks, 'orca orchestration worker-list': { ok: true, result: { workers: [] } }, 'orca orchestration inbox': { ok: true, result: { messages: [] } } })
+  const run = { id: 'run_1', objective: '', coordinator: null, createdAt: '' }
+  assert.deepEqual((await readRun(cli, run, {}, new Map())).tasks[0].deps, ['task_a', 'task_b'])
+  tasks.result.tasks[0].deps = 'not json'
+  assert.deepEqual((await readRun(cli, run, {}, new Map())).tasks[0].deps, [])
+})
+
 test('recorded: a run reads its task, its asking lane with the launch profile, and both kinds of ask', async () => {
   const cli = recorded()
   const [run] = await readRuns(cli)
   const cache = new Map<string, OrcaDispatch>()
   const state = await readRun(cli, run, {}, cache)
-  assert.deepEqual(state.tasks[0], { id: 'task_ab83ece1aa90', title: 'spike18 probe', spec: state.tasks[0].spec, status: 'dispatched', result: null, dispatchId: DISPATCH })
+  assert.deepEqual(state.tasks[0], {
+    id: 'task_ab83ece1aa90',
+    title: 'spike18 probe',
+    spec: state.tasks[0].spec,
+    status: 'dispatched',
+    result: null,
+    dispatchId: DISPATCH,
+    deps: [],
+    createdAt: '2026-12-06T01:35:54.000Z'
+  })
   assert.deepEqual(state.workers, [{ dispatchId: DISPATCH, taskId: 'task_ab83ece1aa90', live: true, attention: ['input'], terminal: LANE }])
   assert.deepEqual(state.dispatches[DISPATCH], {
     profile: { agent: 'claude', model: 'claude-haiku-4-5', effort: 'low' },

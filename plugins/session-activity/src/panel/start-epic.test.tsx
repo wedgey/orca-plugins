@@ -7,7 +7,7 @@ const E = (n: number, title: string, ticketCount: number) => ({ id: `${repo}#${n
 const two = [E(1150, 'Coupon codes', 9), E(1151, 'Gift cards', 4)]
 const open = (epics = two, running: string[] = [], r: string | undefined = repo) => ({ epics, running, repo: r })
 const form = (patch: Record<string, unknown> = {}) => ({ plugin: { 'start-form': { open: true, epicId: '', notes: '', phase: 'idle', error: '', ...patch } } })
-const host = (requests: Record<string, unknown>, model: unknown = { epics: [], activity: [] }) =>
+const host = (requests: Record<string, unknown>, model: unknown = { epics: [], runs: [], lanes: { inUse: 0, cap: 3 }, activity: [] }) =>
   mockHost({ requests: { 'epics.get': model, 'settings.skill': { skill: 'run-epic' }, ...requests } as never })
 
 test('the form lists the open epics, skill line and an always-enabled Start epic', async () => {

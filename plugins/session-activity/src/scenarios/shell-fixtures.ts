@@ -84,5 +84,7 @@ export const activity = (): ActivityEvent[] => [
 ]
 
 /** Newest start first, as the worker lists them; the shell reorders. */
-export const twoEpics = (): Model => ({ epics: [epicB(), epicA()], activity: activity() })
-export const oneEpic = (): Model => ({ epics: [epicA()], activity: activity() })
+/** The shared cap as the worker counts it: every epic's live lanes against one cap. */
+const modelOf = (epics: Model['epics']): Model => ({ epics, runs: [], lanes: { inUse: epics.reduce((n, e) => n + e.counts.activeLanes, 0), cap: 3 }, activity: activity() })
+export const twoEpics = (): Model => modelOf([epicB(), epicA()])
+export const oneEpic = (): Model => modelOf([epicA()])

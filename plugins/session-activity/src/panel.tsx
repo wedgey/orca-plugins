@@ -12,7 +12,7 @@ export function setup(ctx: PanelContext): void {
   plugin.request('epics.get', {}).then(
     (model) => { if (!ctx.signal.aborted) { set(modelAtom, model); pruneReplies(model) } },
     // shortcut: a failed first read shows no epics; the read-error states are #17's.
-    () => ctx.signal.aborted || set(modelAtom, { epics: [], activity: [] })
+    () => ctx.signal.aborted || set(modelAtom, { epics: [], runs: [], lanes: { inUse: 0, cap: 3 }, activity: [] })
   )
 }
 

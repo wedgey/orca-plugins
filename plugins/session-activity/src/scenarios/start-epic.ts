@@ -7,7 +7,7 @@ const repo = 'wedgey/orca-plugins'
 const E = (n: number, title: string, ticketCount: number) => ({ id: `${repo}#${n}`, title, ticketCount })
 const open = (epics = [E(1150, 'Coupon codes', 9), E(1151, 'Gift cards', 4)], running: string[] = []) => ({ epics, running, repo })
 const form = (patch: Record<string, unknown>) => ({ plugin: { 'start-form': { open: true, epicId: '', notes: '', phase: 'idle', error: '', ...patch } } })
-const empty = { 'epics.get': { epics: [], activity: [] } }
+const empty = { 'epics.get': { epics: [], runs: [], lanes: { inUse: 0, cap: 3 }, activity: [] } }
 const withEpics = { 'epics.get': twoEpics() }
 const skill = { 'settings.skill': { skill: 'run-epic' } }
 

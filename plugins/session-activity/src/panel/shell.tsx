@@ -183,7 +183,7 @@ export function Shell() {
           <TicketsTab epics={epics} now={now} />
         </Stack>
       )}
-      {tab === 'lanes' && <LanesTab epics={epics} now={now} />}
+      {tab === 'lanes' && <LanesTab epics={epics} lanes={model.lanes} now={now} />}
       {tab === 'activity' && <ActivityTab model={model} />}
     </Stack>
   )

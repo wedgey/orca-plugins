@@ -1,5 +1,7 @@
 import { assert, test } from 'orca/testing'
 import { epicWith } from '../scenarios/status-bar'
+import type { Run, Step } from '../model/types'
+import { runWith } from './fixtures'
 import { statusBarFor } from './status-bar'
 
 const item = (...e: ReturnType<typeof epicWith>[]) => statusBarFor(e)
@@ -30,4 +32,47 @@ test('many epics: the tooltip stays under the host cap and ends with +N more', (
   const tip = (item(...many) as any).tooltip as string
   assert.ok(tip.length <= 256)
   assert.match(tip.split('\n').at(-1)!, /^\+\d+ more$/)
+})
+
+const merged = { number: 1176, url: 'https://github.com/wedgey/storefront/pull/1176', state: 'Merged', checks: { done: 1, total: 1, failing: 0, running: false }, review: null } as const
+const bar = (epics: ReturnType<typeof epicWith>[], ...runs: Run[]) => statusBarFor(epics, runs) as any
+
+test('one run names itself: steps while it runs, then the word for its state, with its tone', () => {
+  const five: Step['state'][] = ['Done', 'Done', 'Doing', 'To do', 'Blocked']
+  const cases: [Run, string, string][] = [
+    [runWith('issue', 'PR open', five), '#1171 · 2/5 steps', 'accent'],
+    [runWith('task', 'Running', ['Done', 'Doing', 'To do']), 'README task · 1/3 steps', 'accent'],
+    [runWith('task', 'Running'), 'README task · running', 'accent'],
+    [runWith('issue', 'Needs you', five), '#1171 · needs you', 'warning'],
+    [runWith('issue', 'Stuck', five), '#1171 · needs you', 'warning'],
+    [runWith('task', 'Failed', ['Done', 'Failed']), 'README task · failed', 'danger'],
+    [runWith('task', 'Stopped', ['Done', 'To do']), 'README task · stopped', 'warning'],
+    [runWith('issue', 'Merge-ready', five), '#1171 · ready to merge', 'success'],
+    [runWith('issue', 'Merged', five, { prs: [merged] }), '#1171 · done', 'success'],
+    [runWith('task', 'Done', ['Done']), 'README task · done', 'success'],
+    [runWith('task', 'Running', ['Doing'], { title: 'Update the README for release 0.3.5' }), 'Update the README… · 0/1 steps', 'accent']
+  ]
+  for (const [r, text, tone] of cases) {
+    const got = bar([], r)
+    assert.equal(got.text, text)
+    assert.equal(got.tone, tone, text)
+  }
+  assert.equal(bar([], runWith('issue', 'PR open', five)).tooltip, 'Issue #1171: PR open, 2/5 steps')
+  assert.equal(bar([], runWith('task', 'Running', ['Done', 'Doing', 'To do'])).tooltip, 'README task: 1/3 steps')
+  assert.equal(bar([], runWith('task', 'Running')).tooltip, 'README task: running')
+  assert.equal(bar([], runWith('task', 'Done', ['Done'])).tooltip, 'README task: done')
+})
+
+test('several runs, epics included: "2 runs · 1 needs you · 1 failed", one tooltip line each, attention first', () => {
+  const epic = epicWith(1103, 9, 1, ['Needs you', 'Failed'])
+  const task = runWith('task', 'Running', ['Done', 'Doing', 'To do'])
+  assert.deepEqual(bar([epic], task), { visible: true, text: '2 runs · 1 needs you · 1 failed', tone: 'danger', tooltip: 'Epic #1103: 1 needs you, 1 failed · 1 of 9 merged\nREADME task: 1/3 steps' })
+  const quiet = bar([epicWith(1103, 9, 1, ['Running'])], runWith('issue', 'Needs you', ['Doing']), task)
+  assert.equal(quiet.text, '3 runs · 1 needs you')
+  assert.equal(quiet.tone, 'warning')
+  assert.equal(quiet.tooltip, 'Issue #1171: needs you, 0/1 steps\nEpic #1103: 1 of 9 merged\nREADME task: 1/3 steps')
+  assert.deepEqual([bar([], task, runWith('issue', 'PR open')).text, bar([], task, runWith('issue', 'PR open')).tone], ['2 runs', 'accent'])
+  const done = bar([epicWith(1103, 9, 9, [], { end: 'done' })], runWith('task', 'Done', ['Done']))
+  assert.deepEqual([done.text, done.tone, done.tooltip], ['2 runs', 'success', 'Epic #1103: 9 of 9 merged\nREADME task: done'])
+  assert.equal(bar([], runWith('task', 'Failed', ['Failed']), runWith('issue', 'Stopped', ['To do'])).tooltip, 'README task: failed, 0/1 steps\nIssue #1171: stopped, 0/1 steps')
 })

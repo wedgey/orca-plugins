@@ -1,6 +1,6 @@
 // Pure reads of the model for the shell: no components, so each is a unit test.
 import type { Tone } from 'orca'
-import type { ActivityEvent, Epic, LaneState, Profile, Ticket } from '../model/types'
+import type { ActivityEvent, Epic, Lanes, LaneState, Profile, Ticket } from '../model/types'
 
 /** `owner/repo#1103` -> `1103`. */
 export const numberOf = (id: string): string => id.slice(id.lastIndexOf('#') + 1)
@@ -69,9 +69,7 @@ export function laneLine(t: Ticket, now: number): { text: string; tone: Tone | u
   return { text: `last activity ${ago(t.lastActivityAt, now)} ago`, tone: now - Date.parse(t.lastActivityAt) >= STUCK_MS ? 'warning' : undefined }
 }
 
-// shortcut: the model keeps a cap per epic; all epics read the same setting, so the largest stands for the shared cap until the model carries one.
-export const lanesInUse = (epics: readonly Epic[]): string =>
-  `${epics.reduce((n, e) => n + e.counts.activeLanes, 0)} of ${Math.max(0, ...epics.map((e) => e.counts.cap))} lanes in use`
+export const lanesInUse = ({ inUse, cap }: Lanes): string => `${inUse} of ${cap} lanes in use`
 
 /** Asks whose row is not open on screen: closed, or inside a folded epic group (absent means open for the first epic only). */
 export function foldedAsks(epics: readonly Epic[], openTickets: Record<string, boolean>, openEpics: Record<string, boolean>): number {

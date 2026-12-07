@@ -1,5 +1,5 @@
 import { Badge, Box, Collapsible, KeyValue, Link, Row, Stack, Text, read, update } from 'orca'
-import type { Epic, Ticket } from '../model/types'
+import type { Epic, Lanes, Ticket } from '../model/types'
 import { LaneLink } from './lane-link'
 import { PrParts } from './pr-parts'
 import { laneLine, lanesInUse, lanesOf, numberOf, profileLine, stateTone } from './shell-derive'
@@ -47,10 +47,10 @@ function LaneRow({ ticket, now }: { ticket: Ticket; now: number }) {
 
 const groupLine = (e: Epic) => `#${numberOf(e.id)} · ${e.counts.merged} of ${e.counts.total} merged`
 
-export function LanesTab({ epics, now }: { epics: Epic[]; now: number }) {
+export function LanesTab({ epics, lanes, now }: { epics: Epic[]; lanes: Lanes; now: number }) {
   return (
     <Stack gap="md">
-      <Text muted size="xs">{lanesInUse(epics)}</Text>
+      <Text muted size="xs">{lanesInUse(lanes)}</Text>
       {epics.map((epic) => {
         const { cards, queued } = lanesOf(epic)
         return (

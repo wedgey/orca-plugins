@@ -22,8 +22,8 @@ export function epicWith(number: number, total: number, merged: number, states: 
   return epic(number, TITLES[number] ?? `Epic ${number}`, tickets, { counts: countEpic(tickets, 3), ...extra })
 }
 
-const one = (e: Epic): Model => ({ epics: [e], activity: [] })
-const two = (a: Epic, b: Epic): Model => ({ epics: [a, b], activity: [] })
+const one = (e: Epic): Model => ({ epics: [e], runs: [], lanes: { inUse: 0, cap: 3 }, activity: [] })
+const two = (a: Epic, b: Epic): Model => ({ epics: [a, b], runs: [], lanes: { inUse: 0, cap: 3 }, activity: [] })
 const serve = (m: Model): CheckScenario => ({ requests: { 'epics.get': m } })
 
 /**
@@ -40,7 +40,7 @@ export const statusBar: Record<string, CheckScenario> = {
   'status-two-failed': serve(two(epicWith(1103, 9, 1, ['Failed']), epicWith(1140, 3, 0, ['Running']))),
   'status-two-accent': serve(two(epicWith(1103, 9, 1, ['Running']), epicWith(1140, 3, 1, ['Running']))),
   'status-two-done': serve(two(epicWith(1103, 9, 9, [], { end: 'done' }), epicWith(1140, 3, 3, [], { end: 'done' }))),
-  'status-no-epic': serve({ epics: [], activity: [] }),
+  'status-no-epic': serve({ epics: [], runs: [], lanes: { inUse: 0, cap: 3 }, activity: [] }),
   'notification-needs-you': serve(one(epicWith(1103, 9, 1, ['Needs you']))),
   'notification-failed': serve(one(epicWith(1103, 9, 1, ['Failed']))),
   'notification-epic-done': serve(one(epicWith(1103, 9, 9, [], { end: 'done' })))

@@ -71,10 +71,9 @@ test('lane line 2: the ask, else last activity, warning from 30 min', () => {
   assert.equal(laneLine(ticket(1), NOW), null)
 })
 
-test('lanes in use add up across epics against one cap', () => {
-  const e = (active: number, cap: number) => ({ ...epic(1, []), counts: { ...epic(1, []).counts, activeLanes: active, cap } })
-  assert.equal(lanesInUse([e(2, 3), e(1, 3)]), '3 of 3 lanes in use')
-  assert.equal(lanesInUse([e(0, 3)]), '0 of 3 lanes in use')
+test('lanes in use read the one cap the model shares across epics and runs', () => {
+  assert.equal(lanesInUse({ inUse: 3, cap: 3 }), '3 of 3 lanes in use')
+  assert.equal(lanesInUse({ inUse: 0, cap: 2 }), '0 of 2 lanes in use')
 })
 
 test('the needs-you chip counts asks no open row shows', () => {

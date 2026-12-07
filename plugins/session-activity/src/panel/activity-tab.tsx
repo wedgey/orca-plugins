@@ -1,5 +1,5 @@
 import { Badge, Link, List, ListItem, RelativeTime, Row, Text } from 'orca'
-import type { Model } from '../model/types'
+import { isRunEvent, type ActivityEvent, type Model } from '../model/types'
 import { eventLine, numberOf } from './shell-derive'
 
 /** shortcut: the node cap is 5000, so only the newest 50 draw; paging comes if the log gets long. */
@@ -8,7 +8,8 @@ const ACTIVITY_MAX = 50
 /** Newest first: line 1 the event in words, line 2 "<time> · #<epic>". */
 export function ActivityTab({ model }: { model: Model }) {
   const state = new Map(model.epics.flatMap((e) => e.tickets.map((t) => [t.id, t.state] as const)))
-  const events = [...model.activity].sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, ACTIVITY_MAX)
+  // Run events draw with the run cards (next PR); until then this tab keeps the epics' lines only.
+  const events = model.activity.filter((e): e is ActivityEvent => !isRunEvent(e)).sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, ACTIVITY_MAX)
   return (
     <List>
       {events.map((ev, i) => (

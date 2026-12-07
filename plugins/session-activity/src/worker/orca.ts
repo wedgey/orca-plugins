@@ -2,7 +2,11 @@ import type { Profile } from '../model/types'
 import { CliError, type Cli } from './cli'
 
 export type OrcaRun = { id: string; objective: string; coordinator: string | null; createdAt: string }
-export type OrcaTask = { id: string; title: string; spec: string; status: string; result: string | null; dispatchId: string | null }
+export type OrcaTask = { id: string; title: string; spec: string; status: string; result: string | null; dispatchId: string | null; deps?: string[]; createdAt?: string | null }
+/** A terminal's pane (`tabId:leafId`, the key agent events use), folder, branch and agent. */
+export type OrcaPane = { paneKey: string | null; path: string | null; branch: string | null; agent: string | null }
+/** `orca agent list`: an agent's state per pane, and its last message (what it asks while it waits). */
+export type OrcaAgent = { state: string; message: string | null; updatedAt: number | null }
 export type OrcaWorker = { dispatchId: string; taskId: string; live: boolean; attention: string[]; terminal: string | null }
 /** From `worker-show`; read once while the dispatch is live and again after it stops, until it settles with its failure. */
 export type OrcaDispatch = { profile: Profile | null; dispatchedAt: string | null; paneKey: string | null; failure: string | null }
@@ -19,6 +23,12 @@ export type OrcaRunState = {
   asks: OrcaAsk[]
   /** Terminal handle to its last output time (ms). */
   terminals: Record<string, number>
+  /** Absent for an epic's run. */
+  kind?: 'issue' | 'task'
+  /** Terminal handle to its pane; read for issue and task runs. */
+  panes?: Record<string, OrcaPane>
+  /** Pane key to its agent; read for issue and task runs. */
+  agents?: Record<string, OrcaAgent>
 }
 
 /** Orca's `YYYY-MM-DD HH:MM:SS` is UTC without a zone. */
@@ -62,9 +72,27 @@ export async function readRuns(cli: Cli): Promise<OrcaRun[]> {
   return (runs as any[]).map((r) => ({ id: r.id, objective: r.objective ?? '', coordinator: r.coordinator_handle ?? null, createdAt: isoOf(r.created_at)! }))
 }
 
-export async function readTerminals(cli: Cli): Promise<Record<string, number>> {
+export async function readTerminalList(cli: Cli): Promise<{ last: Record<string, number>; panes: Record<string, OrcaPane> }> {
   const { terminals } = await orca(cli, ['terminal', 'list'])
-  return Object.fromEntries((terminals as any[]).map((t) => [t.handle, t.lastOutputAt ?? 0]))
+  const list = terminals as any[]
+  return {
+    last: Object.fromEntries(list.map((t) => [t.handle, t.lastOutputAt ?? 0])),
+    panes: Object.fromEntries(
+      list.map((t) => [
+        t.handle,
+        { paneKey: t.tabId && t.leafId ? `${t.tabId}:${t.leafId}` : null, path: t.worktreePath ?? null, branch: t.branch?.replace(/^refs\/heads\//, '') ?? null, agent: t.agentIdentity ?? null }
+      ])
+    )
+  }
+}
+
+export const readTerminals = async (cli: Cli): Promise<Record<string, number>> => (await readTerminalList(cli)).last
+
+export async function readAgents(cli: Cli): Promise<Record<string, OrcaAgent>> {
+  const { agents } = await orca(cli, ['agent', 'list'])
+  return Object.fromEntries(
+    (agents as any[]).filter((a) => a.paneKey).map((a) => [a.paneKey, { state: a.state ?? '', message: a.lastAssistantMessage ?? null, updatedAt: a.updatedAt ?? null }])
+  )
 }
 
 const parseJson = (s: unknown): any => {
@@ -129,7 +157,19 @@ export async function readRun(cli: Cli, run: OrcaRun, terminals: Record<string, 
   }
   return {
     run,
-    tasks: (t.tasks as any[]).map((x) => ({ id: x.id, title: x.task_title ?? '', spec: x.spec ?? '', status: x.status, result: x.result ?? null, dispatchId: x.dispatch_id ?? null })),
+    tasks: (t.tasks as any[]).map((x) => ({
+      id: x.id,
+      title: x.task_title ?? '',
+      spec: x.spec ?? '',
+      status: x.status,
+      result: x.result ?? null,
+      dispatchId: x.dispatch_id ?? null,
+      deps: (() => {
+        const d = parseJson(x.deps)
+        return Array.isArray(d) ? d.map(String) : []
+      })(),
+      createdAt: isoOf(x.created_at)
+    })),
     workers,
     dispatches,
     asks: asksOf(inbox.messages ?? []),

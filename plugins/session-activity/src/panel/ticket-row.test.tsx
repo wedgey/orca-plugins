@@ -7,7 +7,7 @@ import type { Model } from '../model/types'
 const served = (model: unknown, extra: Record<string, unknown> = {}) => mockHost({ requests: { 'epics.get': model, 'session.open': { opened: true }, ...extra } as never })
 const one = (name: string, open: boolean) => {
   const t = rows[name]
-  return mount(panel, { host: served({ epics: [epicWith([t])], activity: [] }), persisted: { plugin: { 'open-tickets': { [t.id]: open } } } })
+  return mount(panel, { host: served({ epics: [epicWith([t])], runs: [], lanes: { inUse: 0, cap: 3 }, activity: [] }), persisted: { plugin: { 'open-tickets': { [t.id]: open } } } })
 }
 
 test('a folded row shows id, title, one line and the Badge to the right', async () => {
@@ -61,7 +61,7 @@ test('Details holds the KeyValue and opens on its own', async () => {
 test('Open lane session asks the worker for that ticket\'s lane', async () => {
   const calls: unknown[] = []
   const t = rows.stuck
-  const view = await mount(panel, { host: served({ epics: [epicWith([t])], activity: [] }, { 'session.open': (i: unknown) => (calls.push(i), { opened: true }) }), persisted: { plugin: { 'open-tickets': { [t.id]: true } } } })
+  const view = await mount(panel, { host: served({ epics: [epicWith([t])], runs: [], lanes: { inUse: 0, cap: 3 }, activity: [] }, { 'session.open': (i: unknown) => (calls.push(i), { opened: true }) }), persisted: { plugin: { 'open-tickets': { [t.id]: true } } } })
   await view.press({ type: 'Link', text: 'Open lane session' })
   assert.deepEqual(calls, [{ kind: 'lane', ticketId: rows.stuck.id }])
   await view.unmount()
@@ -70,11 +70,11 @@ test('Open lane session asks the worker for that ticket\'s lane', async () => {
 test('Open lane session shows the reason when the worker says no, and when the request fails', async () => {
   const t = rows.stuck
   const persisted = { plugin: { 'open-tickets': { [t.id]: true } } }
-  let view = await mount(panel, { host: served({ epics: [epicWith([t])], activity: [] }, { 'session.open': () => ({ opened: false, reason: 'That lane session has ended.' }) }), persisted })
+  let view = await mount(panel, { host: served({ epics: [epicWith([t])], runs: [], lanes: { inUse: 0, cap: 3 }, activity: [] }, { 'session.open': () => ({ opened: false, reason: 'That lane session has ended.' }) }), persisted })
   await view.press({ type: 'Link', text: 'Open lane session' })
   assert.ok(view.find({ type: 'Text', text: /That lane session has ended\./ }))
   await view.unmount()
-  view = await mount(panel, { host: served({ epics: [epicWith([t])], activity: [] }, { 'session.open': () => { throw new Error('worker is down') } }), persisted })
+  view = await mount(panel, { host: served({ epics: [epicWith([t])], runs: [], lanes: { inUse: 0, cap: 3 }, activity: [] }, { 'session.open': () => { throw new Error('worker is down') } }), persisted })
   await view.press({ type: 'Link', text: 'Open lane session' })
   assert.ok(view.find({ type: 'Text', text: "Couldn't open the lane session." }))
   await view.unmount()

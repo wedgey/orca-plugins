@@ -213,7 +213,7 @@ function laneLine(t, now) {
   if (!t.lastActivityAt) return null;
   return { text: `last activity ${ago(t.lastActivityAt, now)} ago`, tone: now - Date.parse(t.lastActivityAt) >= STUCK_MS ? "warning" : void 0 };
 }
-var lanesInUse = (epics) => `${epics.reduce((n, e) => n + e.counts.activeLanes, 0)} of ${Math.max(0, ...epics.map((e) => e.counts.cap))} lanes in use`;
+var lanesInUse = ({ inUse, cap: cap2 }) => `${inUse} of ${cap2} lanes in use`;
 function foldedAsks(epics, openTickets, openEpics) {
   const grouped = epics.length > 1;
   return epics.flatMap((e, i) => e.tickets.filter((t) => t.state === "Needs you").map((t) => !openTickets[t.id] || grouped && !(openEpics[e.id] ?? i === 0))).filter(Boolean).length;
@@ -628,11 +628,16 @@ function TicketRow({ ticket, epic, open: open2, onOpenChange, now }) {
 
 // src/panel/activity-tab.tsx
 import { Badge as Badge2, Link as Link7, List, ListItem, RelativeTime as RelativeTime2, Row as Row6, Text as Text7 } from "orca";
+
+// src/model/types.ts
+var isRunEvent = (e) => "runId" in e;
+
+// src/panel/activity-tab.tsx
 import { jsx as jsx7, jsxs as jsxs7 } from "orca/jsx-runtime";
 var ACTIVITY_MAX = 50;
 function ActivityTab({ model }) {
   const state = new Map(model.epics.flatMap((e) => e.tickets.map((t) => [t.id, t.state])));
-  const events = [...model.activity].sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, ACTIVITY_MAX);
+  const events = model.activity.filter((e) => !isRunEvent(e)).sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, ACTIVITY_MAX);
   return /* @__PURE__ */ jsx7(List, { children: events.map((ev, i) => /* @__PURE__ */ jsx7(ListItem, { title: eventLine(ev), children: /* @__PURE__ */ jsxs7(Row6, { gap: "xs", align: "center", children: [
     /* @__PURE__ */ jsx7(RelativeTime2, { at: Date.parse(ev.at), muted: true }),
     /* @__PURE__ */ jsx7(Text7, { muted: true, size: "xs", children: "\xB7" }),
@@ -669,9 +674,9 @@ function LaneRow({ ticket, now }) {
   ] });
 }
 var groupLine = (e) => `#${numberOf(e.id)} \xB7 ${e.counts.merged} of ${e.counts.total} merged`;
-function LanesTab({ epics, now }) {
+function LanesTab({ epics, lanes, now }) {
   return /* @__PURE__ */ jsxs8(Stack6, { gap: "md", children: [
-    /* @__PURE__ */ jsx8(Text8, { muted: true, size: "xs", children: lanesInUse(epics) }),
+    /* @__PURE__ */ jsx8(Text8, { muted: true, size: "xs", children: lanesInUse(lanes) }),
     epics.map((epic) => {
       const { cards, queued } = lanesOf(epic);
       return /* @__PURE__ */ jsxs8(Stack6, { gap: "sm", children: [
@@ -805,7 +810,7 @@ function Shell() {
       /* @__PURE__ */ jsx9(Alerts, { epics, now }),
       /* @__PURE__ */ jsx9(TicketsTab, { epics, now })
     ] }),
-    tab === "lanes" && /* @__PURE__ */ jsx9(LanesTab, { epics, now }),
+    tab === "lanes" && /* @__PURE__ */ jsx9(LanesTab, { epics, lanes: model.lanes, now }),
     tab === "activity" && /* @__PURE__ */ jsx9(ActivityTab, { model })
   ] });
 }
@@ -826,7 +831,7 @@ function setup(ctx) {
       }
     },
     // shortcut: a failed first read shows no epics; the read-error states are #17's.
-    () => ctx.signal.aborted || set5(modelAtom, { epics: [], activity: [] })
+    () => ctx.signal.aborted || set5(modelAtom, { epics: [], runs: [], lanes: { inUse: 0, cap: 3 }, activity: [] })
   );
 }
 function Panel() {

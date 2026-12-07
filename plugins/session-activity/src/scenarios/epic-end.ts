@@ -5,7 +5,7 @@ import { epic, epicA, ticket } from './shell-fixtures'
 
 const id = (n: number) => `wedgey/orca-plugins#${n}`
 const pr = (n: number) => `https://github.com/wedgey/orca-plugins/pull/${n}`
-const serve = (...epics: Epic[]): CheckScenario => ({ requests: { 'epics.get': { epics, activity: [] } satisfies Model } })
+const serve = (...epics: Epic[]): CheckScenario => ({ requests: { 'epics.get': { epics, runs: [], lanes: { inUse: 0, cap: 3 }, activity: [] } satisfies Model } })
 const open = (epicId: string): CheckScenario['persisted'] => ({ plugin: { 'open-epics': { [epicId]: true } } })
 
 const patch = (e: Epic, number: number, extra: Partial<Ticket>): Epic => ({ ...e, tickets: e.tickets.map((t) => (t.number === number ? { ...t, ...extra } : t)) })
