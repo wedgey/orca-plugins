@@ -489,11 +489,14 @@ function Body({ f, onOpenChange }) {
   };
   const cancelButton = /* @__PURE__ */ jsx4(Button3, { variant: "outline", onPress: cancel, children: "Cancel" });
   const edit = (patch) => set3(formAtom, { ...f, ...patch, phase: "idle" });
-  const tabs = /* @__PURE__ */ jsxs4(Tabs, { label: "Start", value: tab, onChange: (v) => edit({ tab: v }), children: [
-    /* @__PURE__ */ jsx4(Tab, { value: "epic", label: "Epic" }),
-    /* @__PURE__ */ jsx4(Tab, { value: "issue", label: "Issue" }),
-    /* @__PURE__ */ jsx4(Tab, { value: "task", label: "Task" })
-  ] });
+  const tabs = (
+    // A tab switch resets the phase, so it must not happen while a start is in flight.
+    /* @__PURE__ */ jsxs4(Tabs, { label: "Start", value: tab, onChange: (v) => f.phase === "starting" || edit({ tab: v }), children: [
+      /* @__PURE__ */ jsx4(Tab, { value: "epic", label: "Epic", disabled: f.phase === "starting" }),
+      /* @__PURE__ */ jsx4(Tab, { value: "issue", label: "Issue", disabled: f.phase === "starting" }),
+      /* @__PURE__ */ jsx4(Tab, { value: "task", label: "Task", disabled: f.phase === "starting" })
+    ] })
+  );
   const list = tab === "task" ? null : listView(tab);
   if (list && "node" in list) {
     const [plural2, one] = WHAT[tab];
@@ -851,6 +854,13 @@ function openRunId(runs, epics) {
   return ATTENTION[first.state] < epic ? first.id : null;
 }
 var moreLine = (hidden) => `+${plural(hidden.length, "more run")} \xB7 ${badgeOf(hidden[0]).text}`;
+function foldOf(choice, r, byRule) {
+  if (choice === void 0) return byRule;
+  const asks = r.state === "Needs you" || r.state === "Failed";
+  if (typeof choice === "boolean") return asks || choice;
+  return asks && choice.state !== r.state ? true : choice.open;
+}
+var staleLine = (r, now) => r.readError && r.lastReadAt ? `Data from ${ago(r.lastReadAt, now)} ago` : null;
 
 // src/panel/lanes-tab.tsx
 import { jsx as jsx8, jsxs as jsxs8 } from "orca/jsx-runtime";
@@ -904,11 +914,17 @@ function LanesTab({ epics, runs = [], lanes, now }) {
 }
 
 // src/panel/run-card.tsx
-import { Badge as Badge4, Box as Box4, Button as Button4, Callout as Callout4, Collapsible as Collapsible3, KeyValue as KeyValue3, Link as Link9, List as List2, ListItem as ListItem2, Progress, Row as Row8, Skeleton, Stack as Stack7, Text as Text9, Textarea as Textarea3, plugin as plugin5, read as read6, set as set4, update as update6 } from "orca";
+import { Badge as Badge4, Box as Box4, Button as Button4, atom as atom5, Callout as Callout4, Collapsible as Collapsible3, KeyValue as KeyValue3, Link as Link9, List as List2, ListItem as ListItem2, Progress, Row as Row8, Skeleton, Stack as Stack7, Text as Text9, Textarea as Textarea3, plugin as plugin5, read as read6, set as set4, update as update6 } from "orca";
 import { jsx as jsx9, jsxs as jsxs9 } from "orca/jsx-runtime";
 var RUNS_SHOWN = 2;
 var settle2 = (p) => p.catch(() => void 0);
-var remove2 = (run) => settle2(plugin5.request("run.remove", { runId: run.id }).then(() => plugin5.request("epics.get", {})).then((m) => set4(modelAtom, m)));
+var removeErrorAtom = atom5({});
+var removeError = (id, reason) => update6(removeErrorAtom, ({ [id]: _, ...rest }) => reason === null ? rest : { ...rest, [id]: reason });
+var remove2 = (run) => plugin5.request("run.remove", { runId: run.id }).then(
+  () => (removeError(run.id, null), settle2(plugin5.request("epics.get", {}).then((m) => set4(modelAtom, m)))),
+  (e) => removeError(run.id, `Couldn't remove it from the panel: ${e instanceof Error ? e.message : String(e)}`)
+);
+var fold = (run, open2) => update6(openRunsAtom, (m) => ({ ...m, [run.id]: { open: open2, state: run.state } }));
 var refresh = () => settle2(plugin5.request("epics.refresh", {}).then((m) => set4(modelAtom, m)));
 var OpenSession = ({ run }) => run.hasSession ? /* @__PURE__ */ jsx9(SessionLink, { input: { kind: "run", runId: run.id }, place: "run", label: "Open session" }) : null;
 function Reply({ run, now }) {
@@ -975,9 +991,9 @@ function Body2({ run, now, withLanes, stale }) {
   const sessionHere = !calloutOf(run, now) && !quiet;
   const details = detailsOf(run, now);
   return /* @__PURE__ */ jsxs9(Stack7, { gap: "sm", children: [
-    stale && run.lastReadAt && // shortcut: Text takes no icon, so the stale line is warning text without the warning glyph (§12b).
+    stale && staleLine(run, now) && // shortcut: Text takes no icon, so the stale line is warning text without the warning glyph (§12b).
     /* @__PURE__ */ jsxs9(Row8, { gap: "sm", align: "center", wrap: true, children: [
-      /* @__PURE__ */ jsx9(Text9, { size: "xs", tone: "warning", children: `Data from ${ago(run.lastReadAt, now)} ago` }),
+      /* @__PURE__ */ jsx9(Text9, { size: "xs", tone: "warning", children: staleLine(run, now) }),
       /* @__PURE__ */ jsx9(Link9, { onPress: () => void refresh(), children: "Try again" })
     ] }),
     sent && /* @__PURE__ */ jsx9(Text9, { size: "xs", tone: "success", children: "Reply sent." }),
@@ -1000,29 +1016,32 @@ function Body2({ run, now, withLanes, stale }) {
     ] }),
     steps && /* @__PURE__ */ jsx9(Steps, { run, now }),
     steps && details.length > 0 && /* @__PURE__ */ jsx9(KeyValue3, { label: "Details", items: details }),
-    removable(run) && /* @__PURE__ */ jsx9(Row8, { children: /* @__PURE__ */ jsx9(Button4, { size: "xs", variant: "outline", onPress: () => void remove2(run), children: "Remove from panel" }) })
+    removable(run) && /* @__PURE__ */ jsxs9(Stack7, { gap: "xs", children: [
+      /* @__PURE__ */ jsx9(Row8, { children: /* @__PURE__ */ jsx9(Button4, { size: "xs", variant: "outline", onPress: () => void remove2(run), children: "Remove from panel" }) }),
+      read6(removeErrorAtom)[run.id] && /* @__PURE__ */ jsx9(Text9, { size: "xs", tone: "danger", children: read6(removeErrorAtom)[run.id] })
+    ] })
   ] });
 }
 function RunCard({ run, open: open2, now, withLanes, stale }) {
   const badge = badgeOf(run);
-  const line = open2 ? stale ? null : ageLine(run, now) : foldedLine2(run, now) ?? ageLine(run, now);
+  const line = open2 ? stale ? null : ageLine(run, now) : stale && staleLine(run, now) || (foldedLine2(run, now) ?? ageLine(run, now));
   return /* @__PURE__ */ jsx9(Box4, { border: true, radius: "md", padding: "sm", children: /* @__PURE__ */ jsxs9(Row8, { gap: "sm", align: "start", wrap: true, children: [
-    /* @__PURE__ */ jsx9(Box4, { grow: true, width: "0%", minWidth: 180, children: /* @__PURE__ */ jsx9(Collapsible3, { title: title(run), description: line ?? void 0, open: open2, onChange: (o) => update6(openRunsAtom, (m) => ({ ...m, [run.id]: o })), children: /* @__PURE__ */ jsx9(Body2, { run, now, withLanes, stale }) }) }),
+    /* @__PURE__ */ jsx9(Box4, { grow: true, width: "0%", minWidth: 180, children: /* @__PURE__ */ jsx9(Collapsible3, { title: title(run), description: line ?? void 0, open: open2, onChange: (o) => fold(run, o), children: /* @__PURE__ */ jsx9(Body2, { run, now, withLanes, stale }) }) }),
     /* @__PURE__ */ jsx9(Box4, { paddingY: "sm", children: /* @__PURE__ */ jsx9(Badge4, { tone: badge.tone, children: badge.text }) })
   ] }) });
 }
 function runView(runs, epics) {
   const sorted = sortRuns(runs);
   const toggles = read6(openRunsAtom);
-  const fold = openRunId(sorted, epics);
+  const byRule = openRunId(sorted, epics);
   const all = read6(moreRunsAtom) || sorted.length <= RUNS_SHOWN;
   const shown = all ? sorted : sorted.slice(0, RUNS_SHOWN);
-  const isOpen = (r) => shown.includes(r) && (toggles[r.id] ?? r.id === fold);
+  const isOpen = (r) => shown.includes(r) && foldOf(toggles[r.id], r, r.id === byRule);
   return { sorted, shown, hidden: all ? [] : sorted.slice(RUNS_SHOWN), isOpen };
 }
 function goToRun(run) {
   set4(moreRunsAtom, true);
-  update6(openRunsAtom, (m) => ({ ...m, [run.id]: true }));
+  fold(run, true);
 }
 function RunList({ runs, epics, now, allFail }) {
   const { shown, hidden, isOpen } = runView(runs, epics);

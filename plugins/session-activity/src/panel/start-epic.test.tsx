@@ -288,3 +288,12 @@ test('a form saved before the tabs opens on the Epic tab', async () => {
   assert.ok(view.find({ text: /9 tickets, 3 at a time/ }))
   await view.unmount()
 })
+
+test('the tabs are disabled while a start is in flight', async () => {
+  const view = await mount(panel, { host: host({ 'epics.open': open(), 'issues.open': issues() }), persisted: tabbed('issue', { issueId: `${repo}#1171`, phase: 'starting', since: Date.now() }) })
+  assert.deepEqual(view.findAll({ type: 'Tab' }).map((t) => t.props.disabled), [true, true, true])
+  await view.unmount()
+  const idle = await mount(panel, { host: host({ 'epics.open': open(), 'issues.open': issues() }), persisted: tabbed('issue') })
+  assert.deepEqual(idle.findAll({ type: 'Tab' }).map((t) => t.props.disabled), [false, false, false])
+  await idle.unmount()
+})

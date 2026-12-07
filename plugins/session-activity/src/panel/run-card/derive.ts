@@ -132,3 +132,17 @@ export function openRunId(runs: readonly Run[], epics: readonly Epic[]): string 
 
 /** The row under the shown runs: "+1 more run · Running". */
 export const moreLine = (hidden: readonly Run[]): string => `+${plural(hidden.length, 'more run')} · ${badgeOf(hidden[0]).text}`
+
+/** A run card's stored fold: the person's choice and the state it was made in. A bare boolean was saved before the state was kept. */
+export type FoldChoice = boolean | { open: boolean; state: RunState }
+
+/** The fold to draw: the stored choice, unless the run has since turned Needs you or Failed, which opens it; no choice follows `byRule`. */
+export function foldOf(choice: FoldChoice | undefined, r: Run, byRule: boolean): boolean {
+  if (choice === undefined) return byRule
+  const asks = r.state === 'Needs you' || r.state === 'Failed'
+  if (typeof choice === 'boolean') return asks || choice
+  return asks && choice.state !== r.state ? true : choice.open
+}
+
+/** A failed read's line: "Data from 4 min ago"; null when the read is fine or never landed. */
+export const staleLine = (r: Run, now: number): string | null => (r.readError && r.lastReadAt ? `Data from ${ago(r.lastReadAt, now)} ago` : null)

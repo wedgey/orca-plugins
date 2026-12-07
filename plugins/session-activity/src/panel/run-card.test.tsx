@@ -175,3 +175,27 @@ test('the Lanes tab lists a split run under its own group line', async () => {
   assert.ok(view.find({ type: 'Link', text: 'Open lane session' }))
   await view.unmount()
 })
+
+test('a folded card whose read failed says so on line 2', async () => {
+  const view = await boot([f.taskRun(), f.staleRead()], [], { persisted: { 'open-runs': { [f.taskRun().id]: true, [f.issueRun().id]: false } } })
+  assert.equal(view.find({ type: 'Collapsible', text: /#1171/ })?.props.description, 'Data from 4 min ago')
+  await view.unmount()
+})
+
+test('a card folded while running opens once it needs you', async () => {
+  const view = await boot([f.issueNeedsYou()], [epicA()], { persisted: { 'open-runs': { [f.issueRun().id]: { open: false, state: 'PR open' } } } })
+  assert.equal(view.find({ type: 'Collapsible', text: /#1171/ })?.props.open, true)
+  await view.toggle({ type: 'Collapsible', text: /#1171/ })
+  assert.deepEqual((view.persisted.plugin['open-runs'] as Record<string, unknown>)[f.issueRun().id], { open: false, state: 'Needs you' })
+  assert.equal(view.find({ type: 'Collapsible', text: /#1171/ })?.props.open, false)
+  await view.unmount()
+})
+
+test('a failed Remove from panel shows the reason under the button', async () => {
+  const view = await mount(panel, {
+    host: mockHost({ requests: { 'epics.get': modelOf([f.taskFailed()]), 'run.remove': () => { throw new Error('Storage is full.') } } as never })
+  })
+  await view.press({ type: 'Button', text: 'Remove from panel' })
+  assert.equal(view.find({ type: 'Text', text: /Storage is full\./ })?.props.tone, 'danger')
+  await view.unmount()
+})
