@@ -64,7 +64,7 @@ export const epicA = (): Epic =>
 export const epicB = (): Epic =>
   epic(1140, 'Cart undo changes', [
     ticket(1140, 1141, 'Invoice list', 'Running'),
-    ticket(1140, 1142, 'Payment methods', 'Running'),
+    ticket(1140, 1142, 'Payment methods', 'Blocked', { blockers: ['wedgey/orca-plugins#1141'] }),
     ticket(1140, 1143, 'Receipts', 'Queued')
   ], { startedAt: minsAgo(40) })
 

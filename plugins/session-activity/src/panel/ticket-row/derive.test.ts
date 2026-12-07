@@ -1,6 +1,6 @@
 import { assert, test } from 'orca/testing'
 import { rows, epicWith } from '../../scenarios/ticket-row'
-import { detailItems, foldedLine, hiddenWhenOpen, issueUrl, prFacts } from './derive'
+import { detailItems, foldedLine, hiddenWhenOpen, issueUrl, prSegments } from './derive'
 
 const now = Date.now()
 const epic = epicWith(Object.values(rows))
@@ -36,18 +36,23 @@ test('folded line falls back to nothing when the model has no data for it', () =
   assert.equal(foldedLine({ ...rows['needs-you'], question: null }, now), 'keeps its lane while it waits')
 })
 
-test('an open row hides the description only where the detail repeats it', () => {
-  const hidden = Object.keys(rows).filter((n) => hiddenWhenOpen(rows[n]))
-  assert.deepEqual(hidden, ['in-review-two-prs', 'failed'])
+test('PR segments word the state, checks and review, failing checks apart in danger', () => {
+  const words = (p: Parameters<typeof prSegments>[0]) => prSegments(p).map((x) => (x.tone ? `${x.text} [${x.tone}]` : x.text))
+  assert.deepEqual(words(rows['in-review-two-prs'].prs[1]), ['Open', 'Checks 12/12', 'Changes requested'])
+  assert.deepEqual(words(rows['in-review-two-prs'].prs[0]), ['Merged', 'Checks 6/6', 'Approved'])
+  assert.deepEqual(words(rows.failed.prs[0]), ['Draft', 'Checks 3/5', '2 checks failing [danger]'])
+  assert.deepEqual(words(rows['checks-failing'].prs[0]), ['Open', 'Checks 9/12', '1 check failing [danger]'])
+  assert.deepEqual(words(rows['pr-open'].prs[0]), ['Open', 'Checks running'])
+  assert.deepEqual(words({ ...rows['pr-open'].prs[0], checks: { done: 0, total: 0, failing: 0, running: false } }), ['Open'], 'a PR with no checks names none')
+  assert.equal(foldedLine({ ...rows['pr-open'], prs: [{ ...rows['pr-open'].prs[0], checks: { done: 0, total: 0, failing: 0, running: false } }] }, now), null)
 })
 
-test('PR facts word the checks and the review', () => {
-  assert.equal(prFacts(rows['in-review-two-prs'].prs[1]), '· Open · Checks 12/12 · Changes requested')
-  assert.equal(prFacts(rows['in-review-two-prs'].prs[0]), '· Merged · Checks 6/6 · Approved')
-  assert.equal(prFacts(rows.failed.prs[0]), '· Draft · Checks 3/5 · 2 failing')
-  assert.equal(prFacts(rows['pr-open'].prs[0]), '· Open · Checks running')
-  assert.equal(prFacts({ ...rows['pr-open'].prs[0], checks: { done: 0, total: 0, failing: 0, running: false } }), '· Open', 'a PR with no checks names none')
-  assert.equal(foldedLine({ ...rows['pr-open'], prs: [{ ...rows['pr-open'].prs[0], checks: { done: 0, total: 0, failing: 0, running: false } }] }, now), null)
+test('an open row hides line 2 only where the links row repeats it', () => {
+  const hidden = Object.keys(rows).filter((n) => hiddenWhenOpen(rows[n], fold(n)))
+  assert.deepEqual(hidden, ['pr-open', 'in-review-two-prs', 'checks-failing', 'review-required', 'merge-ready', 'failed'])
+  assert.equal(hiddenWhenOpen(rows.merged, fold('merged')), false, '"merged 41 min ago" is not the PR state word')
+  assert.equal(hiddenWhenOpen({ ...rows['in-review-two-prs'], prs: [] }, fold('in-review-two-prs')), false, 'no PR on the links row')
+  assert.equal(hiddenWhenOpen(rows.running, null), false)
 })
 
 test('open detail keeps the board order and values', () => {
@@ -82,7 +87,6 @@ test('a blocker links to the epic ticket, or to its issue when the epic does not
 test('a missing verdict reads the open PR review; Blocked draws no detail', () => {
   const cr = { ...rows['in-review-two-prs'], verdict: null }
   assert.equal(foldedLine(cr, now), 'Reviewer: Changes requested')
-  assert.equal(hiddenWhenOpen(cr), true)
   assert.deepEqual(detailItems(cr, epic, now).map((i) => i.value).slice(1, 3), ['Waiting for the reviewer', 'Changes requested'])
   const closed = { ...cr, prs: [{ ...cr.prs[1], number: 1120, state: 'Closed' as const, review: 'Approved' as const }, ...cr.prs] }
   assert.equal(foldedLine(closed, now), 'Reviewer: Changes requested')

@@ -78,7 +78,7 @@ test('sending locks the box and keeps its text; the fallback has no box', async 
 test('the other epic scenario names both questions', async () => {
   const view = await boot('reply-other-epic')
   assert.deepEqual(view.errors, [])
-  assert.ok(view.find({ type: 'Button', text: 'Go to #1146' }))
+  assert.ok(view.find({ type: 'Button', text: 'Reply' }))
   assert.ok(view.find({ type: 'Badge', text: '2 needs you' }))
   assert.ok(JSON.stringify(view.tree()).includes('1 failed'))
   assert.ok(JSON.stringify(view.tree()).includes('#1146 Undo history list · in #1140'))
@@ -139,6 +139,7 @@ test('a sent record is dropped once the ticket moves on, and Running shows the R
   assert.equal(modeOf({ ...t, state: 'Merged', question: null }, sent, 0), 'none')
   assert.equal(modeOf({ ...t, state: 'Running', question: null }, sent, 0), 'sent')
   const view = await boot('reply-sent')
+  await view.toggle({ type: 'Collapsible', text: /Details/ })
   const labels = (view.find({ type: 'KeyValue' }) as unknown as { props: { items: { label: string; value: string }[] } }).props.items
   assert.deepEqual(labels.slice(-2).map((i) => i.label), ['Reply sent', 'Branch'])
   assert.ok(JSON.stringify(view.tree()).includes('Reply sent. #'))

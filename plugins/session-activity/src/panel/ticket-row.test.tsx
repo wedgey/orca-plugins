@@ -20,18 +20,41 @@ test('a folded row shows id, title, one line and the Badge to the right', async 
   await view.unmount()
 })
 
-test('an open row moves the Badge into the detail beside the id Link and orders its parts', async () => {
+test('an open row keeps one Badge on the title row, a links row first and Details last', async () => {
   const view = await one('failed', true)
   assert.deepEqual(view.errors, [])
   assert.equal(view.findAll({ type: 'Badge', text: 'Failed' }).length, 1)
-  assert.ok(view.find({ type: 'Link', text: '#1112 on GitHub' }))
-  assert.ok(view.find({ type: 'Link', text: '#1117' }))
-  assert.ok(view.find({ type: 'KeyValue' }))
-  const danger = view.find({ type: 'Text', text: /Seed script times out/ })
-  assert.ok(danger)
+  assert.equal(view.find({ type: 'Link', text: '#1112 on GitHub' }), null)
+  assert.ok(view.find({ type: 'Link', text: 'Issue' }))
+  assert.ok(view.find({ type: 'Link', text: 'PR #1117' }))
+  assert.equal(view.find({ type: 'Text', text: '2 checks failing' })?.props.tone, 'danger')
+  assert.equal(view.find({ type: 'Collapsible', text: /#1112/ })?.props.description, undefined, 'the links row already says 2 checks failing')
   assert.ok(view.find({ type: 'Link', text: 'Open lane session' }))
-  const order = ['#1112 on GitHub', '#1117', 'Retry', 'Seed script times out', 'Open lane session'].map((s) => JSON.stringify(view.tree()).indexOf(s))
+  const order = ['"Issue"', 'PR #1117', 'Seed script times out', 'Open lane session', '"Details"'].map((s) => JSON.stringify(view.tree()).indexOf(s))
+  assert.ok(order.every((i) => i >= 0), JSON.stringify(order))
   assert.deepEqual([...order].sort((a, b) => a - b), order)
+  await view.unmount()
+})
+
+test('an open row keeps line 2 when the body does not repeat it', async () => {
+  for (const [name, line] of [['running', 'last activity 1 min ago'], ['merged', 'merged 41 min ago'], ['needs-you', 'asked 6 min ago · keeps its lane while it waits']]) {
+    const view = await one(name, true)
+    assert.equal(view.find({ type: 'Collapsible', text: new RegExp(`#${rows[name].number}`) })?.props.description, line, name)
+    await view.unmount()
+  }
+  const view = await one('in-review-two-prs', true)
+  assert.equal(view.find({ type: 'Collapsible', text: /#1105/ })?.props.description, undefined, 'Changes requested shows on the links row')
+  await view.unmount()
+})
+
+test('Details holds the KeyValue and opens on its own', async () => {
+  const view = await one('running', true)
+  const details = view.find({ type: 'Collapsible', text: /^Details/ }) ?? view.findAll({ type: 'Collapsible' }).find((c) => c.props.title === 'Details')
+  assert.ok(details)
+  assert.equal(details.props.open, false)
+  await view.toggle({ type: 'Collapsible', text: /Details/ })
+  assert.equal((view.persisted.plugin['open-details'] as Record<string, boolean>)[rows.running.id], true)
+  assert.ok(view.find({ type: 'KeyValue', text: /wedgey\/1106-order-totals/ }))
   await view.unmount()
 })
 
@@ -66,16 +89,16 @@ test('the first try note shows while a retry runs; blockers link; two PRs list n
   assert.equal(view.find({ type: 'KeyValue' }), null)
   await view.unmount()
   view = await one('in-review-two-prs', true)
-  const prs = view.findAll({ type: 'Link', text: /^#111[68]$/ }).map((l) => l.text)
-  assert.deepEqual(prs, ['#1118', '#1116'])
+  const prs = view.findAll({ type: 'Link', text: /^PR #111[68]$/ }).map((l) => l.text)
+  assert.deepEqual(prs, ['PR #1118', 'PR #1116'])
   await view.unmount()
 })
 
-test('toggling a row writes the open map and an open Needs-you row leaves its end free for the reply', async () => {
+test('toggling a row writes the open map', async () => {
   const view = await one('needs-you', false)
   await view.toggle({ type: 'Collapsible', text: /#1107/ })
   assert.equal((view.persisted.plugin['open-tickets'] as Record<string, boolean>)[rows['needs-you'].id], true)
-  assert.ok(view.find({ type: 'Link', text: '#1107 on GitHub' }))
+  assert.ok(view.find({ type: 'Link', text: 'Issue' }))
   await view.unmount()
 })
 

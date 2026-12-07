@@ -48,6 +48,8 @@ const strip = [rows.merged, rows['in-review-two-prs'], rows.running, rows['needs
 
 export const ticketRow: Record<string, CheckScenario> = {
   ...Object.fromEntries(Object.entries(rows).flatMap(([name, t]) => [[`row-${name}`, serve([t], true)], [`row-${name}-folded`, serve([t], false)]])),
+  'row-running-details': { ...serve([rows.running], true), persisted: { plugin: { 'open-tickets': { [rows.running.id]: true }, 'open-details': { [rows.running.id]: true } } } },
+  'row-failed-220': serve([rows.failed], true),
   'row-folded-350': serve(strip, false),
   'row-folded-220': serve(strip, false)
 }

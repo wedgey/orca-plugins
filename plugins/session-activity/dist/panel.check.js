@@ -72,7 +72,7 @@ var epicA = () => epic(1103, "Order history: list and detail", [
 ]);
 var epicB = () => epic(1140, "Cart undo changes", [
   ticket(1140, 1141, "Invoice list", "Running"),
-  ticket(1140, 1142, "Payment methods", "Running"),
+  ticket(1140, 1142, "Payment methods", "Blocked", { blockers: ["wedgey/orca-plugins#1141"] }),
   ticket(1140, 1143, "Receipts", "Queued")
 ], { startedAt: minsAgo(40) });
 var loadingEpic = () => epic(1103, "wedgey/orca-plugins#1103", [], { lastReadAt: null, counts: countEpic([], 3) });
@@ -204,6 +204,8 @@ var endToEnd = row(1113, "End-to-end spec", "Blocked", { profile: null, blockers
 var strip = [rows.merged, rows["in-review-two-prs"], rows.running, rows["needs-you"], rows.blocked, rows.queued, rows.failed, endToEnd, { ...rows["merge-ready"], holdsLane: false }];
 var ticketRow = {
   ...Object.fromEntries(Object.entries(rows).flatMap(([name, t]) => [[`row-${name}`, serve3([t], true)], [`row-${name}-folded`, serve3([t], false)]])),
+  "row-running-details": { ...serve3([rows.running], true), persisted: { plugin: { "open-tickets": { [rows.running.id]: true }, "open-details": { [rows.running.id]: true } } } },
+  "row-failed-220": serve3([rows.failed], true),
   "row-folded-350": serve3(strip, false),
   "row-folded-220": serve3(strip, false)
 };
@@ -567,6 +569,12 @@ var model_dump_epic_11_default = {
 };
 
 // src/scenarios/shell.ts
+var id3 = (n) => `wedgey/orca-plugins#${n}`;
+var quiet = () => {
+  const m = oneEpic();
+  m.epics[0].tickets = m.epics[0].tickets.map((t) => t.number === 1105 ? { ...t, lastActivityAt: new Date(Date.now() - 34 * 6e4).toISOString() } : t);
+  return m;
+};
 var serve5 = (model) => ({ requests: { "epics.get": model } });
 var shell = {
   "shell-two-epics": serve5(twoEpics()),
@@ -576,7 +584,13 @@ var shell = {
   "shell-first-load": serve5({ epics: [loadingEpic()], activity: [] }),
   "shell-one-epic": serve5(oneEpic()),
   "shell-narrow": serve5(twoEpics()),
+  // After Reply: #1107 open, so the header drops its "1 needs you" chip.
+  "shell-ask-open": { ...serve5(oneEpic()), persisted: { plugin: { "open-tickets": { [id3(1107)]: true } } } },
   "lanes-tab": { ...serve5(twoEpics()), persisted: { plugin: { tab: "lanes" } } },
+  "lanes-tab-narrow": { ...serve5(twoEpics()), persisted: { plugin: { tab: "lanes" } } },
+  "lanes-tab-row-open": { ...serve5(twoEpics()), persisted: { plugin: { tab: "lanes", "open-lanes": { [id3(1105)]: true } } } },
+  "lanes-tab-one-epic-stuck": { ...serve5(quiet()), persisted: { plugin: { tab: "lanes" } } },
+  "activity-tab-narrow": { ...serve5(twoEpics()), persisted: { plugin: { tab: "activity" } } },
   "activity-tab": { ...serve5(twoEpics()), persisted: { plugin: { tab: "activity" } } },
   "shell-real-model": serve5(model_dump_epic_11_default)
 };

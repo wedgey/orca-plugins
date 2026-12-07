@@ -1,12 +1,13 @@
-import { Badge, Button, Callout, Card, Collapsible, Heading, Link, List, ListItem, Progress, RelativeTime, Row, Separator, Spinner, Stack, Tab, Tabs, Text, plugin, read, set, update } from 'orca'
+import { Badge, Button, Callout, Collapsible, Heading, Link, Progress, Row, Spinner, Stack, Tab, Tabs, Text, read, set, update } from 'orca'
 import type { Epic, Model, Ticket } from '../model/types'
 import type { StartEpicProps } from './seams'
 import { EpicEnd, ReadError } from './epic-end'
-import { LaneLink } from './lane-link'
 import { StartEpic } from './start-epic'
 import { formAtom } from './start-epic/state'
 import { TicketRow } from './ticket-row'
-import { askedLine, callouts, clamp, epicTitle, eventLine, finishedLast, foldedTitle, lanesOf, laneStateLine, numberOf, profileLine, stateTone, totals } from './shell-derive'
+import { ActivityTab } from './activity-tab'
+import { LanesTab } from './lanes-tab'
+import { askedLine, callouts, clamp, epicTitle, finishedLast, foldedAsks, foldedTitle, numberOf, totals } from './shell-derive'
 import { modelAtom, openEpicsAtom, openTicketsAtom, startOpenAtom, tabAtom } from './shell-state'
 
 const isFirstLoad = (e: Epic) => e.lastReadAt === null && e.tickets.length === 0
@@ -22,8 +23,7 @@ function goTo(epic: Epic, ticket: Ticket) {
   update(openTicketsAtom, (m) => ({ ...m, [ticket.id]: true }))
 }
 
-function GoTo({ epic, ticket, button }: { epic: Epic; ticket: Ticket; button: boolean }) {
-  const label = `Go to #${ticket.number}`
+function GoTo({ epic, ticket, button, label }: { epic: Epic; ticket: Ticket; button: boolean; label: string }) {
   return button ? (
     <Button size="xs" variant="outline" onPress={() => goTo(epic, ticket)}>{label}</Button>
   ) : (
@@ -42,13 +42,13 @@ function Alerts({ epics, now }: { epics: Epic[]; now: number }) {
           <Stack gap="xs">
             {many && <Text muted size="xs">{askedLine(ticket, now) ?? ''}</Text>}
             {many && <Text size="xs">{clamp(ticket.question?.text ?? '')}</Text>}
-            <GoTo epic={epic} ticket={ticket} button={many} />
+            <GoTo epic={epic} ticket={ticket} button={many} label="Reply" />
           </Stack>
         </Callout>
       ))}
       {failed.map(({ epic, ticket }) => (
         <Callout key={ticket.id} tone="danger" icon="error" title={`#${ticket.number} failed${where(epic)}`}>
-          <GoTo epic={epic} ticket={ticket} button={false} />
+          <GoTo epic={epic} ticket={ticket} button={false} label="See why" />
         </Callout>
       ))}
     </Stack>
@@ -90,80 +90,16 @@ function TicketsTab({ epics, now }: { epics: Epic[]; now: number }) {
   )
 }
 
-function LanesTab({ epics, now }: { epics: Epic[]; now: number }) {
-  return (
-    <Stack gap="md">
-      {epics.map((epic, i) => {
-        const { cards, queued } = lanesOf(epic)
-        return (
-          <Stack key={epic.id} gap="sm">
-            {i > 0 && <Separator />}
-            <Text weight="semibold">{foldedTitle(epic)}</Text>
-            <Text muted size="xs">{epic.end === 'running' ? `${mergedLine(epic)} · ${lanesLine(epic)}` : mergedLine(epic)}</Text>
-            {cards.map((t) => (
-              <Card key={t.id} title={`#${t.number} ${t.title}`} description={profileLine(t.profile)}>
-                <Stack gap="xs">
-                  <Row gap="sm" align="center" wrap>
-                    <Badge tone={stateTone(t.state)}>{t.state}</Badge>
-                    <Text muted size="xs">{laneStateLine(t, now) ?? ''}</Text>
-                  </Row>
-                  <Row gap="md" wrap>
-                    <Link href={t.url}>{`#${t.number} on GitHub`}</Link>
-                    {t.hasSession && <LaneLink ticketId={t.id} place="lanes" />}
-                  </Row>
-                </Stack>
-              </Card>
-            ))}
-            {queued.map((t) => (
-              <Row key={t.id} gap="sm" align="center" wrap>
-                <Badge tone="neutral">Queued</Badge>
-                <Link href={t.url}>{`#${t.number}`}</Link>
-                <Text muted size="xs">starts when a lane is free</Text>
-              </Row>
-            ))}
-          </Stack>
-        )
-      })}
-    </Stack>
-  )
-}
-
-/** shortcut: the node cap is 5000, so only the newest 50 draw; paging comes if the log gets long. */
-const ACTIVITY_MAX = 50
-
-function ActivityTab({ model }: { model: Model }) {
-  const byId = new Map(model.epics.flatMap((e) => e.tickets.map((t) => [t.id, t] as const)))
-  const events = [...model.activity].sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, ACTIVITY_MAX)
-  return (
-    <List label="Newest first">
-      {events.map((ev, i) => {
-        const t = ev.ticketId ? byId.get(ev.ticketId) : undefined
-        const line = eventLine(ev)
-        return (
-          <ListItem key={`${ev.at}-${ev.type}-${ev.ticketId ?? ev.epicId}-${i}`} icon={line.icon} title={line.title}>
-            <Row gap="sm" align="center" wrap>
-              {t && <Link href={t.url}>{`#${t.number}`}</Link>}
-              {line.pr && <Link href={line.pr.url}>{`PR #${line.pr.number}`}</Link>}
-              <Link href={model.epics.find((e) => e.id === ev.epicId)?.url}>{`#${numberOf(ev.epicId)}`}</Link>
-              <RelativeTime at={Date.parse(ev.at)} muted />
-              {ev.type === 'Needs you' && t?.state === 'Needs you' && <Badge tone="warning">Needs you</Badge>}
-            </Row>
-          </ListItem>
-        )
-      })}
-    </List>
-  )
-}
-
 function useStart(epics: Epic[]): Omit<StartEpicProps, 'placement'> {
   return { runningEpicIds: epics.map((e) => e.id), open: read(startOpenAtom), onOpenChange: (o) => set(startOpenAtom, o) }
 }
 
 function Badges({ epics }: { epics: Epic[] }) {
   const sum = totals(epics)
+  const folded = foldedAsks(epics, read(openTicketsAtom), read(openEpicsAtom)) > 0
   return (
     <>
-      {sum.needsYou > 0 && <Badge tone="warning">{`${sum.needsYou} needs you`}</Badge>}
+      {folded && <Badge tone="warning">{`${sum.needsYou} needs you`}</Badge>}
       {sum.failed > 0 && <Badge tone="danger">{`${sum.failed} failed`}</Badge>}
     </>
   )

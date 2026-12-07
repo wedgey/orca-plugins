@@ -1,5 +1,5 @@
 // Pure reads of the model for the shell: no components, so each is a unit test.
-import type { IconName, Tone } from 'orca'
+import type { Tone } from 'orca'
 import type { ActivityEvent, Epic, LaneState, Profile, Ticket } from '../model/types'
 
 /** `owner/repo#1103` -> `1103`. */
@@ -59,36 +59,50 @@ export function profileLine(p: Profile | null): string | undefined {
 export const stateTone = (s: LaneState): Tone =>
   ({ 'Needs you': 'warning', Failed: 'danger', Stuck: 'warning', Merged: 'success', 'Merge-ready': 'success', Running: 'accent', 'In review': 'accent', 'PR open': 'accent', Queued: 'neutral', Blocked: 'neutral' })[s] as Tone
 
-export function laneStateLine(t: Ticket, now: number): string | null {
-  if (t.state === 'Needs you') return 'keeps its lane while it waits'
-  if (t.verdict?.state === 'changes requested' && t.verdict.findings) {
-    return `fixing ${t.verdict.findings} review comment${t.verdict.findings === 1 ? '' : 's'}`
-  }
-  return t.lastActivityAt ? `last activity ${ago(t.lastActivityAt, now)} ago` : null
+/** A lane is stuck after this long without activity, so its line turns warning. */
+const STUCK_MS = 30 * 60_000
+
+/** Lane row line 2: the ask while it waits, else its last activity. */
+export function laneLine(t: Ticket, now: number): { text: string; tone: Tone | undefined } | null {
+  if (t.state === 'Needs you') return { text: 'keeps its lane while it waits', tone: undefined }
+  if (!t.lastActivityAt) return null
+  return { text: `last activity ${ago(t.lastActivityAt, now)} ago`, tone: now - Date.parse(t.lastActivityAt) >= STUCK_MS ? 'warning' : undefined }
 }
 
-export type EventLine = { title: string; icon: IconName; pr: { number: number; url: string } | null }
+// shortcut: the model keeps a cap per epic; all epics read the same setting, so the largest stands for the shared cap until the model carries one.
+export const lanesInUse = (epics: readonly Epic[]): string =>
+  `${epics.reduce((n, e) => n + e.counts.activeLanes, 0)} of ${Math.max(0, ...epics.map((e) => e.counts.cap))} lanes in use`
 
-export function eventLine(ev: ActivityEvent): EventLine {
+/** Asks whose row is not open on screen: closed, or inside a folded epic group (absent means open for the first epic only). */
+export function foldedAsks(epics: readonly Epic[], openTickets: Record<string, boolean>, openEpics: Record<string, boolean>): number {
+  const grouped = epics.length > 1
+  return epics
+    .flatMap((e, i) => e.tickets.filter((t) => t.state === 'Needs you').map((t) => !openTickets[t.id] || (grouped && !(openEpics[e.id] ?? i === 0))))
+    .filter(Boolean).length
+}
+
+/** Activity line 1: the event in words, its ticket first. */
+export function eventLine(ev: ActivityEvent): string {
   const d = ev.detail
-  const pr = d?.pr ?? null
+  const id = ev.ticketId ? `#${numberOf(ev.ticketId)} ` : ''
   switch (ev.type) {
     case 'Reviewer verdict': {
       const v = d?.verdict
-      if (v?.state === 'changes requested') return { title: `Changes requested (${v.findings ?? 0})`, icon: 'flag', pr: null }
-      return { title: v?.state === 'approved' ? 'Reviewer: Approved' : 'Reviewer: Reviewing', icon: 'check', pr: null }
+      if (v?.state === 'changes requested') return `${id}Reviewer: Changes requested (${v.findings ?? 0})`
+      return `${id}Reviewer: ${v?.state === 'approved' ? 'Approved' : 'Reviewing'}`
     }
     case 'Failed after retry':
-      return { title: `Failed after Retry ${d?.retry?.count ?? 1} of ${d?.retry?.max ?? 1}`, icon: 'error', pr: null }
+      return `${id}Failed after Retry ${d?.retry?.count ?? 1} of ${d?.retry?.max ?? 1}`
     case 'PR opened':
-      return { title: ev.type, icon: 'branch', pr }
+      if (!d?.pr) return `${id}PR opened`
+      return id ? `PR #${d.pr.number} opened for ${id.trim()}` : `PR #${d.pr.number} opened`
     case 'Merged':
-      return { title: ev.type, icon: 'check', pr }
+      return `${id}Merged${d?.pr ? ` (PR #${d.pr.number})` : ''}`
     case 'Needs you':
-      return { title: ev.type, icon: 'warning', pr: null }
+      return `${id}needs you`
     case 'Lane started':
-      return { title: ev.type, icon: 'play', pr: null }
+      return `${id}Lane started`
     case 'Epic started':
-      return { title: ev.type, icon: 'rocket', pr: null }
+      return `Epic #${numberOf(ev.epicId)} started`
   }
 }
