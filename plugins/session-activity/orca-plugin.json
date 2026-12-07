@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "session-activity",
   "name": "Session Activity",
-  "version": "0.3.5",
-  "description": "Watches the agent sessions of an epic and shows which need you.",
+  "version": "0.4.0",
+  "description": "Watches the agent sessions of an epic, an issue or a task and shows which need you.",
   "screenshots": [
     {
       "path": "assets/screenshots/listing-shell-real-model-dark.png",
@@ -57,7 +57,7 @@
       {
         "key": "laneCap",
         "title": "Lane cap",
-        "description": "How many lanes an epic runs at once.",
+        "description": "How many lanes run at once, across all epics and issues.",
         "type": "integer",
         "default": 3,
         "minimum": 1,

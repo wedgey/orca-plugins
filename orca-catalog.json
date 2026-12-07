@@ -6,7 +6,7 @@
     {
       "id": "wedgey.session-activity",
       "name": "Session Activity",
-      "description": "Watches the agent sessions of an epic and shows which need you.",
+      "description": "Watches the agent sessions of an epic, an issue or a task and shows which need you.",
       "source": {
         "kind": "git",
         "url": "https://github.com/wedgey/orca-plugins",
@@ -14,6 +14,84 @@
         "path": "plugins/session-activity"
       },
       "releases": [
+        {
+          "version": "0.4.0",
+          "commit": "81ed3d1defd003f9b1bdaff47e5fbb39fa0d78d4",
+          "contentHash": "50ebd9be59facd48ab7e30af65b29eb0f7bf5692c04905480e307483453ddbe2",
+          "execution": "trusted-worker",
+          "minimumOrca": "1.4.259",
+          "name": "Session Activity",
+          "contributes": [
+            {
+              "kind": "panels",
+              "name": "Session Activity"
+            },
+            {
+              "kind": "commands",
+              "name": "Start"
+            },
+            {
+              "kind": "commands",
+              "name": "Session Activity: toggle the right sidebar"
+            },
+            {
+              "kind": "events",
+              "name": "agent.status.changed"
+            },
+            {
+              "kind": "statusBarItems",
+              "name": "Sessions"
+            }
+          ],
+          "capabilities": [
+            "agent:read",
+            "agent:launch",
+            "workspace:read",
+            "notifications:show",
+            "storage:own",
+            "settings:own",
+            "workspace:write"
+          ],
+          "images": {
+            "screenshots": [
+              {
+                "path": "plugins/session-activity/assets/screenshots/listing-shell-real-model-dark.png",
+                "alt": "Session Activity panel in the dark theme: epic #11 with 2 of 9 tickets merged, a progress bar, and each ticket with its state",
+                "sha256": "6c1f7b41d744034134df1a7b656cf85fcfe0dad81997214923ed6a3237dbbf7a",
+                "width": 1920,
+                "height": 1200
+              },
+              {
+                "path": "plugins/session-activity/assets/screenshots/listing-row-needs-you-dark.png",
+                "alt": "A ticket that needs you: its question, the lane profile, and a reply box with Send reply",
+                "sha256": "baf351fd8392b73974c191d4c4a80020990b212304fc3fb9634f10d5ac529fb9",
+                "width": 1920,
+                "height": 1200
+              },
+              {
+                "path": "plugins/session-activity/assets/screenshots/listing-start-card-dark.png",
+                "alt": "Start epic form above two running epics, with a needs-you and a failed callout",
+                "sha256": "687ee4d53164e43ea39548a4a0457da84b3e8f8d7649e570af0270da55835875",
+                "width": 1920,
+                "height": 1200
+              },
+              {
+                "path": "plugins/session-activity/assets/screenshots/listing-end-all-merged-dark.png",
+                "alt": "A finished epic: all 9 tickets merged, with Remove from panel",
+                "sha256": "7d91ed71caee7437258d1fe503dccd2af15fc9aaf631a630468aef7097ceeeb1",
+                "width": 1920,
+                "height": 1200
+              },
+              {
+                "path": "plugins/session-activity/assets/screenshots/listing-shell-real-model-light.png",
+                "alt": "Session Activity panel in the light theme",
+                "sha256": "ab2866a686b49152f8d8c94a373a4b2051a412e7ccec4092ab71bf891936bf05",
+                "width": 1920,
+                "height": 1200
+              }
+            ]
+          }
+        },
         {
           "version": "0.3.5",
           "commit": "38fd434f962c6c62464103699aa945d431ceebde",
