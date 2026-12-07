@@ -332,7 +332,7 @@ function ReadError({ epics, now }) {
 }
 
 // src/panel/start-epic.tsx
-import { Button as Button3, Callout as Callout3, Card, Field, Link as Link4, Row as Row4, Select, Spinner as Spinner2, Stack as Stack4, Tab, Tabs, Text as Text4, Textarea as Textarea2, read as read3, set as set3 } from "orca";
+import { Box as Box2, Button as Button3, Callout as Callout3, Field, Link as Link4, Row as Row4, Select, Spinner as Spinner2, Stack as Stack4, Tab, Tabs, Text as Text4, Textarea as Textarea2, read as read3, set as set3 } from "orca";
 
 // src/panel/start-epic/state.ts
 import { atom as atom4, plugin as plugin4, set as set2, update as update3 } from "orca";
@@ -454,7 +454,7 @@ function StartEpic({ placement, open: open2, onOpenChange }) {
     );
   }
   if (!isOpen) return null;
-  return /* @__PURE__ */ jsx4(Card, { children: /* @__PURE__ */ jsx4(Body, { f, onOpenChange }) });
+  return /* @__PURE__ */ jsx4(Box2, { border: true, radius: "md", padding: "sm", children: /* @__PURE__ */ jsx4(Body, { f, onOpenChange }) });
 }
 function listView(kind) {
   const list = kind === "epic" ? read3(listAtom) : read3(issuesAtom);
@@ -553,7 +553,7 @@ function Body({ f, onOpenChange }) {
 }
 
 // src/panel/ticket-row.tsx
-import { Badge, Box as Box2, Collapsible, KeyValue, Link as Link6, Row as Row5, Stack as Stack5, Text as Text6, read as read4, update as update4 } from "orca";
+import { Badge, Box as Box3, Collapsible, KeyValue, Link as Link6, Row as Row5, Stack as Stack5, Text as Text6, read as read4, update as update4 } from "orca";
 
 // src/panel/ticket-row/derive.ts
 var agoOf = (from, now) => {
@@ -723,8 +723,8 @@ function Detail({ ticket, epic, now }) {
 function TicketRow({ ticket, epic, open: open2, onOpenChange, now }) {
   const line = foldedLine(ticket, now);
   return /* @__PURE__ */ jsxs6(Row5, { gap: "sm", align: "start", wrap: true, children: [
-    /* @__PURE__ */ jsx6(Box2, { grow: true, width: TITLE_BASIS, minWidth: TITLE_MIN_WIDTH, children: /* @__PURE__ */ jsx6(Collapsible, { title: `#${ticket.number} ${ticket.title}`, description: open2 && hiddenWhenOpen(ticket, line) ? void 0 : line ?? void 0, open: open2, onChange: onOpenChange, children: /* @__PURE__ */ jsx6(Detail, { ticket, epic, now }) }) }),
-    /* @__PURE__ */ jsx6(Box2, { paddingY: "sm", children: /* @__PURE__ */ jsx6(Badge, { tone: stateTone(ticket.state), children: ticket.state }) })
+    /* @__PURE__ */ jsx6(Box3, { grow: true, width: TITLE_BASIS, minWidth: TITLE_MIN_WIDTH, children: /* @__PURE__ */ jsx6(Collapsible, { title: `#${ticket.number} ${ticket.title}`, description: open2 && hiddenWhenOpen(ticket, line) ? void 0 : line ?? void 0, open: open2, onChange: onOpenChange, children: /* @__PURE__ */ jsx6(Detail, { ticket, epic, now }) }) }),
+    /* @__PURE__ */ jsx6(Box3, { paddingY: "sm", children: /* @__PURE__ */ jsx6(Badge, { tone: stateTone(ticket.state), children: ticket.state }) })
   ] });
 }
 
@@ -756,7 +756,7 @@ function ActivityTab({ model }) {
 }
 
 // src/panel/lanes-tab.tsx
-import { Badge as Badge3, Box as Box3, Collapsible as Collapsible2, KeyValue as KeyValue2, Link as Link8, Row as Row7, Stack as Stack6, Text as Text8, read as read5, update as update5 } from "orca";
+import { Badge as Badge3, Box as Box4, Collapsible as Collapsible2, KeyValue as KeyValue2, Link as Link8, Row as Row7, Stack as Stack6, Text as Text8, read as read5, update as update5 } from "orca";
 
 // src/panel/run-card/derive.ts
 var title = (r) => r.kind === "issue" ? `#${r.number} ${r.title}` : r.title;
@@ -879,12 +879,12 @@ function LaneRow({ lane, now }) {
   const profile = profileLine(lane.profile);
   return /* @__PURE__ */ jsxs8(Stack6, { gap: "xs", children: [
     /* @__PURE__ */ jsxs8(Row7, { gap: "sm", align: "start", wrap: true, children: [
-      /* @__PURE__ */ jsx8(Box3, { grow: true, width: "0%", minWidth: 180, children: /* @__PURE__ */ jsx8(Collapsible2, { title: lane.title, open: open2, onChange: (o) => update5(openLanesAtom, (m) => ({ ...m, [lane.key]: o })), children: /* @__PURE__ */ jsxs8(Stack6, { gap: "sm", children: [
+      /* @__PURE__ */ jsx8(Box4, { grow: true, width: "0%", minWidth: 180, children: /* @__PURE__ */ jsx8(Collapsible2, { title: lane.title, open: open2, onChange: (o) => update5(openLanesAtom, (m) => ({ ...m, [lane.key]: o })), children: /* @__PURE__ */ jsxs8(Stack6, { gap: "sm", children: [
         /* @__PURE__ */ jsx8(LaneFacts, { lane, now }),
         profile && /* @__PURE__ */ jsx8(KeyValue2, { items: [{ label: "Profile", value: profile }] }),
         lane.session && /* @__PURE__ */ jsx8(SessionLink, { input: lane.session, place: "lanes", label: "Open lane session" })
       ] }) }) }),
-      /* @__PURE__ */ jsx8(Box3, { paddingY: "sm", children: /* @__PURE__ */ jsx8(Badge3, { tone: stateTone(lane.state), children: lane.state }) })
+      /* @__PURE__ */ jsx8(Box4, { paddingY: "sm", children: /* @__PURE__ */ jsx8(Badge3, { tone: stateTone(lane.state), children: lane.state }) })
     ] }),
     !open2 && /* @__PURE__ */ jsx8(LaneFacts, { lane, now })
   ] });
@@ -915,7 +915,7 @@ function LanesTab({ epics, runs = [], lanes, now }) {
 }
 
 // src/panel/run-card.tsx
-import { Badge as Badge4, Box as Box4, Button as Button4, atom as atom5, Callout as Callout4, Collapsible as Collapsible3, KeyValue as KeyValue3, Link as Link9, List as List2, ListItem as ListItem2, Progress, Row as Row8, Skeleton, Stack as Stack7, Text as Text9, Textarea as Textarea3, plugin as plugin5, read as read6, set as set4, update as update6 } from "orca";
+import { Badge as Badge4, Box as Box5, Button as Button4, atom as atom5, Callout as Callout4, Collapsible as Collapsible3, KeyValue as KeyValue3, Link as Link9, List as List2, ListItem as ListItem2, Progress, Row as Row8, Skeleton, Stack as Stack7, Text as Text9, Textarea as Textarea3, plugin as plugin5, read as read6, set as set4, update as update6 } from "orca";
 import { jsx as jsx9, jsxs as jsxs9 } from "orca/jsx-runtime";
 var RUNS_SHOWN = 2;
 var settle2 = (p) => p.catch(() => void 0);
@@ -1026,9 +1026,9 @@ function Body2({ run, now, withLanes, stale }) {
 function RunCard({ run, open: open2, now, withLanes, stale }) {
   const badge = badgeOf(run);
   const line = open2 ? stale ? null : ageLine(run, now) : stale && staleLine(run, now) || (foldedLine2(run, now) ?? ageLine(run, now));
-  return /* @__PURE__ */ jsx9(Box4, { border: true, radius: "md", padding: "sm", children: /* @__PURE__ */ jsxs9(Row8, { gap: "sm", align: "start", wrap: true, children: [
-    /* @__PURE__ */ jsx9(Box4, { grow: true, width: "0%", minWidth: 180, children: /* @__PURE__ */ jsx9(Collapsible3, { title: title(run), description: line ?? void 0, open: open2, onChange: (o) => fold(run, o), children: /* @__PURE__ */ jsx9(Body2, { run, now, withLanes, stale }) }) }),
-    /* @__PURE__ */ jsx9(Box4, { paddingY: "sm", children: /* @__PURE__ */ jsx9(Badge4, { tone: badge.tone, children: badge.text }) })
+  return /* @__PURE__ */ jsx9(Box5, { border: true, radius: "md", padding: "sm", children: /* @__PURE__ */ jsxs9(Row8, { gap: "sm", align: "start", wrap: true, children: [
+    /* @__PURE__ */ jsx9(Box5, { grow: true, width: "0%", minWidth: 180, children: /* @__PURE__ */ jsx9(Collapsible3, { title: title(run), description: line ?? void 0, open: open2, onChange: (o) => fold(run, o), children: /* @__PURE__ */ jsx9(Body2, { run, now, withLanes, stale }) }) }),
+    /* @__PURE__ */ jsx9(Box5, { paddingY: "sm", children: /* @__PURE__ */ jsx9(Badge4, { tone: badge.tone, children: badge.text }) })
   ] }) });
 }
 function runView(runs, epics) {

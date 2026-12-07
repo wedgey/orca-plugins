@@ -362,15 +362,19 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     return model
   })
 
-  /** The focused workspace's id, folder and host; throws a host error, answers null when none is focused. */
-  const focused = async (): Promise<{ workspaceId: string; path: string | null; hostId?: string | null } | null> => {
+  /** The focused workspace's context id (Orca CLI lookups), list row id (launches), folder and host; throws a host error, answers null when none is focused. */
+  const focused = async (): Promise<{ workspaceId: string; rowId: string; path: string | null; hostId?: string | null } | null> => {
     const ctx = await orca.host.call('workspace.readContext', {})
     if (!ctx?.workspaceId) return null
     const { workspaces } = await orca.host.call('workspace.list', {})
-    const row =
-      workspaces.find((w) => w.id === ctx.workspaceId) ??
-      workspaces.find((w) => w.branch === ctx.branch && w.name === ctx.displayName)
-    return { workspaceId: ctx.workspaceId, path: row?.path ?? ctx.workspaceId.split('::')[1] ?? null, hostId: row?.hostId }
+    // `identity:<host>/…` names its host; a same-named row on another host is another computer's checkout.
+    const host = /^identity:([^/]+)\//.exec(ctx.workspaceId)?.[1] ?? null
+    const byId = workspaces.find((w) => w.id === ctx.workspaceId)
+    const byName = workspaces.find((w) => w.branch === ctx.branch && w.name === ctx.displayName && (!host || w.hostId === host))
+    const row = byId ?? byName
+    // Without a host to tie it to, a name match is not trusted with the launch.
+    const rowId = (byId ?? (host ? byName : undefined))?.id ?? ctx.workspaceId
+    return { workspaceId: ctx.workspaceId, rowId, path: row?.path ?? ctx.workspaceId.split('::')[1] ?? null, hostId: row?.hostId }
   }
 
   // Orca leaves hostId null when a worktree row records no host, SSH ones included, so the folder decides.
@@ -380,11 +384,13 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
   /** `owner/repo` of the workspace, or null when it is not a GitHub repo. A workspace on another computer has no folder here, so Orca names its repo. */
   const repoHere = async (ws: { workspaceId: string; path: string | null; hostId?: string | null }): Promise<string | null> => {
     if (!onThisComputer(ws)) {
-      const { projectId } = await where(ws.workspaceId).catch((e) => {
+      const { projectId, environment } = await where(ws.workspaceId).catch((e) => {
         // The panel reads not_found as a missing gh; a missing orca is a plain failure.
         throw e instanceof CliError && e.code === 'not_found' ? new CliError('failed', e.message) : e
       })
-      return projectId ? tm.repoOfProject(projectId) : null
+      const repo = projectId ? tm.repoOfProject(projectId) : null
+      // Orca records no project for some worktrees, the main one included, so gh reads the folder where it lives.
+      return repo ?? (environment && ws.path ? tmFor(environment).repoOf(ws.path).catch(() => null) : null)
     }
     return ws.path ? tm.repoOf(ws.path) : null
   }
@@ -475,13 +481,21 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
   const justStarted = (mine: StoredEpic | StoredRun | undefined, run: OrcaRunState | undefined) =>
     !!mine?.startedAt && now() - Date.parse(mine.startedAt) < START_GRACE_MS && !(run && run.run.createdAt >= mine.startedAt)
 
+  /** Launches with the list row id, then once with the context id when Orca says it has no workspace with the first. */
   async function launch(ws: Here['ws'], prompt: string): Promise<Failure | null> {
-    try {
-      await orca.host.call('agent.launch', { workspaceId: ws.workspaceId, agent: 'claude', prompt })
-      return null
-    } catch (e) {
-      return { error: 'launch_failed', reason: message(e) }
+    let reason = ''
+    for (const workspaceId of new Set([ws.rowId, ws.workspaceId])) {
+      try {
+        await orca.host.call('agent.launch', { workspaceId, agent: 'claude', prompt })
+        return null
+      } catch (e) {
+        orca.log(`agent.launch ${workspaceId}: ${message(e)}`)
+        reason = message(e)
+        // Any other error, a timeout above all, may come after the agent started; a retry would start a second one.
+        if (!/no workspace/i.test(reason)) break
+      }
     }
+    return { error: 'launch_failed', reason }
   }
 
   /** One start per id at a time, epics and issues alike. */

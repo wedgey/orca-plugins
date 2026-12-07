@@ -1201,16 +1201,21 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
     const ctx = await orca2.host.call("workspace.readContext", {});
     if (!ctx?.workspaceId) return null;
     const { workspaces } = await orca2.host.call("workspace.list", {});
-    const row = workspaces.find((w) => w.id === ctx.workspaceId) ?? workspaces.find((w) => w.branch === ctx.branch && w.name === ctx.displayName);
-    return { workspaceId: ctx.workspaceId, path: row?.path ?? ctx.workspaceId.split("::")[1] ?? null, hostId: row?.hostId };
+    const host = /^identity:([^/]+)\//.exec(ctx.workspaceId)?.[1] ?? null;
+    const byId = workspaces.find((w) => w.id === ctx.workspaceId);
+    const byName = workspaces.find((w) => w.branch === ctx.branch && w.name === ctx.displayName && (!host || w.hostId === host));
+    const row = byId ?? byName;
+    const rowId = (byId ?? (host ? byName : void 0))?.id ?? ctx.workspaceId;
+    return { workspaceId: ctx.workspaceId, rowId, path: row?.path ?? ctx.workspaceId.split("::")[1] ?? null, hostId: row?.hostId };
   };
   const onThisComputer = (ws) => (!ws.hostId || ws.hostId === "local") && !!ws.path && isHere(ws.path);
   const repoHere = async (ws) => {
     if (!onThisComputer(ws)) {
-      const { projectId } = await where(ws.workspaceId).catch((e) => {
+      const { projectId, environment } = await where(ws.workspaceId).catch((e) => {
         throw e instanceof CliError && e.code === "not_found" ? new CliError("failed", e.message) : e;
       });
-      return projectId ? tm.repoOfProject(projectId) : null;
+      const repo = projectId ? tm.repoOfProject(projectId) : null;
+      return repo ?? (environment && ws.path ? tmFor(environment).repoOf(ws.path).catch(() => null) : null);
     }
     return ws.path ? tm.repoOf(ws.path) : null;
   };
@@ -1282,12 +1287,18 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
   }
   const justStarted = (mine, run2) => !!mine?.startedAt && now() - Date.parse(mine.startedAt) < START_GRACE_MS && !(run2 && run2.run.createdAt >= mine.startedAt);
   async function launch(ws, prompt) {
-    try {
-      await orca2.host.call("agent.launch", { workspaceId: ws.workspaceId, agent: "claude", prompt });
-      return null;
-    } catch (e) {
-      return { error: "launch_failed", reason: message(e) };
+    let reason = "";
+    for (const workspaceId of /* @__PURE__ */ new Set([ws.rowId, ws.workspaceId])) {
+      try {
+        await orca2.host.call("agent.launch", { workspaceId, agent: "claude", prompt });
+        return null;
+      } catch (e) {
+        orca2.log(`agent.launch ${workspaceId}: ${message(e)}`);
+        reason = message(e);
+        if (!/no workspace/i.test(reason)) break;
+      }
     }
+    return { error: "launch_failed", reason };
   }
   const starting = /* @__PURE__ */ new Set();
   async function once(id, go) {
