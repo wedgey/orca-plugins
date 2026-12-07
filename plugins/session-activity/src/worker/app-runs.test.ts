@@ -259,3 +259,36 @@ test('an issue run whose GitHub read fails shows the read error and logs nothing
   assert.ok(!(w.host.data().storage as { runSnapshot?: Record<string, unknown> }).runSnapshot?.[ISSUE])
   await done(w)
 })
+
+test('run.start for a task: a second press with the same text does not launch again, at once or a moment later', async () => {
+  const { w } = await mount(answers({ taskRun: false }).answers, { results: workspace })
+  const both = await Promise.all([w.request('run.start', { kind: 'task', text: 'Fix it' }), w.request('run.start', { kind: 'task', text: 'Fix it' })])
+  assert.deepEqual(both, [{ started: true }, { error: 'already_running', reason: 'task:Fix it is starting.' }])
+  assert.deepEqual(await w.request('run.start', { kind: 'task', text: 'Fix it' }), { error: 'already_running', reason: 'This task was started a moment ago.' })
+  assert.deepEqual(await w.request('run.start', { kind: 'task', text: 'Something else' }), { started: true })
+  assert.equal(w.host.callsOf('agent.launch').length, 2)
+  await done(w)
+})
+
+test('a rate limit on an issue read backs off; a status event does not read the issue again', async () => {
+  const a = answers({ taskRun: false }).answers
+  const { w, cli } = await mount({ ...a, [ISSUE_READ]: () => { throw new CliError('rate_limited', 'API rate limit exceeded') } })
+  const reads = () => cli.calls.filter((c) => c.join(' ').startsWith(ISSUE_READ)).length
+  const before = reads()
+  await w.emit('agent.status.changed', { workspaceId: 'ws::/repo', paneKey: COORDINATOR_PANE, state: 'working', receivedAt: NOW })
+  const model = (await w.request('epics.get', {})) as Model
+  assert.equal(reads(), before)
+  assert.deepEqual(runOf(model, ISSUE).readError, { source: 'github', message: 'API rate limit exceeded' })
+  await done(w)
+})
+
+test('stored epic lines from before runs existed still load beside the run lines', async () => {
+  const old = { type: 'Lane started', epicId: EPIC, ticketId: 'acme/app#1', at: '2026-12-06T01:00:00.000Z' }
+  const a = answers({ taskRun: false })
+  const { w, get } = await mount(a.answers, { storage: { activity: [old], snapshot: {} } })
+  a.state.tasks[1].status = 'completed'
+  const model = await get()
+  assert.ok(model.activity.some((e) => !isRunEvent(e) && e.type === 'Lane started' && e.at === old.at))
+  assert.ok(model.activity.some((e) => isRunEvent(e) && e.type === 'Step done'))
+  await done(w)
+})

@@ -534,7 +534,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     if (input.kind === 'task') {
       const text = input.text?.trim()
       if (!text) return { error: 'invalid_task', reason: 'Describe the task.' }
-      return startTask(text, input.notes)
+      return once(`task:${text}`, () => startTask(text, input.notes))
     }
     const parsed = tm.parse(input.issueId ?? '')
     if (!parsed) return { error: 'invalid_issue', reason: `Not an issue link or id: ${input.issueId}` }
@@ -568,8 +568,9 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     return { started: true }
   }
 
-  /** shortcut: a task shows only once its session makes its run (it has no id before), so the Start form's grace is the panel's to keep. */
+  /** shortcut: a task has no id until its session makes its run, so it shows from then on, and a start waits in `pendingTasks` keyed by its text. */
   async function startTask(text: string, notes: string | undefined): Out<'run.start'> {
+    if (pendingTasks.some((p) => p.text === text && now() - Date.parse(p.at) < START_GRACE_MS)) return { error: 'already_running', reason: 'This task was started a moment ago.' }
     const here = await focusedHere('Open a workspace first.')
     if ('error' in here) return here
     const at = iso()

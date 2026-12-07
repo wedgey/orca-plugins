@@ -40,19 +40,19 @@ export type RunStateInput = {
 
 /**
  * The run's precedence (canon §13): the first rule that holds wins.
- * Merged and Done come before Stopped: a session that exits after its PR merges, with a step left unmarked, is done, not stopped.
+ * shortcut: "In review" is the ticket rule (`reviewState`: the reviewer's verdict or changes requested), not GitHub's "review requested"; switch if the owner wants the latter.
  */
 export function runState({ open, prs, steps, kind, hasRun, live, needsYou, idleMs }: RunStateInput): RunState {
   if (needsYou) return 'Needs you'
   if (!live && steps.some((s) => s.state === 'Failed')) return 'Failed'
   if (live && idleMs !== null && idleMs > STUCK_MS) return 'Stuck'
+  const gone = hasRun && !live
+  const left = !steps.length || steps.some((s) => s.state !== 'Done')
+  if (gone && left) return 'Stopped'
   // `prs` is newest first, as for tickets.
   const pr = prs.find((p) => p.state !== 'Closed')
   if (pr?.state === 'Merged') return 'Merged'
   if (!open) return 'Done'
-  const gone = hasRun && !live
-  const left = !steps.length || steps.some((s) => s.state !== 'Done')
-  if (gone && left) return 'Stopped'
   if (gone && !pr && kind === 'task') return 'Done'
   if (pr?.state === 'Open') return reviewState(pr as TrackerPr) as RunState
   if (pr) return 'PR open'
@@ -109,6 +109,7 @@ export function buildRun({ id, kind, title, issue, run, stored, sessions, now, l
   const done = new Set(tasks.filter((t) => t.status === 'completed').map((t) => t.id))
   const steps: Step[] = tasks.map((t) => {
     const state = STEP_STATE[t.status] ?? 'To do'
+    // shortcut: Orca's task row has no start time, so a Doing step's start is when the worker first saw it Doing (withStepStarts); read it from Orca if a task gains one.
     return {
       id: t.id,
       title: t.title,
@@ -126,6 +127,7 @@ export function buildRun({ id, kind, title, issue, run, stored, sessions, now, l
     ? { text: agent!.message?.trim() || 'The session is waiting for you.', askedAt: new Date(agent!.updatedAt ?? Date.parse(run!.run.createdAt)).toISOString(), replySupported: false }
     : (lanes.find((l) => l.question)?.question ?? null)
   const lastOut = (handle && run?.terminals[handle]) || null
+  // shortcut: a task reads no PR (its worktree branch's PR is not looked up), so a task ends Done or Stopped, never Merged; look the branch up when a task opens PRs.
   const trackerPrs = issue?.prs ?? []
   const state = runState({ open: issue?.open ?? true, prs: trackerPrs, steps, kind, hasRun: !!run, live, needsYou: !!question, idleMs: lastOut === null ? null : now - lastOut })
   const failed = steps.find((s) => s.state === 'Failed')

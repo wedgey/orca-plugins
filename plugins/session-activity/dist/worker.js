@@ -462,12 +462,12 @@ function runState({ open, prs, steps, kind, hasRun, live, needsYou: needsYou2, i
   if (needsYou2) return "Needs you";
   if (!live && steps.some((s) => s.state === "Failed")) return "Failed";
   if (live && idleMs !== null && idleMs > STUCK_MS) return "Stuck";
-  const pr = prs.find((p) => p.state !== "Closed");
-  if (pr?.state === "Merged") return "Merged";
-  if (!open) return "Done";
   const gone = hasRun && !live;
   const left = !steps.length || steps.some((s) => s.state !== "Done");
   if (gone && left) return "Stopped";
+  const pr = prs.find((p) => p.state !== "Closed");
+  if (pr?.state === "Merged") return "Merged";
+  if (!open) return "Done";
   if (gone && !pr && kind === "task") return "Done";
   if (pr?.state === "Open") return reviewState(pr);
   if (pr) return "PR open";
@@ -1332,7 +1332,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
     if (input.kind === "task") {
       const text = input.text?.trim();
       if (!text) return { error: "invalid_task", reason: "Describe the task." };
-      return startTask(text, input.notes);
+      return once(`task:${text}`, () => startTask(text, input.notes));
     }
     const parsed = tm.parse(input.issueId ?? "");
     if (!parsed) return { error: "invalid_issue", reason: `Not an issue link or id: ${input.issueId}` };
@@ -1365,6 +1365,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
     return { started: true };
   }
   async function startTask(text, notes) {
+    if (pendingTasks.some((p) => p.text === text && now() - Date.parse(p.at) < START_GRACE_MS)) return { error: "already_running", reason: "This task was started a moment ago." };
     const here = await focusedHere("Open a workspace first.");
     if ("error" in here) return here;
     const at = iso();
