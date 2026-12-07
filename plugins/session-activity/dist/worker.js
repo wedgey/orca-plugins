@@ -446,6 +446,25 @@ function gitHub(cli) {
   }
 }
 
+// src/model/run-order.ts
+var shortName = (r) => {
+  if (r.kind === "issue") return `#${r.number}`;
+  const words = r.title.trim().split(/\s+/);
+  return words.length > 3 ? `${words.slice(0, 3).join(" ")}\u2026` : r.title.trim();
+};
+var ATTENTION = {
+  "Needs you": 0,
+  Failed: 1,
+  Stuck: 2,
+  Stopped: 3,
+  "Merge-ready": 4,
+  Running: 5,
+  "PR open": 5,
+  "In review": 5,
+  Merged: 6,
+  Done: 6
+};
+
 // src/worker/runs.ts
 var ISSUE_PREFIX = "Issue: ";
 var TASK_PREFIX = "Task: ";
@@ -544,23 +563,6 @@ function buildRun({ id, kind, title, issue, run: run2, stored, sessions, now, la
     error: state === "Failed" && failed ? `${failed.title} failed: ${failed.error}` : null
   };
 }
-var shortName = (r) => {
-  if (r.kind === "issue") return `#${r.number}`;
-  const words = r.title.trim().split(/\s+/);
-  return words.length > 3 ? `${words.slice(0, 3).join(" ")}\u2026` : r.title.trim();
-};
-var ATTENTION = {
-  "Needs you": 0,
-  Failed: 1,
-  Stuck: 2,
-  Stopped: 3,
-  "Merge-ready": 4,
-  Running: 5,
-  "PR open": 5,
-  "In review": 5,
-  Merged: 6,
-  Done: 6
-};
 function diffRuns(prev, runs, at) {
   const events = [];
   const next = {};

@@ -214,9 +214,9 @@ function laneLine(t, now) {
   return { text: `last activity ${ago(t.lastActivityAt, now)} ago`, tone: now - Date.parse(t.lastActivityAt) >= STUCK_MS ? "warning" : void 0 };
 }
 var lanesInUse = ({ inUse, cap: cap2 }) => `${inUse} of ${cap2} lanes in use`;
-function foldedAsks(epics, openTickets, openEpics) {
+function foldedAsks(epics, openTickets, openEpics, onTickets = true) {
   const grouped = epics.length > 1;
-  return epics.flatMap((e, i) => e.tickets.filter((t) => t.state === "Needs you").map((t) => !openTickets[t.id] || grouped && !(openEpics[e.id] ?? i === 0))).filter(Boolean).length;
+  return epics.flatMap((e, i) => e.tickets.filter((t) => t.state === "Needs you").map((t) => !onTickets || !openTickets[t.id] || grouped && !(openEpics[e.id] ?? i === 0))).filter(Boolean).length;
 }
 function eventLine(ev) {
   const d = ev.detail;
@@ -235,7 +235,7 @@ function eventLine(ev) {
     case "Merged":
       return `${id}Merged${d?.pr ? ` (PR #${d.pr.number})` : ""}`;
     case "Needs you":
-      return `${id}needs you`;
+      return id ? `${id}needs you` : `Epic #${numberOf(ev.epicId)} needs you`;
     case "Lane started":
       return `${id}Lane started`;
     case "Epic started":
@@ -486,7 +486,8 @@ function prSegments(pr) {
 }
 function hiddenWhenOpen(t, line) {
   if (!line) return false;
-  return t.prs.some((pr) => prSegments(pr).some((s) => s.text !== pr.state && line.includes(s.text)));
+  const facts = new Set(t.prs.flatMap((pr) => prSegments(pr).filter((s) => s.text !== pr.state).map((s) => s.text)));
+  return line.split(" \xB7 ").every((part) => facts.has(part));
 }
 function foldedLine(t, now) {
   const pr = reviewPr(t);

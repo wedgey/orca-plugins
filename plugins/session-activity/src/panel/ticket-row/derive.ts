@@ -41,10 +41,11 @@ export function prSegments(pr: PullRequest): { text: string; tone?: Tone }[] {
   ]
 }
 
-/** An open row drops line 2 when it repeats a fact the links row shows: checks, failing checks or the review. */
+/** An open row drops line 2 only when each of its parts is exactly a fact the links row shows (checks, failing checks, the review). */
 export function hiddenWhenOpen(t: Ticket, line: string | null): boolean {
   if (!line) return false
-  return t.prs.some((pr) => prSegments(pr).some((s) => s.text !== pr.state && line.includes(s.text)))
+  const facts = new Set(t.prs.flatMap((pr) => prSegments(pr).filter((s) => s.text !== pr.state).map((s) => s.text)))
+  return line.split(' · ').every((part) => facts.has(part))
 }
 
 /** One line of state under the title. Null draws no description. */
