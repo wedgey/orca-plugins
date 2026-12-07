@@ -1,5 +1,5 @@
 import { Badge, Button, Callout, Card, Collapsible, Heading, Link, List, ListItem, Progress, RelativeTime, Row, Separator, Spinner, Stack, Tab, Tabs, Text, plugin, read, set, update } from 'orca'
-import type { Epic, Model, Ticket } from '../model/types'
+import { isRunEvent, type ActivityEvent, type Epic, type Model, type Ticket } from '../model/types'
 import type { StartEpicProps } from './seams'
 import { EpicEnd, ReadError } from './epic-end'
 import { LaneLink } from './lane-link'
@@ -133,7 +133,8 @@ const ACTIVITY_MAX = 50
 
 function ActivityTab({ model }: { model: Model }) {
   const byId = new Map(model.epics.flatMap((e) => e.tickets.map((t) => [t.id, t] as const)))
-  const events = [...model.activity].sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, ACTIVITY_MAX)
+  // Run events draw in the run cards' Activity tab (next ticket); until then the tab keeps the epics' lines only.
+  const events = model.activity.filter((e): e is ActivityEvent => !isRunEvent(e)).sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, ACTIVITY_MAX)
   return (
     <List label="Newest first">
       {events.map((ev, i) => {

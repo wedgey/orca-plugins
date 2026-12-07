@@ -87,8 +87,8 @@ var activity = () => [
   act("Lane started", id(1103), id(1105), 118),
   act("Epic started", id(1103), null, 120)
 ];
-var twoEpics = () => ({ epics: [epicB(), epicA()], activity: activity() });
-var oneEpic = () => ({ epics: [epicA()], activity: activity() });
+var twoEpics = () => ({ epics: [epicB(), epicA()], runs: [], lanes: { inUse: 0, cap: 3 }, activity: activity() });
+var oneEpic = () => ({ epics: [epicA()], runs: [], lanes: { inUse: 0, cap: 3 }, activity: activity() });
 
 // src/scenarios/status-bar.ts
 var TITLES = {
@@ -117,8 +117,8 @@ function epicWith(number, total, merged, states = [], extra = {}) {
   );
   return epic(number, TITLES[number] ?? `Epic ${number}`, tickets, { counts: countEpic(tickets, 3), ...extra });
 }
-var one = (e) => ({ epics: [e], activity: [] });
-var two = (a, b) => ({ epics: [a, b], activity: [] });
+var one = (e) => ({ epics: [e], runs: [], lanes: { inUse: 0, cap: 3 }, activity: [] });
+var two = (a, b) => ({ epics: [a, b], runs: [], lanes: { inUse: 0, cap: 3 }, activity: [] });
 var serve = (m) => ({ requests: { "epics.get": m } });
 var statusBar = {
   "status-single-accent": serve(one(epicWith(1103, 9, 1, ["Running"]))),
@@ -130,7 +130,7 @@ var statusBar = {
   "status-two-failed": serve(two(epicWith(1103, 9, 1, ["Failed"]), epicWith(1140, 3, 0, ["Running"]))),
   "status-two-accent": serve(two(epicWith(1103, 9, 1, ["Running"]), epicWith(1140, 3, 1, ["Running"]))),
   "status-two-done": serve(two(epicWith(1103, 9, 9, [], { end: "done" }), epicWith(1140, 3, 3, [], { end: "done" }))),
-  "status-no-epic": serve({ epics: [], activity: [] }),
+  "status-no-epic": serve({ epics: [], runs: [], lanes: { inUse: 0, cap: 3 }, activity: [] }),
   "notification-needs-you": serve(one(epicWith(1103, 9, 1, ["Needs you"]))),
   "notification-failed": serve(one(epicWith(1103, 9, 1, ["Failed"]))),
   "notification-epic-done": serve(one(epicWith(1103, 9, 9, [], { end: "done" })))
@@ -139,7 +139,7 @@ var statusBar = {
 // src/scenarios/epic-end.ts
 var id2 = (n) => `wedgey/orca-plugins#${n}`;
 var pr = (n) => `https://github.com/wedgey/orca-plugins/pull/${n}`;
-var serve2 = (...epics) => ({ requests: { "epics.get": { epics, activity: [] } } });
+var serve2 = (...epics) => ({ requests: { "epics.get": { epics, runs: [], lanes: { inUse: 0, cap: 3 }, activity: [] } } });
 var open = (epicId) => ({ plugin: { "open-epics": { [epicId]: true } } });
 var patch = (e, number, extra) => ({ ...e, tickets: e.tickets.map((t) => t.number === number ? { ...t, ...extra } : t) });
 var allMerged = () => epicWith(1103, 9, 9, [], { end: "done" });
@@ -166,7 +166,7 @@ var epicEnd = {
 };
 
 // src/scenarios/empty.ts
-var empty = { empty: {}, "empty-activity": { requests: { "epics.get": { epics: [], activity: [] } } } };
+var empty = { empty: {}, "empty-activity": { requests: { "epics.get": { epics: [], runs: [], lanes: { inUse: 0, cap: 3 }, activity: [] } } } };
 
 // src/scenarios/ticket-row.ts
 var mins = (m) => new Date(Date.now() - m * 6e4).toISOString();
@@ -197,7 +197,7 @@ var EPIC_SIZE = 9;
 var unseen = (n) => Array.from({ length: Math.max(0, EPIC_SIZE - n) }, () => ({ state: "Queued", holdsLane: false }));
 var epicWith2 = (tickets) => epic(1103, "Order history: list and detail", tickets, { counts: countEpic([...tickets, ...unseen(tickets.length)], 3) });
 var serve3 = (tickets, open4) => ({
-  requests: { "epics.get": { epics: [epicWith2(tickets)], activity: [] } },
+  requests: { "epics.get": { epics: [epicWith2(tickets)], runs: [], lanes: { inUse: 0, cap: 3 }, activity: [] } },
   persisted: { plugin: { "open-tickets": Object.fromEntries(tickets.map((t) => [t.id, open4])) } }
 });
 var endToEnd = row(1113, "End-to-end spec", "Blocked", { profile: null, blockers: [idOf(1107), idOf(1108)] });
@@ -220,7 +220,7 @@ var rec = (t, status, text) => ({
   [t.id]: { status, text, at: Date.now(), askedAt: t.question?.askedAt ?? "" }
 });
 var serve4 = (t, status, text = "") => ({
-  requests: { "epics.get": { epics: [epicWith2([t])], activity: [] } },
+  requests: { "epics.get": { epics: [epicWith2([t])], runs: [], lanes: { inUse: 0, cap: 3 }, activity: [] } },
   ...open2(t, status ? rec(t, status, text) : {})
 });
 var sentTicket = () => {
@@ -234,7 +234,7 @@ var other = () => {
   const a = epic(1103, "Order history: list and detail", [mine, failed], { counts: countEpic([mine, failed], 3) });
   const b = epic(1140, "Cart undo changes", [theirs], { startedAt: epicB().startedAt, counts: countEpic([theirs], 3) });
   return {
-    requests: { "epics.get": { epics: [b, a], activity: [] } },
+    requests: { "epics.get": { epics: [b, a], runs: [], lanes: { inUse: 0, cap: 3 }, activity: [] } },
     persisted: { plugin: { "open-epics": { [a.id]: true, [b.id]: true }, "open-tickets": { [theirs.id]: true } } }
   };
 };
@@ -573,7 +573,7 @@ var shell = {
   "shell-second-epic-open": { ...serve5(twoEpics()), persisted: { plugin: { "open-epics": { "wedgey/orca-plugins#1103": false, "wedgey/orca-plugins#1140": true } } } },
   // shortcut: a check frame has no act, so keyboard focus is not drawn; the ring is host-drawn on the same frame, shot on the Mac.
   "shell-focus-epic-row": { ...serve5(twoEpics()), persisted: { plugin: { "open-epics": { "wedgey/orca-plugins#1103": false, "wedgey/orca-plugins#1140": true } } } },
-  "shell-first-load": serve5({ epics: [loadingEpic()], activity: [] }),
+  "shell-first-load": serve5({ epics: [loadingEpic()], runs: [], lanes: { inUse: 0, cap: 3 }, activity: [] }),
   "shell-one-epic": serve5(oneEpic()),
   "shell-narrow": serve5(twoEpics()),
   "lanes-tab": { ...serve5(twoEpics()), persisted: { plugin: { tab: "lanes" } } },
@@ -588,7 +588,7 @@ var repo = "wedgey/orca-plugins";
 var E = (n, title, ticketCount) => ({ id: `${repo}#${n}`, title, ticketCount });
 var open3 = (epics = [E(1150, "Coupon codes", 9), E(1151, "Gift cards", 4)], running = []) => ({ epics, running, repo });
 var form = (patch2) => ({ plugin: { "start-form": { open: true, epicId: "", notes: "", phase: "idle", error: "", ...patch2 } } });
-var empty2 = { "epics.get": { epics: [], activity: [] } };
+var empty2 = { "epics.get": { epics: [], runs: [], lanes: { inUse: 0, cap: 3 }, activity: [] } };
 var withEpics = { "epics.get": twoEpics() };
 var skill = { "settings.skill": { skill: "run-epic" } };
 var startEpic = {

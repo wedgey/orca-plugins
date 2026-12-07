@@ -38,7 +38,7 @@ export const epicWith = (tickets: Ticket[]): Epic =>
   epic(1103, 'Order history: list and detail', tickets, { counts: countEpic([...tickets, ...unseen(tickets.length)], 3) })
 
 const serve = (tickets: Ticket[], open: boolean): CheckScenario => ({
-  requests: { 'epics.get': { epics: [epicWith(tickets)], activity: [] } },
+  requests: { 'epics.get': { epics: [epicWith(tickets)], runs: [], lanes: { inUse: 0, cap: 3 }, activity: [] } },
   persisted: { plugin: { 'open-tickets': Object.fromEntries(tickets.map((t) => [t.id, open])) } }
 })
 

@@ -1,5 +1,6 @@
 // Test-only: loads the recorded CLI answers in test/fixtures and replays them through a fake Cli.
 import { readFileSync } from 'node:fs'
+import type { Run, Step } from '../model/types'
 import type { Cli } from './cli'
 
 export const fixture = (name: string): any => JSON.parse(readFileSync(new URL(`../../test/fixtures/${name}`, import.meta.url), 'utf8'))
@@ -19,3 +20,33 @@ export function fakeCli(answers: Record<string, unknown | ((args: string[]) => u
   }
   return Object.assign(cli, { calls, via })
 }
+
+/** Sub-issue `n` of the hand-written epic, answered as an issue read on its own. */
+export const issueAnswer = (n: number, patch: Record<string, unknown> = {}) => {
+  const sub = fixture('gh-epic-handwritten.json').data.repository.issue.subIssues.nodes.find((i: { number: number }) => i.number === n)
+  return { data: { repository: { issue: { ...sub, ...patch } } } }
+}
+
+/** A run as the model holds it: issue #1171 or the README task, with steps in the given states. */
+export const runWith = (kind: 'issue' | 'task', state: Run['state'], steps: Step['state'][] = [], over: Partial<Run> = {}): Run => ({
+  id: kind === 'issue' ? 'wedgey/storefront#1171' : 'task:run_readme',
+  kind,
+  number: kind === 'issue' ? 1171 : null,
+  title: kind === 'issue' ? 'Coupon total rounds down at checkout' : 'README task',
+  url: kind === 'issue' ? 'https://github.com/wedgey/storefront/issues/1171' : null,
+  state,
+  steps: steps.map((s, i) => ({ id: `t_${i}`, title: `Step ${i + 1}`, state: s, startedAt: null, waitsFor: [], error: s === 'Failed' ? 'Spec times out after 120 s.' : null })),
+  prs: [],
+  question: null,
+  lanes: [],
+  profile: null,
+  workspace: null,
+  startedAt: '2026-12-07T01:00:00.000Z',
+  startedBy: 'start',
+  lastActivityAt: null,
+  lastReadAt: null,
+  readError: null,
+  hasSession: true,
+  error: null,
+  ...over
+})

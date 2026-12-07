@@ -7,7 +7,7 @@ import { epicA } from '../scenarios/shell-fixtures'
 const open = (id: string) => ({ plugin: { 'open-epics': { [id]: true } } })
 const served = (model: Model | (() => Model), extra: Record<string, unknown> = {}) =>
   mockHost({ requests: { 'epics.get': model, 'session.open': { opened: true }, ...extra } as never })
-const model = (...epics: Model['epics']): Model => ({ epics, activity: [] })
+const model = (...epics: Model['epics']): Model => ({ epics, runs: [], lanes: { inUse: 0, cap: 3 }, activity: [] })
 
 test('all merged: a success Callout, Remove from panel and its helper', async () => {
   const view = await mount(panel, { host: served(model(allMerged())) })

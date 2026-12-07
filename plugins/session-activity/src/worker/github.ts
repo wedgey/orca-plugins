@@ -6,6 +6,9 @@ export type TrackerPr = PullRequest & { createdAt: string; branch: string; verdi
 export type TrackerTicket = { id: string; number: number; title: string; url: string; open: boolean; blockers: string[]; prs: TrackerPr[] }
 export type TrackerEpic = { id: string; title: string; url: string; kind: 'github'; tickets: TrackerTicket[] }
 export type OpenEpic = { id: string; title: string; ticketCount: number }
+/** An issue started on its own: its open state and its linked PRs, newest first. */
+export type TrackerIssue = { id: string; number: number; title: string; url: string; open: boolean; prs: TrackerPr[] }
+export type OpenIssue = { id: string; title: string }
 
 /** Read-only. GitLab, Linear and Jira adapters implement this too; `kind` and the id format are theirs. */
 export interface TaskManager {
@@ -19,6 +22,9 @@ export interface TaskManager {
   repoOfProject(projectId: string): string | null
   /** Open issues with sub-issues in `owner/repo`. */
   openEpics(repo: string): Promise<OpenEpic[]>
+  issue(id: string): Promise<TrackerIssue>
+  /** Open issues without sub-issues in `owner/repo`. */
+  openIssues(repo: string): Promise<OpenIssue[]>
 }
 
 export const EPIC_QUERY = `query($owner: String!, $repo: String!, $n: Int!) {
@@ -41,6 +47,22 @@ export const EPIC_QUERY = `query($owner: String!, $repo: String!, $n: Int!) {
           }
         }
       }
+    }
+  }
+}`
+
+const PR_FIELDS = `number url state isDraft createdAt headRefName reviewDecision
+              reviews(last: 20) { nodes { body submittedAt } }
+              comments(last: 20) { nodes { body createdAt } }
+              commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes {
+                __typename ... on CheckRun { status conclusion } ... on StatusContext { state }
+              } } } } } }`
+
+export const ISSUE_QUERY = `query($owner: String!, $repo: String!, $n: Int!) {
+  repository(owner: $owner, name: $repo) {
+    issue(number: $n) {
+      number title url state
+      closedByPullRequestsReferences(first: 5, includeClosedPrs: true) { nodes { ${PR_FIELDS} } }
     }
   }
 }`
@@ -90,6 +112,7 @@ type GhIssue = {
   blockedBy: Node<{ number: number; url: string; state: 'OPEN' | 'CLOSED' }>
   closedByPullRequestsReferences: Node<GhPr>
 }
+export type GhIssueResponse = Gql<{ repository: { issue: Omit<GhIssue, 'blockedBy'> | null } | null }>
 export type GhEpicResponse = Gql<{ repository: { issue: (Omit<GhIssue, 'blockedBy' | 'closedByPullRequestsReferences'> & { subIssues: Node<GhIssue> }) | null } | null }>
 
 const FAILED = new Set(['FAILURE', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'ERROR'])
@@ -153,6 +176,23 @@ export function parseEpic(res: GhEpicResponse): TrackerEpic {
   }
 }
 
+/** Pure: the GraphQL answer for one issue started on its own. */
+export function parseIssue(res: GhIssueResponse): TrackerIssue {
+  if (res.errors?.length) throw new Error(res.errors[0].message)
+  const issue = res.data?.repository?.issue
+  if (!issue) throw new Error('Issue not found')
+  return {
+    id: parseGitHubIssue(issue.url)?.id ?? issue.url,
+    number: issue.number,
+    title: issue.title,
+    url: issue.url,
+    open: issue.state === 'OPEN',
+    prs: issue.closedByPullRequestsReferences.nodes.map(toPr).sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+  }
+}
+
+type OpenIssueNode = { number: number; title: string; url: string; subIssuesSummary: { total: number } }
+
 export function gitHub(cli: Cli): TaskManager {
   const repoOf = async (cwd: string) => ((await cli('gh', ['repo', 'view', '--json', 'nameWithOwner'], { cwd })) as { nameWithOwner: string }).nameWithOwner
   return {
@@ -170,14 +210,27 @@ export function gitHub(cli: Cli): TaskManager {
     repoOf,
     repoOfProject: (projectId) => PROJECT_ID.exec(projectId)?.[1] ?? null,
     async openEpics(nameWithOwner) {
-      const [owner, repo] = nameWithOwner.split('/')
-      const res = (await cli('gh', ['api', 'graphql', '-f', `query=${OPEN_EPICS_QUERY}`, '-f', `owner=${owner}`, '-f', `repo=${repo}`])) as Gql<{
-        repository: { issues: Node<{ number: number; title: string; url: string; subIssuesSummary: { total: number } }> }
-      }>
-      if (res.errors?.length) throw new Error(res.errors[0].message)
-      return (res.data?.repository.issues.nodes ?? [])
+      return (await openOf(nameWithOwner))
         .filter((i) => i.subIssuesSummary.total > 0)
         .map((i) => ({ id: `${nameWithOwner}#${i.number}`.toLowerCase(), title: i.title, ticketCount: i.subIssuesSummary.total }))
+    },
+    async issue(id) {
+      const p = parseGitHubIssue(id)
+      if (!p) throw new Error(`Not a GitHub issue: ${id}`)
+      const args = ['api', 'graphql', '-f', `query=${ISSUE_QUERY}`, '-f', `owner=${p.owner}`, '-f', `repo=${p.repo}`, '-F', `n=${p.n}`]
+      return parseIssue((await cli('gh', args)) as GhIssueResponse)
+    },
+    async openIssues(nameWithOwner) {
+      return (await openOf(nameWithOwner))
+        .filter((i) => i.subIssuesSummary.total === 0)
+        .map((i) => ({ id: `${nameWithOwner}#${i.number}`.toLowerCase(), title: i.title }))
     }
+  }
+
+  async function openOf(nameWithOwner: string): Promise<OpenIssueNode[]> {
+    const [owner, repo] = nameWithOwner.split('/')
+    const res = (await cli('gh', ['api', 'graphql', '-f', `query=${OPEN_EPICS_QUERY}`, '-f', `owner=${owner}`, '-f', `repo=${repo}`])) as Gql<{ repository: { issues: Node<OpenIssueNode> } }>
+    if (res.errors?.length) throw new Error(res.errors[0].message)
+    return res.data?.repository.issues.nodes ?? []
   }
 }

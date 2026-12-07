@@ -106,9 +106,82 @@ export type ActivityDetail = { verdict?: Verdict; pr?: { number: number; url: st
 
 export type ActivityEvent = { type: ActivityType; epicId: string; ticketId: string | null; at: string; detail?: ActivityDetail }
 
-export type Model = { epics: Epic[]; activity: ActivityEvent[] }
+export type RunState = 'Running' | 'Needs you' | 'PR open' | 'In review' | 'Merge-ready' | 'Merged' | 'Failed' | 'Stuck' | 'Stopped' | 'Done'
 
-export type StartError = 'invalid_epic' | 'already_running' | 'no_workspace' | 'launch_failed' | 'rate_limited' | 'not_found'
+export type StepState = 'To do' | 'Doing' | 'Done' | 'Blocked' | 'Failed'
+
+/** One Orca task of the run's own list, in creation order. */
+export type Step = {
+  id: string
+  title: string
+  state: StepState
+  /** When the worker first saw it Doing; null when it was already Doing at first sight. */
+  startedAt: string | null
+  /** Titles of the steps it waits on that are not done. */
+  waitsFor: string[]
+  error: string | null
+}
+
+/** A task of the run that has its own lane session (the run split into separate PRs). */
+export type RunLane = {
+  /** The Orca task id. */
+  id: string
+  title: string
+  state: LaneState
+  profile: Profile | null
+  prs: PullRequest[]
+  lastActivityAt: string | null
+  hasSession: boolean
+  holdsLane: boolean
+  question: Question | null
+}
+
+/** An issue or a task started on its own and worked by one session. */
+export type Run = {
+  /** `owner/repo#12` for an issue, `task:<orca run id>` for a task. */
+  id: string
+  kind: 'issue' | 'task'
+  /** The issue number; null for a task. */
+  number: number | null
+  /** The issue title, or the task text. */
+  title: string
+  /** The issue link; null for a task. */
+  url: string | null
+  state: RunState
+  steps: Step[]
+  /** Newest first. */
+  prs: PullRequest[]
+  question: Question | null
+  lanes: RunLane[]
+  profile: Profile | null
+  /** `storefront · wedgey/1171-coupon-rounding`: the session's folder name and branch. */
+  workspace: string | null
+  startedAt: string | null
+  startedBy: 'start' | 'prompt' | null
+  lastActivityAt: string | null
+  lastReadAt: string | null
+  readError: ReadError | null
+  /** A session `session.open { kind: 'run', runId }` can show. */
+  hasSession: boolean
+  /** Failed: `<step> failed: <reason>`. */
+  error: string | null
+}
+
+export type RunActivityType = 'Step started' | 'Step done' | 'Split into lanes' | 'Needs you' | 'Failed' | 'Stopped' | 'Done'
+
+/** A run's line in the log; `step` is the step title, `lanes` the lane count of a split, `pr` the merged PR of a Done. */
+export type RunActivityEvent = { type: RunActivityType; runId: string; at: string; step?: string; lanes?: number; pr?: { number: number; url: string } }
+
+export const isRunEvent = (e: ActivityEvent | RunActivityEvent): e is RunActivityEvent => 'runId' in e
+
+/** The one lane cap, shared by every epic and run: `inUse` counts their live lanes together. */
+export type Lanes = { inUse: number; cap: number }
+
+export type Model = { epics: Epic[]; runs: Run[]; lanes: Lanes; activity: (ActivityEvent | RunActivityEvent)[] }
+
+export type StartError = 'invalid_epic' | 'invalid_issue' | 'invalid_task' | 'already_running' | 'no_workspace' | 'launch_failed' | 'rate_limited' | 'not_found'
+
+export type RunStart = { kind: 'issue'; issueId: string; notes?: string } | { kind: 'task'; text: string; notes?: string }
 
 declare module 'orca' {
   interface PluginRequests {
@@ -120,9 +193,17 @@ declare module 'orca' {
     }
     'epic.start': { input: { epicId: string; notes?: string }; output: { started: true } | { error: StartError; reason: string } }
     'epic.remove': { input: { epicId: string }; output: { removed: true } }
-    'reply.send': { input: { ticketId: string; text: string }; output: { sent: true } | { sent: false; reason: string } }
+    'issues.open': {
+      input: Record<string, never>
+      output: { issues: { id: string; title: string }[]; running: string[]; repo?: string } | { error: string; reason: string }
+    }
+    'run.start': { input: RunStart; output: { started: true } | { error: StartError; reason: string } }
+    'run.remove': { input: { runId: string }; output: { removed: true } }
+    /** A ticket's question, or a run's (`runId`; `laneId` for one of its lanes). */
+    'reply.send': { input: { ticketId?: string; runId?: string; laneId?: string; text: string }; output: { sent: true } | { sent: false; reason: string } }
     'session.open': {
-      input: { kind: 'lane' | 'orchestrator'; ticketId?: string; epicId?: string }
+      /** `run` opens the run's session; `lane` with `runId` and `laneId` opens one of its lanes. */
+      input: { kind: 'lane' | 'orchestrator' | 'run'; ticketId?: string; epicId?: string; runId?: string; laneId?: string }
       output: { opened: true } | { opened: false; reason: string }
     }
     'settings.skill': { input: Record<string, never>; output: { skill: string | null } }

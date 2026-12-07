@@ -155,7 +155,7 @@ test('pruned drops a sent record once the ticket left Running, and keeps live on
   assert.deepEqual(pruned({ gone: sent }, m, 0), {})
   const draft = { status: 'draft' as const, text: 'typing', at: 0, askedAt: 'older' }
   const same = { [t.id]: draft }
-  assert.equal(pruned(same, { epics: [], activity: [] }, 0), same)
+  assert.equal(pruned(same, { epics: [], runs: [], lanes: { inUse: 0, cap: 3 }, activity: [] }, 0), same)
   assert.equal(modeOf({ ...t, state: 'Running', question: null }, sent, SENT_SHOWN_MS + 1), 'none')
   assert.equal(modeOf(t, sent, SENT_SHOWN_MS + 1), 'rest')
   assert.deepEqual(pruned({ [t.id]: sent }, m, SENT_SHOWN_MS + 1), {})

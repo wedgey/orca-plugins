@@ -139,6 +139,9 @@ function ReplyBox({ ticket, epic, now }) {
 // src/panel/shell.tsx
 import { Badge as Badge2, Button as Button4, Callout as Callout4, Card as Card2, Collapsible as Collapsible2, Heading, Link as Link6, List, ListItem, Progress, RelativeTime as RelativeTime2, Row as Row6, Separator, Spinner as Spinner3, Stack as Stack6, Tab, Tabs, Text as Text6, read as read5, set as set4, update as update4 } from "orca";
 
+// src/model/types.ts
+var isRunEvent = (e) => "runId" in e;
+
 // src/panel/epic-end.tsx
 import { Button as Button2, Callout as Callout2, Link as Link3, Row as Row3, Stack as Stack3, Text as Text3, plugin as plugin3, set } from "orca";
 
@@ -674,7 +677,7 @@ function LanesTab({ epics, now }) {
 var ACTIVITY_MAX = 50;
 function ActivityTab({ model }) {
   const byId = new Map(model.epics.flatMap((e) => e.tickets.map((t) => [t.id, t])));
-  const events = [...model.activity].sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, ACTIVITY_MAX);
+  const events = model.activity.filter((e) => !isRunEvent(e)).sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, ACTIVITY_MAX);
   return /* @__PURE__ */ jsx6(List, { label: "Newest first", children: events.map((ev, i) => {
     const t = ev.ticketId ? byId.get(ev.ticketId) : void 0;
     const line = eventLine(ev);
@@ -779,7 +782,7 @@ function setup(ctx) {
       }
     },
     // shortcut: a failed first read shows no epics; the read-error states are #17's.
-    () => ctx.signal.aborted || set5(modelAtom, { epics: [], activity: [] })
+    () => ctx.signal.aborted || set5(modelAtom, { epics: [], runs: [], lanes: { inUse: 0, cap: 3 }, activity: [] })
   );
 }
 function Panel() {

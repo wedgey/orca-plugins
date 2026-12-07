@@ -43,5 +43,5 @@ export function diffActivity(prev: Snapshot, epics: Epic[], at: string): { event
   return { events: events.reverse(), next }
 }
 
-export const appendActivity = (log: ActivityEvent[], events: ActivityEvent[]): ActivityEvent[] =>
+export const appendActivity = <T>(log: T[], events: T[]): T[] =>
   [...events, ...log].slice(0, MAX_EVENTS)
