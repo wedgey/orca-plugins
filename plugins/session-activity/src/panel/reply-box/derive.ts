@@ -1,5 +1,8 @@
 import { countEpic } from '../../model/count'
-import type { Model, Ticket } from '../../model/types'
+import type { Model, Question, Ticket } from '../../model/types'
+
+/** What a reply box reads of a ticket or a run. */
+export type Asker = { state: string; question: Question | null }
 import type { ReplyRecord } from './state'
 
 /** A send older than this never answered; the box takes the text back as a draft. */
@@ -11,12 +14,12 @@ export const SENT_SHOWN_MS = 10 * 60_000
 export type Mode = 'none' | 'rest' | 'sending' | 'failed' | 'empty' | 'sent' | 'fallback'
 
 /** The record that belongs to the question now open; a record for an older question is not this box's. */
-export function currentOf(ticket: Ticket, rec: ReplyRecord | undefined): ReplyRecord | undefined {
+export function currentOf(ticket: Asker, rec: ReplyRecord | undefined): ReplyRecord | undefined {
   const asked = ticket.state === 'Needs you' ? ticket.question : null
   return rec && (!asked || rec.askedAt === asked.askedAt) ? rec : undefined
 }
 
-export function modeOf(ticket: Ticket, rec: ReplyRecord | undefined, now: number): Mode {
+export function modeOf(ticket: Asker, rec: ReplyRecord | undefined, now: number): Mode {
   const asked = ticket.state === 'Needs you' ? ticket.question : null
   const current = currentOf(ticket, rec)
   // A sent reply shows while the lane runs, or while a refresh still reports the same question; any later state drops it.
@@ -30,9 +33,10 @@ export function modeOf(ticket: Ticket, rec: ReplyRecord | undefined, now: number
 
 /** What the panel shows the moment a reply lands, before the worker's own refresh arrives. Only the question that was answered is touched. */
 export function answered(model: Model, ticketId: string, askedAt: string): Model {
-  const open = (t: Ticket) => t.id === ticketId && t.state === 'Needs you' && t.question?.askedAt === askedAt
+  const open = (t: { id: string } & Asker) => t.id === ticketId && t.state === 'Needs you' && t.question?.askedAt === askedAt
   return {
     ...model,
+    runs: model.runs.map((r) => (open(r) ? { ...r, state: 'Running' as const, question: null } : r)),
     epics: model.epics.map((epic) => {
       if (!epic.tickets.some(open)) return epic
       const tickets = epic.tickets.map((t) => (open(t) ? { ...t, state: 'Running' as const, question: null } : t))
@@ -41,9 +45,9 @@ export function answered(model: Model, ticketId: string, askedAt: string): Model
   }
 }
 
-/** The records still worth keeping for this model; a sent record must not come back when a ticket runs again later. */
+/** The records still worth keeping for this model (tickets and runs); a sent record must not come back when one runs again later. */
 export function pruned(replies: Record<string, ReplyRecord>, model: Model, now: number): Record<string, ReplyRecord> {
-  const tickets = new Map(model.epics.flatMap((e) => e.tickets).map((t) => [t.id, t]))
+  const tickets = new Map<string, Asker>([...model.epics.flatMap((e) => e.tickets), ...model.runs].map((t) => [t.id, t]))
   const keep = Object.entries(replies).filter(([id, rec]) => {
     const t = tickets.get(id)
     // Only sent records go: an empty or partial model must not delete text the user is still typing.

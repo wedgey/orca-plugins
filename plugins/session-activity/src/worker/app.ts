@@ -167,7 +167,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
       if (id && (!newest.has(id) || newest.get(id)!.run.createdAt < r.createdAt)) newest.set(id, { run: r, kind: named?.kind })
     }
     for (const [id, n] of newest) if (removedBefore(id, n)) newest.delete(id)
-    const agents = [...newest.values()].some((n) => n.kind) ? await readAgents(c).catch(() => ({})) : {}
+    const agents = [...newest.values()].some((n) => n.kind) ? await readAgents(c).catch((e) => (orca.log(`agent list: ${message(e)}`), {})) : {}
     const states = await Promise.all(
       [...newest].map(async ([id, { run, kind }]) => [id, { ...(await readRun(c, run, terminals, dispatchCache)), environment, ...(kind && { kind, panes, agents }) }] as const)
     )
@@ -552,6 +552,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
       return { error: e instanceof CliError && e.code === 'rate_limited' ? 'rate_limited' : 'invalid_issue', reason: message(e) }
     }
     if (!issue.open) return { error: 'invalid_issue', reason: `${id} is closed.` }
+    if (issue.epic) return { error: 'invalid_issue', reason: 'This issue is an epic. Use the Epic tab.' }
     if (sessionLive(id)) return { error: 'already_running', reason: `${id} already has a session.` }
     const mine = storedRuns[id]
     if (justStarted(mine, runs.get(id))) return { error: 'already_running', reason: `${id} was started a moment ago.` }

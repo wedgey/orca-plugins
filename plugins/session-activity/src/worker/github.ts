@@ -7,7 +7,8 @@ export type TrackerTicket = { id: string; number: number; title: string; url: st
 export type TrackerEpic = { id: string; title: string; url: string; kind: 'github'; tickets: TrackerTicket[] }
 export type OpenEpic = { id: string; title: string; ticketCount: number }
 /** An issue started on its own: its open state and its linked PRs, newest first. */
-export type TrackerIssue = { id: string; number: number; title: string; url: string; open: boolean; prs: TrackerPr[] }
+/** `epic` is true when it has sub-issues, so Start takes it from the Epic tab only. */
+export type TrackerIssue = { id: string; number: number; title: string; url: string; open: boolean; epic: boolean; prs: TrackerPr[] }
 export type OpenIssue = { id: string; title: string }
 
 /** Read-only. GitLab, Linear and Jira adapters implement this too; `kind` and the id format are theirs. */
@@ -61,7 +62,7 @@ const PR_FIELDS = `number url state isDraft createdAt headRefName reviewDecision
 export const ISSUE_QUERY = `query($owner: String!, $repo: String!, $n: Int!) {
   repository(owner: $owner, name: $repo) {
     issue(number: $n) {
-      number title url state
+      number title url state subIssuesSummary { total }
       closedByPullRequestsReferences(first: 5, includeClosedPrs: true) { nodes { ${PR_FIELDS} } }
     }
   }
@@ -112,7 +113,7 @@ type GhIssue = {
   blockedBy: Node<{ number: number; url: string; state: 'OPEN' | 'CLOSED' }>
   closedByPullRequestsReferences: Node<GhPr>
 }
-export type GhIssueResponse = Gql<{ repository: { issue: Omit<GhIssue, 'blockedBy'> | null } | null }>
+export type GhIssueResponse = Gql<{ repository: { issue: (Omit<GhIssue, 'blockedBy'> & { subIssuesSummary?: { total: number } }) | null } | null }>
 export type GhEpicResponse = Gql<{ repository: { issue: (Omit<GhIssue, 'blockedBy' | 'closedByPullRequestsReferences'> & { subIssues: Node<GhIssue> }) | null } | null }>
 
 const FAILED = new Set(['FAILURE', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'ERROR'])
@@ -187,6 +188,7 @@ export function parseIssue(res: GhIssueResponse): TrackerIssue {
     title: issue.title,
     url: issue.url,
     open: issue.state === 'OPEN',
+    epic: (issue.subIssuesSummary?.total ?? 0) > 0,
     prs: issue.closedByPullRequestsReferences.nodes.map(toPr).sort((a, b) => b.createdAt.localeCompare(a.createdAt))
   }
 }

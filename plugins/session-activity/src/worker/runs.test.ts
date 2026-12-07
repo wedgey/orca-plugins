@@ -65,7 +65,7 @@ const orcaRun = (over: Partial<OrcaRunState> = {}): OrcaRunState => ({
   agents: { 'tab:leaf': { state: 'working', message: null, updatedAt: NOW - 120_000 } },
   ...over
 })
-const issue = (over: Partial<TrackerIssue> = {}): TrackerIssue => ({ id: 'acme/app#71', number: 71, title: 'Coupon total rounds down', url: 'https://github.com/acme/app/issues/71', open: true, prs: [pr({ state: 'Draft' })], ...over })
+const issue = (over: Partial<TrackerIssue> = {}): TrackerIssue => ({ id: 'acme/app#71', number: 71, title: 'Coupon total rounds down', url: 'https://github.com/acme/app/issues/71', open: true, epic: false, prs: [pr({ state: 'Draft' })], ...over })
 const build = (over: Partial<Parameters<typeof buildRun>[0]> = {}) =>
   buildRun({ id: 'acme/app#71', kind: 'issue', title: 'Coupon', issue: issue(), run: orcaRun(), stored: undefined, sessions: new Set(), now: NOW, lastReadAt: null, readError: null, ...over })
 

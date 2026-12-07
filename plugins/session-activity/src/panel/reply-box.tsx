@@ -1,6 +1,6 @@
 import { Box, Button, Callout, Link, RelativeTime, Row, Spinner, Stack, Text, Textarea, plugin, read, update } from 'orca'
 import type { Epic, Model, Ticket } from '../model/types'
-import { answered, currentOf, modeOf, pruned } from './reply-box/derive'
+import { answered, currentOf, modeOf, pruned, type Asker } from './reply-box/derive'
 import { repliesAtom, type ReplyRecord } from './reply-box/state'
 import { modelAtom } from './shell-state'
 
@@ -10,18 +10,25 @@ export const pruneReplies = (model: Model) => update(repliesAtom, (m) => pruned(
 /** The newest send per ticket; a result from an older send, or one the user has typed over, is dropped. */
 const latest = new Map<string, number>()
 
-async function send(ticket: Ticket, text: string): Promise<void> {
+/** Sends a ticket's reply, or a run's (`run`); the record is keyed by the ticket or run id. */
+export async function send(ticket: { id: string } & Asker, text: string, run = false): Promise<void> {
   const asked = ticket.question?.askedAt ?? ''
   const token = Date.now()
   const rec = (status: ReplyRecord['status']): ReplyRecord => ({ status, text, at: token, askedAt: asked })
   latest.set(ticket.id, token)
   if (!text.trim()) return put(ticket.id, rec('empty'))
   put(ticket.id, rec('sending'))
-  const result = await plugin.request('reply.send', { ticketId: ticket.id, text }).catch(() => ({ sent: false as const, reason: '' }))
+  const result = await plugin.request('reply.send', run ? { runId: ticket.id, text } : { ticketId: ticket.id, text }).catch(() => ({ sent: false as const, reason: '' }))
   if (latest.get(ticket.id) !== token) return
   if (!result.sent) return put(ticket.id, rec('failed'))
   put(ticket.id, rec('sent'))
   update(modelAtom, (m) => (m ? answered(m, ticket.id, asked) : m))
+}
+
+/** The box's draft: typing drops the result of any send still on its way. */
+export const draft = (id: string, value: string, askedAt: string) => {
+  latest.delete(id)
+  put(id, { status: 'draft', text: value, at: Date.now(), askedAt })
 }
 
 /** The last item of a Needs-you row's detail: the question, a box to answer it, and the way into the orchestrator session. */
@@ -70,7 +77,7 @@ export function ReplyBox({ ticket, epic, now }: { ticket: Ticket; epic: Epic; no
         value={text}
         disabled={sending}
         invalid={mode === 'empty'}
-        onChange={(value) => { latest.delete(ticket.id); put(ticket.id, { status: 'draft', text: value, at: Date.now(), askedAt: ticket.question?.askedAt ?? '' }) }}
+        onChange={(value) => draft(ticket.id, value, ticket.question?.askedAt ?? '')}
       />
       {mode === 'empty' && <Text size="xs" tone="danger">Write a reply first</Text>}
       <Row gap="sm" align="center" wrap>

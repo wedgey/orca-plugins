@@ -28,7 +28,7 @@ test('an open row keeps one Badge on the title row, a links row first and Detail
   assert.ok(view.find({ type: 'Link', text: 'Issue' }))
   assert.ok(view.find({ type: 'Link', text: 'PR #1117' }))
   assert.equal(view.find({ type: 'Text', text: '2 checks failing' })?.props.tone, 'danger')
-  assert.equal(view.find({ type: 'Collapsible', text: /#1112/ })?.props.description, undefined, 'the links row already says 2 checks failing')
+  assert.equal(view.find({ type: 'Collapsible', text: /#1112/ })?.props.description, 'Retry 1 of 1 · 2 checks failing', 'the retry is not on the links row')
   assert.ok(view.find({ type: 'Link', text: 'Open lane session' }))
   const order = ['"Issue"', 'PR #1117', 'Seed script times out', 'Open lane session', '"Details"'].map((s) => JSON.stringify(view.tree()).indexOf(s))
   assert.ok(order.every((i) => i >= 0), JSON.stringify(order))
@@ -43,7 +43,7 @@ test('an open row keeps line 2 when the body does not repeat it', async () => {
     await view.unmount()
   }
   const view = await one('in-review-two-prs', true)
-  assert.equal(view.find({ type: 'Collapsible', text: /#1105/ })?.props.description, undefined, 'Changes requested shows on the links row')
+  assert.equal(view.find({ type: 'Collapsible', text: /#1105/ })?.props.description, 'Reviewer: Changes requested (2)', 'the links row says only "Changes requested"')
   await view.unmount()
 })
 

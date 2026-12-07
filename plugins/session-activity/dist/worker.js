@@ -5,7 +5,7 @@ import { existsSync as existsSync2 } from "node:fs";
 var isRunEvent = (e) => "runId" in e;
 
 // src/worker/start-epic.ts
-var PALETTE_TOAST = "Session Activity: press Start epic in the Session Activity tab.";
+var PALETTE_TOAST = "Session Activity: press Start in the Session Activity tab.";
 function registerStartEpic(orca2) {
   orca2.commands.register("start-epic", async () => {
     await orca2.host.call("commands.run", { action: "sidebar.right.toggle" }).catch((e) => orca2.log(`start-epic: ${e instanceof Error ? e.message : String(e)}`));
@@ -321,7 +321,7 @@ var PR_FIELDS = `number url state isDraft createdAt headRefName reviewDecision
 var ISSUE_QUERY = `query($owner: String!, $repo: String!, $n: Int!) {
   repository(owner: $owner, name: $repo) {
     issue(number: $n) {
-      number title url state
+      number title url state subIssuesSummary { total }
       closedByPullRequestsReferences(first: 5, includeClosedPrs: true) { nodes { ${PR_FIELDS} } }
     }
   }
@@ -405,6 +405,7 @@ function parseIssue(res) {
     title: issue.title,
     url: issue.url,
     open: issue.state === "OPEN",
+    epic: (issue.subIssuesSummary?.total ?? 0) > 0,
     prs: issue.closedByPullRequestsReferences.nodes.map(toPr).sort((a, b) => b.createdAt.localeCompare(a.createdAt))
   };
 }
@@ -444,6 +445,25 @@ function gitHub(cli) {
     return res.data?.repository.issues.nodes ?? [];
   }
 }
+
+// src/model/run-order.ts
+var shortName = (r) => {
+  if (r.kind === "issue") return `#${r.number}`;
+  const words = r.title.trim().split(/\s+/);
+  return words.length > 3 ? `${words.slice(0, 3).join(" ")}\u2026` : r.title.trim();
+};
+var ATTENTION = {
+  "Needs you": 0,
+  Failed: 1,
+  Stuck: 2,
+  Stopped: 3,
+  "Merge-ready": 4,
+  Running: 5,
+  "PR open": 5,
+  "In review": 5,
+  Merged: 6,
+  Done: 6
+};
 
 // src/worker/runs.ts
 var ISSUE_PREFIX = "Issue: ";
@@ -543,23 +563,6 @@ function buildRun({ id, kind, title, issue, run: run2, stored, sessions, now, la
     error: state === "Failed" && failed ? `${failed.title} failed: ${failed.error}` : null
   };
 }
-var shortName = (r) => {
-  if (r.kind === "issue") return `#${r.number}`;
-  const words = r.title.trim().split(/\s+/);
-  return words.length > 3 ? `${words.slice(0, 3).join(" ")}\u2026` : r.title.trim();
-};
-var ATTENTION = {
-  "Needs you": 0,
-  Failed: 1,
-  Stuck: 2,
-  Stopped: 3,
-  "Merge-ready": 4,
-  Running: 5,
-  "PR open": 5,
-  "In review": 5,
-  Merged: 6,
-  Done: 6
-};
 function diffRuns(prev, runs, at) {
   const events = [];
   const next = {};
@@ -1018,7 +1021,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
       if (id && (!newest.has(id) || newest.get(id).run.createdAt < r.createdAt)) newest.set(id, { run: r, kind: named?.kind });
     }
     for (const [id, n] of newest) if (removedBefore(id, n)) newest.delete(id);
-    const agents = [...newest.values()].some((n) => n.kind) ? await readAgents(c).catch(() => ({})) : {};
+    const agents = [...newest.values()].some((n) => n.kind) ? await readAgents(c).catch((e) => (orca2.log(`agent list: ${message(e)}`), {})) : {};
     const states = await Promise.all(
       [...newest].map(async ([id, { run: run2, kind }]) => [id, { ...await readRun(c, run2, terminals, dispatchCache), environment, ...kind && { kind, panes, agents } }])
     );
@@ -1349,6 +1352,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
       return { error: e instanceof CliError && e.code === "rate_limited" ? "rate_limited" : "invalid_issue", reason: message(e) };
     }
     if (!issue.open) return { error: "invalid_issue", reason: `${id} is closed.` };
+    if (issue.epic) return { error: "invalid_issue", reason: "This issue is an epic. Use the Epic tab." };
     if (sessionLive(id)) return { error: "already_running", reason: `${id} already has a session.` };
     const mine = storedRuns[id];
     if (justStarted(mine, runs.get(id))) return { error: "already_running", reason: `${id} was started a moment ago.` };

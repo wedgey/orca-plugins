@@ -1,5 +1,6 @@
-import { Badge, Button, Callout, Collapsible, Heading, Link, Progress, Row, Spinner, Stack, Tab, Tabs, Text, read, set, update } from 'orca'
-import type { Epic, Model, Ticket } from '../model/types'
+import { Badge, Button, Callout, Collapsible, Heading, Link, Progress, Row, Spinner, Stack, Tab, Tabs, Text, plugin, read, set, update } from 'orca'
+import { shortName } from '../model/run-order'
+import type { Epic, Model, Run, Ticket } from '../model/types'
 import type { StartEpicProps } from './seams'
 import { EpicEnd, ReadError } from './epic-end'
 import { StartEpic } from './start-epic'
@@ -7,7 +8,8 @@ import { formAtom } from './start-epic/state'
 import { TicketRow } from './ticket-row'
 import { ActivityTab } from './activity-tab'
 import { LanesTab } from './lanes-tab'
-import { askedLine, callouts, clamp, epicTitle, finishedLast, foldedAsks, foldedTitle, numberOf, totals } from './shell-derive'
+import { RunList, goToRun, runView } from './run-card'
+import { ago, askedLine, callouts, clamp, epicTitle, finishedLast, foldedAsks, foldedTitle, numberOf, totals } from './shell-derive'
 import { modelAtom, openEpicsAtom, openTicketsAtom, startOpenAtom, tabAtom } from './shell-state'
 
 const isFirstLoad = (e: Epic) => e.lastReadAt === null && e.tickets.length === 0
@@ -94,13 +96,18 @@ function useStart(epics: Epic[]): Omit<StartEpicProps, 'placement'> {
   return { runningEpicIds: epics.map((e) => e.id), open: read(startOpenAtom), onOpenChange: (o) => set(startOpenAtom, o) }
 }
 
-function Badges({ epics }: { epics: Epic[] }) {
-  const sum = totals(epics)
-  const folded = foldedAsks(epics, read(openTicketsAtom), read(openEpicsAtom)) > 0
+/** The header's Start hides while the form is open, so its own Start is the only one (§10b.4). */
+const StartButton = ({ start }: { start: Omit<StartEpicProps, 'placement'> }) => (start.open || read(formAtom).open ? null : <StartEpic {...start} placement="button" />)
+
+/** "1 needs you" counts the asks no open row or card shows; "1 failed" counts every failure. */
+function Badges({ epics, runs = [] }: { epics: Epic[]; runs?: Run[] }) {
+  const { isOpen } = runView(runs, epics)
+  const asks = foldedAsks(epics, read(openTicketsAtom), read(openEpicsAtom), read(tabAtom) === 'tickets') + runs.filter((r) => r.state === 'Needs you' && !isOpen(r)).length
+  const failed = totals(epics).failed + runs.filter((r) => r.state === 'Failed').length
   return (
     <>
-      {folded && <Badge tone="warning">{`${sum.needsYou} needs you`}</Badge>}
-      {sum.failed > 0 && <Badge tone="danger">{`${sum.failed} failed`}</Badge>}
+      {asks > 0 && <Badge tone="warning">{`${asks} needs you`}</Badge>}
+      {failed > 0 && <Badge tone="danger">{`${failed} failed`}</Badge>}
     </>
   )
 }
@@ -115,7 +122,7 @@ function Header({ epics }: { epics: Epic[] }) {
           <Heading level={3}>{`${epics.length} epics`}</Heading>
           <Badges epics={epics} />
         </Row>
-        <StartEpic {...start} placement="button" />
+        <StartButton start={start} />
       </Stack>
     )
   }
@@ -128,23 +135,107 @@ function Header({ epics }: { epics: Epic[] }) {
         <Row gap="sm" align="center" wrap>
           <Badges epics={epics} />
           <Text muted size="xs">{lanesLine(one)}</Text>
-          <StartEpic {...start} placement="button" />
+          <StartButton start={start} />
         </Row>
       )}
     </Stack>
   )
 }
 
-/** No epic runs: the empty Activity view. The toggle hides while the form is open, so its Cancel closes it. */
+/** Nothing runs: the empty Activity view. The toggle hides while the form is open, so its Cancel closes it, and so does the empty line (§12). */
 function Empty({ start }: { start: Omit<StartEpicProps, 'placement'> }) {
+  const formOpen = start.open || read(formAtom).open
   return (
     <Stack gap="md">
       <Row gap="sm" align="center" wrap>
         <Heading level={3}>Activity</Heading>
-        {!start.open && !read(formAtom).open && <StartEpic {...start} placement="button" />}
+        <StartButton start={start} />
       </Row>
       <StartEpic {...start} placement="form" />
-      <Text muted>No activity yet. Start an epic to see its tickets here.</Text>
+      {!formOpen && <Text muted>No activity yet. Press Start to run an epic, an issue or a task.</Text>}
+    </Stack>
+  )
+}
+
+/** A folded run that needs you or failed gets the epic's kind of Callout on top; its Link opens the card. */
+function RunAlerts({ runs, epics }: { runs: Run[]; epics: Epic[] }) {
+  const { isOpen } = runView(runs, epics)
+  const folded = runs.filter((r) => !isOpen(r))
+  return (
+    <>
+      {folded.filter((r) => r.state === 'Needs you').map((r) => (
+        <Callout key={r.id} tone="warning" icon="warning" title={`${shortName(r)} needs you`}>
+          <Row><Link onPress={() => goToRun(r)}>Reply</Link></Row>
+        </Callout>
+      ))}
+      {folded.filter((r) => r.state === 'Failed').map((r) => (
+        <Callout key={r.id} tone="danger" icon="error" title={`${shortName(r)} failed`}>
+          <Row><Link onPress={() => goToRun(r)}>See why</Link></Row>
+        </Callout>
+      ))}
+    </>
+  )
+}
+
+/** Every run's read failed: one Callout under the header, and the cards keep their data (§11b). */
+function RunsReadError({ runs, now }: { runs: Run[]; now: number }) {
+  if (!runs.every((r) => r.readError)) return null
+  const reads = runs.map((r) => r.lastReadAt).filter((t): t is string => t !== null).sort()
+  const source = runs[0].readError?.source === 'orca' ? 'Orca' : 'GitHub'
+  return (
+    <Callout tone="warning" icon="warning" title={`Couldn't reach ${source}.${reads.length ? ` Showing data from ${ago(reads[0], now)} ago.` : ''}`}>
+      <Button size="xs" variant="outline" onPress={() => void plugin.request('epics.refresh', {}).then((m) => set(modelAtom, m), () => undefined)}>Try again</Button>
+    </Callout>
+  )
+}
+
+/** The epic's part under the run cards (U4): its head when there is one epic, then the tabs. */
+function EpicTabs({ epics, model, now }: { epics: Epic[]; model: Model; now: number }) {
+  const tab = read(tabAtom)
+  const [one] = epics
+  return (
+    <Stack gap="md">
+      {epics.length === 1 && (
+        <Stack gap="sm">
+          <Heading level={3}>{epicTitle(one)}</Heading>
+          <Row><Link href={one.url}>{`#${numberOf(one.id)} on GitHub`}</Link></Row>
+          {isFirstLoad(one) ? loading(one) : <Progress label={mergedLine(one)} value={percent(one)} />}
+          {!isFirstLoad(one) && <Text muted size="xs">{lanesLine(one)}</Text>}
+          <ReadError epics={epics} now={now} />
+          <EpicEnd epic={one} />
+        </Stack>
+      )}
+      {epics.length > 1 && <ReadError epics={epics} now={now} />}
+      <Tabs label="Panel" value={tab} onChange={(v) => set(tabAtom, v)}>
+        <Tab value="tickets" label="Tickets" />
+        <Tab value="lanes" label="Lanes" />
+        <Tab value="activity" label="Activity" />
+      </Tabs>
+      {tab === 'tickets' && <TicketsTab epics={epics} now={now} />}
+      {tab === 'lanes' && <LanesTab epics={epics} runs={model.runs} lanes={model.lanes} now={now} />}
+      {tab === 'activity' && <ActivityTab model={model} />}
+    </Stack>
+  )
+}
+
+/** Runs beside the epics (U4): "Activity" and Start, the callouts, the run cards, then the epics' tabs. */
+function WithRuns({ model, epics, now }: { model: Model; epics: Epic[]; now: number }) {
+  const start = useStart(epics)
+  return (
+    <Stack gap="md">
+      <Row gap="sm" align="center" wrap>
+        <Heading level={3}>Activity</Heading>
+        <Badges epics={epics} runs={model.runs} />
+        <StartButton start={start} />
+      </Row>
+      <RunsReadError runs={model.runs} now={now} />
+      <StartEpic {...start} placement="form" />
+      <Stack gap="sm">
+        <Alerts epics={epics} now={now} />
+        <RunAlerts runs={model.runs} epics={epics} />
+      </Stack>
+      <RunList runs={model.runs} epics={epics} now={now} allFail={model.runs.every((r) => r.readError)} />
+      {epics.length > 0 && <EpicTabs epics={epics} model={model} now={now} />}
     </Stack>
   )
 }
@@ -155,9 +246,10 @@ export function Shell() {
   const start = useStart(model?.epics ?? [])
   const now = Date.now()
   if (!model) return <Spinner label="Loading" labelHidden />
-  if (model.epics.length === 0) return <Empty start={start} />
+  if (model.epics.length === 0 && model.runs.length === 0) return <Empty start={start} />
   // The worker lists the newest start first; groups and failures read in start order.
   const epics = finishedLast([...model.epics].sort((a, b) => (a.startedAt ?? '').localeCompare(b.startedAt ?? '')))
+  if (model.runs.length > 0) return <WithRuns model={model} epics={epics} now={now} />
   if (epics.length === 1 && isFirstLoad(epics[0])) {
     return (
       <Stack gap="md">

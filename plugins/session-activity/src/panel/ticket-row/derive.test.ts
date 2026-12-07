@@ -49,7 +49,10 @@ test('PR segments word the state, checks and review, failing checks apart in dan
 
 test('an open row hides line 2 only where the links row repeats it', () => {
   const hidden = Object.keys(rows).filter((n) => hiddenWhenOpen(rows[n], fold(n)))
-  assert.deepEqual(hidden, ['pr-open', 'in-review-two-prs', 'checks-failing', 'review-required', 'merge-ready', 'failed'])
+  assert.deepEqual(hidden, [], '"review starts after checks", "Reviewer: reviewing" and the retry are not links-row facts')
+  const done = { ...rows['pr-open'], prs: [{ ...rows['pr-open'].prs[0], checks: { done: 8, total: 8, failing: 0, running: false } }] }
+  assert.equal(fold('pr-open'), 'Checks running · review starts after checks')
+  assert.equal(hiddenWhenOpen(done, foldedLine(done, now)), true, '"Checks 8/8" is exactly on the links row')
   assert.equal(hiddenWhenOpen(rows.merged, fold('merged')), false, '"merged 41 min ago" is not the PR state word')
   assert.equal(hiddenWhenOpen({ ...rows['in-review-two-prs'], prs: [] }, fold('in-review-two-prs')), false, 'no PR on the links row')
   assert.equal(hiddenWhenOpen(rows.running, null), false)

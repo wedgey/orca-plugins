@@ -1,6 +1,6 @@
 // Pure reads of the model for the shell: no components, so each is a unit test.
 import type { Tone } from 'orca'
-import type { ActivityEvent, Epic, Lanes, LaneState, Profile, Ticket } from '../model/types'
+import type { ActivityEvent, Epic, Lanes, LaneState, Profile, RunActivityEvent, Ticket } from '../model/types'
 
 /** `owner/repo#1103` -> `1103`. */
 export const numberOf = (id: string): string => id.slice(id.lastIndexOf('#') + 1)
@@ -63,7 +63,7 @@ export const stateTone = (s: LaneState): Tone =>
 const STUCK_MS = 30 * 60_000
 
 /** Lane row line 2: the ask while it waits, else its last activity. */
-export function laneLine(t: Ticket, now: number): { text: string; tone: Tone | undefined } | null {
+export function laneLine(t: Pick<Ticket, 'state' | 'lastActivityAt'>, now: number): { text: string; tone: Tone | undefined } | null {
   if (t.state === 'Needs you') return { text: 'keeps its lane while it waits', tone: undefined }
   if (!t.lastActivityAt) return null
   return { text: `last activity ${ago(t.lastActivityAt, now)} ago`, tone: now - Date.parse(t.lastActivityAt) >= STUCK_MS ? 'warning' : undefined }
@@ -71,11 +71,11 @@ export function laneLine(t: Ticket, now: number): { text: string; tone: Tone | u
 
 export const lanesInUse = ({ inUse, cap }: Lanes): string => `${inUse} of ${cap} lanes in use`
 
-/** Asks whose row is not open on screen: closed, or inside a folded epic group (absent means open for the first epic only). */
-export function foldedAsks(epics: readonly Epic[], openTickets: Record<string, boolean>, openEpics: Record<string, boolean>): number {
+/** Asks whose row is not open on screen: closed, inside a folded epic group (absent means open for the first epic only), or on another tab. */
+export function foldedAsks(epics: readonly Epic[], openTickets: Record<string, boolean>, openEpics: Record<string, boolean>, onTickets = true): number {
   const grouped = epics.length > 1
   return epics
-    .flatMap((e, i) => e.tickets.filter((t) => t.state === 'Needs you').map((t) => !openTickets[t.id] || (grouped && !(openEpics[e.id] ?? i === 0))))
+    .flatMap((e, i) => e.tickets.filter((t) => t.state === 'Needs you').map((t) => !onTickets || !openTickets[t.id] || (grouped && !(openEpics[e.id] ?? i === 0))))
     .filter(Boolean).length
 }
 
@@ -97,10 +97,25 @@ export function eventLine(ev: ActivityEvent): string {
     case 'Merged':
       return `${id}Merged${d?.pr ? ` (PR #${d.pr.number})` : ''}`
     case 'Needs you':
-      return `${id}needs you`
+      return id ? `${id}needs you` : `Epic #${numberOf(ev.epicId)} needs you`
     case 'Lane started':
       return `${id}Lane started`
     case 'Epic started':
       return `Epic #${numberOf(ev.epicId)} started`
+  }
+}
+
+/** A run's Activity line 1; line 2 names the run. */
+export function runEventLine(ev: RunActivityEvent): string {
+  switch (ev.type) {
+    case 'Step done':
+    case 'Step started':
+      return `${ev.type}: ${ev.step ?? ''}`
+    case 'Split into lanes':
+      return `Split into ${ev.lanes ?? 2} lanes`
+    case 'Done':
+      return ev.pr ? `Done: PR #${ev.pr.number} merged` : 'Done'
+    default:
+      return ev.type
   }
 }

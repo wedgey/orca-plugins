@@ -1,6 +1,6 @@
 import { assert, test } from 'orca/testing'
-import type { ActivityEvent, Epic, Ticket } from '../model/types'
-import { ago, askedLine, callouts, clamp, epicTitle, eventLine, foldedAsks, lanesInUse, lanesOf, laneLine, profileLine, totals } from './shell-derive'
+import type { ActivityEvent, Epic, RunActivityEvent, Ticket } from '../model/types'
+import { ago, askedLine, callouts, clamp, epicTitle, eventLine, foldedAsks, runEventLine, lanesInUse, lanesOf, laneLine, profileLine, totals } from './shell-derive'
 
 const NOW = Date.parse('2026-12-06T12:00:00Z')
 const min = (n: number) => new Date(NOW - n * 60_000).toISOString()
@@ -85,6 +85,7 @@ test('the needs-you chip counts asks no open row shows', () => {
   assert.equal(foldedAsks([a, b], { 'a/b#1': true, 'a/b#3': true }, {}), 1, 'the second group is folded by default')
   assert.equal(foldedAsks([a, b], { 'a/b#1': true, 'a/b#3': true }, { 'a/b#20': true }), 0)
   assert.equal(foldedAsks([a, b], { 'a/b#1': true, 'a/b#3': true }, { 'a/b#10': false, 'a/b#20': true }), 1, 'the first group closed')
+  assert.equal(foldedAsks([a, b], { 'a/b#1': true, 'a/b#3': true }, { 'a/b#20': true }, false), 2, 'off the Tickets tab every ask is off screen')
 })
 
 test('event lines read the detail kept with the event, not the ticket now', () => {
@@ -101,7 +102,20 @@ test('event lines read the detail kept with the event, not the ticket now', () =
   assert.equal(eventLine(ev('Merged', { pr: { number: 9, url: 'p' } })), '#7 Merged (PR #9)')
   assert.equal(eventLine(ev('Merged')), '#7 Merged')
   assert.equal(eventLine(ev('Needs you')), '#7 needs you')
+  assert.equal(eventLine(ev('Needs you', undefined, null)), 'Epic #10 needs you')
   assert.equal(eventLine(ev('Lane started')), '#7 Lane started')
   assert.equal(eventLine(ev('Epic started', undefined, null)), 'Epic #10 started')
   assert.equal(eventLine(ev('Lane started', undefined, null)), 'Lane started', 'no ticket, no id')
+})
+
+test('run event lines name the step, the split or the end', () => {
+  const ev = (type: RunActivityEvent['type'], extra: Partial<RunActivityEvent> = {}): RunActivityEvent => ({ type, runId: 'a/b#7', at: min(1), ...extra })
+  assert.equal(runEventLine(ev('Step done', { step: 'Read the README' })), 'Step done: Read the README')
+  assert.equal(runEventLine(ev('Step started', { step: 'Write it' })), 'Step started: Write it')
+  assert.equal(runEventLine(ev('Split into lanes', { lanes: 2 })), 'Split into 2 lanes')
+  assert.equal(runEventLine(ev('Needs you')), 'Needs you')
+  assert.equal(runEventLine(ev('Failed')), 'Failed')
+  assert.equal(runEventLine(ev('Stopped')), 'Stopped')
+  assert.equal(runEventLine(ev('Done')), 'Done')
+  assert.equal(runEventLine(ev('Done', { pr: { number: 9, url: 'p' } })), 'Done: PR #9 merged')
 })
