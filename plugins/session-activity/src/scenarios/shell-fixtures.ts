@@ -64,7 +64,7 @@ export const epicA = (): Epic =>
 export const epicB = (): Epic =>
   epic(1140, 'Cart undo changes', [
     ticket(1140, 1141, 'Invoice list', 'Running'),
-    ticket(1140, 1142, 'Payment methods', 'Running'),
+    ticket(1140, 1142, 'Payment methods', 'Blocked', { blockers: ['wedgey/orca-plugins#1141'] }),
     ticket(1140, 1143, 'Receipts', 'Queued')
   ], { startedAt: minsAgo(40) })
 
@@ -84,5 +84,7 @@ export const activity = (): ActivityEvent[] => [
 ]
 
 /** Newest start first, as the worker lists them; the shell reorders. */
-export const twoEpics = (): Model => ({ epics: [epicB(), epicA()], runs: [], lanes: { inUse: 0, cap: 3 }, activity: activity() })
-export const oneEpic = (): Model => ({ epics: [epicA()], runs: [], lanes: { inUse: 0, cap: 3 }, activity: activity() })
+/** The shared cap as the worker counts it: every epic's live lanes against one cap. */
+const modelOf = (epics: Model['epics']): Model => ({ epics, runs: [], lanes: { inUse: epics.reduce((n, e) => n + e.counts.activeLanes, 0), cap: 3 }, activity: activity() })
+export const twoEpics = (): Model => modelOf([epicB(), epicA()])
+export const oneEpic = (): Model => modelOf([epicA()])

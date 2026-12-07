@@ -27,13 +27,15 @@ const st = (over: Partial<RunStateInput> = {}): RunStateInput => ({
   open: true, prs: [], steps: [{ state: 'Doing' }], kind: 'issue', hasRun: true, live: true, needsYou: false, idleMs: 60_000, ...over
 })
 
-test('run state follows §13: Needs you, Failed, Stuck, Stopped, Merged/Done, the PR, Running', () => {
+test('run state follows §13: Needs you, Failed, Merged/Done, Stuck, Stopped, the PR, Running', () => {
   assert.equal(runState(st({ needsYou: true, prs: [pr({ state: 'Merged' })] })), 'Needs you')
   assert.equal(runState(st({ live: false, steps: [{ state: 'Failed' }] })), 'Failed')
   assert.equal(runState(st({ live: true, steps: [{ state: 'Failed' }] })), 'Running', 'a live session may still recover the step')
   assert.equal(runState(st({ idleMs: STUCK_MS + 1, prs: [pr()] })), 'Stuck')
   assert.equal(runState(st({ idleMs: STUCK_MS })), 'Running')
-  assert.equal(runState(st({ live: false, prs: [pr({ state: 'Merged' })] })), 'Stopped', 'steps left with the session gone win over a merged PR')
+  assert.equal(runState(st({ live: false, prs: [pr({ state: 'Merged' })] })), 'Merged', 'a merged PR wins over steps left with the session gone')
+  assert.equal(runState(st({ live: false, open: false })), 'Done', 'a closed issue wins over Stopped')
+  assert.equal(runState(st({ idleMs: STUCK_MS + 1, prs: [pr({ state: 'Merged' })] })), 'Merged', 'a merged PR wins over Stuck')
   assert.equal(runState(st({ live: false, steps: [{ state: 'Done' }], prs: [pr({ state: 'Merged' })] })), 'Merged')
   assert.equal(runState(st({ prs: [pr({ state: 'Merged' })] })), 'Merged', 'a live session with a merged PR')
   assert.equal(runState(st({ open: false })), 'Done', 'an issue closed with no merged PR')

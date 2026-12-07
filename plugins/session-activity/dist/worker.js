@@ -461,13 +461,13 @@ var STEP_STATE = { pending: "To do", ready: "To do", dispatched: "Doing", comple
 function runState({ open, prs, steps, kind, hasRun, live, needsYou: needsYou2, idleMs }) {
   if (needsYou2) return "Needs you";
   if (!live && steps.some((s) => s.state === "Failed")) return "Failed";
+  const pr = prs.find((p) => p.state !== "Closed");
+  if (pr?.state === "Merged") return "Merged";
+  if (!open) return "Done";
   if (live && idleMs !== null && idleMs > STUCK_MS) return "Stuck";
   const gone = hasRun && !live;
   const left = !steps.length || steps.some((s) => s.state !== "Done");
   if (gone && left) return "Stopped";
-  const pr = prs.find((p) => p.state !== "Closed");
-  if (pr?.state === "Merged") return "Merged";
-  if (!open) return "Done";
   if (gone && !pr && kind === "task") return "Done";
   if (pr?.state === "Open") return reviewState(pr);
   if (pr) return "PR open";

@@ -86,10 +86,10 @@ test('a done epic folds under a running one with " · done", and opens to its Ca
   await view.unmount()
 })
 
-test('an ended epic folds as " · ended", on the Lanes tab too', async () => {
+test('an ended epic keeps its muted group line on the Lanes tab, with no lane rows', async () => {
   const view = await mount(panel, { host: served(model(epicA(), endedB())), persisted: { plugin: { tab: 'lanes' } } })
-  assert.ok(view.find({ type: 'Text', text: '#1140 Cart undo changes · ended' }))
-  assert.ok(view.find({ type: 'Text', text: '2 of 3 merged' }) && !view.find({ type: 'Text', text: /#1140.*lanes active|^2 of 3 merged · / }), 'no lanes line for a finished epic')
+  assert.ok(view.find({ type: 'Text', text: '#1140 · 2 of 3 merged' }))
+  assert.equal(view.find({ type: 'Collapsible', text: /#114[123] / }), null)
   await view.unmount()
 })
 

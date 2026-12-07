@@ -39,20 +39,20 @@ export type RunStateInput = {
 }
 
 /**
- * The run's precedence (canon §13): the first rule that holds wins.
+ * The run's precedence (canon §13, owner 2026-12-07): Needs you > Failed > Merged/Done > Stuck > Stopped > Merge-ready > In review > PR open > Running.
  * shortcut: "In review" is the ticket rule (`reviewState`: the reviewer's verdict or changes requested), not GitHub's "review requested"; switch if the owner wants the latter.
  */
 export function runState({ open, prs, steps, kind, hasRun, live, needsYou, idleMs }: RunStateInput): RunState {
   if (needsYou) return 'Needs you'
   if (!live && steps.some((s) => s.state === 'Failed')) return 'Failed'
-  if (live && idleMs !== null && idleMs > STUCK_MS) return 'Stuck'
-  const gone = hasRun && !live
-  const left = !steps.length || steps.some((s) => s.state !== 'Done')
-  if (gone && left) return 'Stopped'
   // `prs` is newest first, as for tickets.
   const pr = prs.find((p) => p.state !== 'Closed')
   if (pr?.state === 'Merged') return 'Merged'
   if (!open) return 'Done'
+  if (live && idleMs !== null && idleMs > STUCK_MS) return 'Stuck'
+  const gone = hasRun && !live
+  const left = !steps.length || steps.some((s) => s.state !== 'Done')
+  if (gone && left) return 'Stopped'
   if (gone && !pr && kind === 'task') return 'Done'
   if (pr?.state === 'Open') return reviewState(pr as TrackerPr) as RunState
   if (pr) return 'PR open'
