@@ -14,7 +14,7 @@ export const openLanesAtom = atom<Record<string, boolean>>('open-lanes', {}, { p
 /** Whether the Start epic form is open; not persisted, so a reload starts closed. */
 export const startOpenAtom = atom<boolean>(false)
 /** A run card's fold, set by a press with the state it was set in; absent follows the fold rule. */
-export const openRunsAtom = atom<Record<string, FoldChoice>>('open-runs', {}, { persist: 'plugin' })
+export const openRunsAtom = atom<Record<string, FoldChoice | null>>('open-runs', {}, { persist: 'plugin' })
 /** Whether a run card shows its steps; absent means hidden. */
 export const openStepsAtom = atom<Record<string, boolean>>('open-steps', {}, { persist: 'plugin' })
 /** Whether the runs past the first two show; a reload folds them again. */

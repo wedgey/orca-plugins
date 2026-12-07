@@ -22,7 +22,7 @@ const remove = (run: Run) =>
     () => (removeError(run.id, null), settle(plugin.request('epics.get', {}).then((m) => set(modelAtom, m)))),
     (e: unknown) => removeError(run.id, `Couldn't remove it from the panel: ${e instanceof Error ? e.message : String(e)}`)
   )
-const fold = (run: Run, open: boolean) => update(openRunsAtom, (m) => ({ ...m, [run.id]: { open, state: run.state } }))
+const fold = (run: Run, open: boolean) => update(openRunsAtom, (m) => ({ ...m, [run.id]: { open, state: run.state, askedAt: run.question?.askedAt ?? null } }))
 const refresh = () => settle(plugin.request('epics.refresh', {}).then((m) => set(modelAtom, m)))
 
 const OpenSession = ({ run }: { run: Run }) => (run.hasSession ? <SessionLink input={{ kind: 'run', runId: run.id }} place="run" label="Open session" /> : null)

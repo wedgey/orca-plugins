@@ -186,7 +186,7 @@ test('a card folded while running opens once it needs you', async () => {
   const view = await boot([f.issueNeedsYou()], [epicA()], { persisted: { 'open-runs': { [f.issueRun().id]: { open: false, state: 'PR open' } } } })
   assert.equal(view.find({ type: 'Collapsible', text: /#1171/ })?.props.open, true)
   await view.toggle({ type: 'Collapsible', text: /#1171/ })
-  assert.deepEqual((view.persisted.plugin['open-runs'] as Record<string, unknown>)[f.issueRun().id], { open: false, state: 'Needs you' })
+  assert.deepEqual((view.persisted.plugin['open-runs'] as Record<string, unknown>)[f.issueRun().id], { open: false, state: 'Needs you', askedAt: f.issueNeedsYou().question!.askedAt })
   assert.equal(view.find({ type: 'Collapsible', text: /#1171/ })?.props.open, false)
   await view.unmount()
 })

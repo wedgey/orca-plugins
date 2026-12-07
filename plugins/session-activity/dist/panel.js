@@ -855,9 +855,10 @@ function openRunId(runs, epics) {
 }
 var moreLine = (hidden) => `+${plural(hidden.length, "more run")} \xB7 ${badgeOf(hidden[0]).text}`;
 function foldOf(choice, r, byRule) {
-  if (choice === void 0) return byRule;
+  if (choice === void 0 || choice === null) return byRule;
   const asks = r.state === "Needs you" || r.state === "Failed";
   if (typeof choice === "boolean") return asks || choice;
+  if (r.state === "Needs you" && "askedAt" in choice) return r.question?.askedAt !== choice.askedAt || choice.open;
   return asks && choice.state !== r.state ? true : choice.open;
 }
 var staleLine = (r, now) => r.readError && r.lastReadAt ? `Data from ${ago(r.lastReadAt, now)} ago` : null;
@@ -924,7 +925,7 @@ var remove2 = (run) => plugin5.request("run.remove", { runId: run.id }).then(
   () => (removeError(run.id, null), settle2(plugin5.request("epics.get", {}).then((m) => set4(modelAtom, m)))),
   (e) => removeError(run.id, `Couldn't remove it from the panel: ${e instanceof Error ? e.message : String(e)}`)
 );
-var fold = (run, open2) => update6(openRunsAtom, (m) => ({ ...m, [run.id]: { open: open2, state: run.state } }));
+var fold = (run, open2) => update6(openRunsAtom, (m) => ({ ...m, [run.id]: { open: open2, state: run.state, askedAt: run.question?.askedAt ?? null } }));
 var refresh = () => settle2(plugin5.request("epics.refresh", {}).then((m) => set4(modelAtom, m)));
 var OpenSession = ({ run }) => run.hasSession ? /* @__PURE__ */ jsx9(SessionLink, { input: { kind: "run", runId: run.id }, place: "run", label: "Open session" }) : null;
 function Reply({ run, now }) {

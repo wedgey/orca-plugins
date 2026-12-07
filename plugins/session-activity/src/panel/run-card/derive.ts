@@ -133,14 +133,18 @@ export function openRunId(runs: readonly Run[], epics: readonly Epic[]): string 
 /** The row under the shown runs: "+1 more run · Running". */
 export const moreLine = (hidden: readonly Run[]): string => `+${plural(hidden.length, 'more run')} · ${badgeOf(hidden[0]).text}`
 
-/** A run card's stored fold: the person's choice and the state it was made in. A bare boolean was saved before the state was kept. */
-export type FoldChoice = boolean | { open: boolean; state: RunState }
+/**
+ * A run card's stored fold: the person's choice, the state it was made in and, from this version, the question then open.
+ * A bare boolean was saved before the state was kept; an object without `askedAt` before the question was.
+ */
+export type FoldChoice = boolean | { open: boolean; state: RunState; askedAt?: string | null }
 
-/** The fold to draw: the stored choice, unless the run has since turned Needs you or Failed, which opens it; no choice follows `byRule`. */
-export function foldOf(choice: FoldChoice | undefined, r: Run, byRule: boolean): boolean {
-  if (choice === undefined) return byRule
+/** The fold to draw: the stored choice, unless the run has since turned Failed or asks a question it did not ask then, which opens it; no choice follows `byRule`. */
+export function foldOf(choice: FoldChoice | null | undefined, r: Run, byRule: boolean): boolean {
+  if (choice === undefined || choice === null) return byRule
   const asks = r.state === 'Needs you' || r.state === 'Failed'
   if (typeof choice === 'boolean') return asks || choice
+  if (r.state === 'Needs you' && 'askedAt' in choice) return r.question?.askedAt !== choice.askedAt || choice.open
   return asks && choice.state !== r.state ? true : choice.open
 }
 

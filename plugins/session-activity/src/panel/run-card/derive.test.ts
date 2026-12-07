@@ -145,6 +145,13 @@ test('a stored fold holds until the run turns Needs you or Failed after it', () 
   assert.equal(foldOf({ open: true, state: 'Running' }, f.taskStopped(), false), true, 'any other change keeps the choice')
   assert.equal(foldOf(false, f.taskRun(), true), false, 'a choice saved before states keeps its value')
   assert.equal(foldOf(false, f.taskNeedsYou(), false), true, '…unless the run needs you')
+  assert.equal(foldOf(null, f.taskRun(), true), true, 'a null entry is no choice')
+  const asked = f.taskNeedsYou().question!.askedAt
+  const folded = { open: false, state: 'Needs you' as const, askedAt: asked }
+  assert.equal(foldOf(folded, f.taskNeedsYou(), false), false, 'folded on this question: stays folded')
+  const again = { ...f.taskNeedsYou(), question: { ...f.taskNeedsYou().question!, askedAt: f.minsAgo(0) } }
+  assert.equal(foldOf(folded, again, false), true, 'a new question after Running opens it')
+  assert.equal(foldOf({ open: false, state: 'Running', askedAt: null }, f.taskRun(), true), false, 'askedAt only matters while it needs you')
 })
 
 test('a failed read reads "Data from N min ago"', () => {
