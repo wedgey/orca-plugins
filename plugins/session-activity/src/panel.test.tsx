@@ -2,6 +2,9 @@ import { assert, mockHost, mount, test } from 'orca/testing'
 import * as panel from './panel'
 import { epicA, loadingEpic, oneEpic, twoEpics } from './scenarios/shell-fixtures'
 
+/** The Start form's own tabs; the panel's tabs are Tickets, Lanes and Activity. */
+const START_FORM = { type: 'Tab', text: 'Task' }
+
 
 const served = (model: unknown, requests: Record<string, unknown> = {}) => mockHost({ requests: { 'epics.get': model, ...requests } as never })
 
@@ -55,12 +58,13 @@ test('Reply opens the epic group and the ticket row', async () => {
 
 test('the header Start opens the form and hides while it is open; Cancel closes it', async () => {
   const view = await mount(panel, { host: served(twoEpics()) })
-  assert.equal(view.find({ type: 'Card' }), null)
+  assert.equal(view.find(START_FORM), null)
   await view.press({ type: 'Button', text: 'Start' })
-  assert.ok(view.find({ type: 'Card', text: /Epic.*Issue.*Task/ }))
+  assert.ok(view.find(START_FORM))
+  assert.equal(view.find({ type: 'Card' }), null, 'the form sits in a bordered Box, so the panel inset is not doubled')
   assert.equal(view.findAll({ type: 'Button', text: 'Start' }).length, 0, 'the header Start hides, and the form draws its own once the list loads')
   await view.press({ type: 'Button', text: 'Cancel' })
-  assert.equal(view.find({ type: 'Card' }), null)
+  assert.equal(view.find(START_FORM), null)
   await view.unmount()
 })
 
@@ -78,13 +82,13 @@ test('with nothing running the panel is the empty Activity view; the Start form 
   assert.ok(view.find({ type: 'Heading', text: 'Activity' }))
   assert.ok(view.find({ type: 'Text', text: 'No activity yet. Press Start to run an epic, an issue or a task.' }))
   assert.equal(view.find({ type: 'Tabs' }), null)
-  assert.equal(view.find({ type: 'Card' }), null)
+  assert.equal(view.find(START_FORM), null)
   await view.press({ type: 'Button', text: 'Start' })
-  assert.ok(view.find({ type: 'Card' }))
+  assert.ok(view.find(START_FORM))
   assert.equal(view.find({ type: 'Text', text: /No activity yet/ }), null)
   assert.equal(view.findAll({ type: 'Button', text: 'Start' }).length, 0, 'the toggle hides while the card is open')
   await view.press({ type: 'Button', text: 'Cancel' })
-  assert.equal(view.find({ type: 'Card' }), null)
+  assert.equal(view.find(START_FORM), null)
   assert.ok(view.find({ type: 'Button', text: 'Start' }))
   await view.unmount()
 })
@@ -106,7 +110,7 @@ test('the Lanes tab: the shared cap, a line per epic, lanes as rows, queued as a
   const host = served(twoEpics(), { 'session.open': (input: unknown) => (calls.push(input), { opened: true }) })
   const view = await mount(panel, { host, persisted: { plugin: { tab: 'lanes' } } })
   assert.deepEqual(view.errors, [])
-  assert.equal(view.find({ type: 'Card' }), null)
+  assert.equal(view.find(START_FORM), null)
   assert.ok(view.find({ type: 'Text', text: '3 of 3 lanes in use' }))
   assert.ok(view.find({ type: 'Text', text: '#1103 · 1 of 5 merged' }))
   assert.ok(view.find({ type: 'Text', text: '#1140 · 0 of 3 merged' }))

@@ -2,6 +2,9 @@ import { assert, mockHost, mount, test } from 'orca/testing'
 import * as panel from '../panel'
 import { twoEpics } from '../scenarios/shell-fixtures'
 
+/** The Start form's own tabs; the panel's tabs are Tickets, Lanes and Activity. */
+const START_FORM = { type: 'Tab', text: 'Task' }
+
 const repo = 'wedgey/orca-plugins'
 const E = (n: number, title: string, ticketCount: number) => ({ id: `${repo}#${n}`, title, ticketCount })
 const two = [E(1150, 'Coupon codes', 9), E(1151, 'Gift cards', 4)]
@@ -195,7 +198,7 @@ test('Cancel on a starting form resets it', async () => {
 test('Cancel closes and resets the card', async () => {
   const view = await mount(panel, { host: host({ 'epics.open': open([]) }, twoEpics()), persisted: form({ notes: 'x' }) })
   await view.press({ type: 'Button', text: 'Cancel' })
-  assert.equal(view.find({ type: 'Card' }), null)
+  assert.equal(view.find(START_FORM), null)
   assert.equal((view.persisted.plugin['start-form'] as { notes: string }).notes, '')
   await view.unmount()
 })

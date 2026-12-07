@@ -1,4 +1,4 @@
-import { Button, Callout, Card, Field, Link, Row, Select, Spinner, Stack, Tab, Tabs, Text, Textarea, read, set } from 'orca'
+import { Box, Button, Callout, Field, Link, Row, Select, Spinner, Stack, Tab, Tabs, Text, Textarea, read, set } from 'orca'
 import type { StartEpicProps } from './seams'
 import { numberOf } from './shell-derive'
 import { modelAtom } from './shell-state'
@@ -33,7 +33,11 @@ export function StartEpic({ placement, open, onOpenChange }: StartEpicProps) {
     )
   }
   if (!isOpen) return null
-  return <Card><Body f={f} onOpenChange={onOpenChange} /></Card>
+  return (
+    <Box border radius="md" padding="sm">
+      <Body f={f} onOpenChange={onOpenChange} />
+    </Box>
+  )
 }
 
 type Option = { value: string; label: string }
