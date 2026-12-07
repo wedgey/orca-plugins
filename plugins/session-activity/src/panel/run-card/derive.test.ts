@@ -2,7 +2,7 @@ import { assert, test } from 'orca/testing'
 import type { Epic, Run } from '../../model/types'
 import * as f from '../../scenarios/run-fixtures'
 import { epicA } from '../../scenarios/shell-fixtures'
-import { ageLine, badgeOf, calloutOf, detailsOf, foldedLine, isLoading, moreLine, nowLine, openRunId, outcomeOf, progressOf, removable, sortRuns, stepNote, title } from './derive'
+import { ageLine, badgeOf, laneName, calloutOf, detailsOf, foldedLine, isLoading, moreLine, nowLine, openRunId, outcomeOf, progressOf, removable, sortRuns, stepNote, title } from './derive'
 
 const now = Date.now()
 
@@ -12,6 +12,8 @@ test('the title is "#n title" for an issue and the text for a task; Merged reads
   assert.deepEqual(badgeOf(f.merged()), { text: 'Done', tone: 'success' })
   assert.deepEqual(badgeOf(f.taskStopped()), { text: 'Stopped', tone: 'warning' })
   assert.deepEqual(badgeOf(f.issueRun()), { text: 'PR open', tone: 'accent' })
+  assert.equal(laneName(f.splitRun(), f.splitRun().lanes[0]), '#1171 · API change')
+  assert.equal(laneName(f.taskRun(), { title: 'Docs' }), 'Docs')
 })
 
 test('the age slot follows the state (§12b, §12c.1)', () => {

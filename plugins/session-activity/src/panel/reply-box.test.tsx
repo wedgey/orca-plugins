@@ -2,6 +2,7 @@ import { assert, mockHost, mount, test } from 'orca/testing'
 import * as panel from '../panel'
 import type { Model } from '../model/types'
 import { reply } from '../scenarios/reply'
+import { issueNeedsYou, taskRun } from '../scenarios/run-fixtures'
 import { SENT_SHOWN_MS, answered, currentOf, modeOf, pruned } from './reply-box/derive'
 
 const model = (name: string) => (reply[name].requests as { 'epics.get': Model })['epics.get']
@@ -79,7 +80,7 @@ test('the other epic scenario names both questions', async () => {
   const view = await boot('reply-other-epic')
   assert.deepEqual(view.errors, [])
   assert.ok(view.find({ type: 'Button', text: 'Reply' }))
-  assert.ok(view.find({ type: 'Badge', text: '2 needs you' }))
+  assert.ok(view.find({ type: 'Badge', text: '1 needs you' }), 'the open #1146 row is not counted')
   assert.ok(JSON.stringify(view.tree()).includes('1 failed'))
   assert.ok(JSON.stringify(view.tree()).includes('#1146 Undo history list · in #1140'))
   await view.unmount()
@@ -167,4 +168,15 @@ test('the sending box is disabled', async () => {
   assert.ok(JSON.stringify(view.find({ type: 'Textarea' })).includes('"disabled":true'))
   assert.ok(JSON.stringify(view.find({ type: 'Button', text: 'Sending…' })).includes('"disabled":true'))
   await view.unmount()
+})
+
+test('a run reply: answered sets only that run Running, and pruned keeps its sent record while it runs', () => {
+  const run = issueNeedsYou()
+  const m = { epics: [], runs: [run, taskRun()], lanes: { inUse: 0, cap: 3 }, activity: [] }
+  const out = answered(m, run.id, run.question!.askedAt)
+  assert.deepEqual(out.runs.map((r) => [r.state, r.question]), [['Running', null], ['Running', null]])
+  assert.equal(answered(m, run.id, 'a newer question').runs[0].state, 'Needs you')
+  const sent = { status: 'sent' as const, text: 'Half up.', at: 0, askedAt: run.question!.askedAt }
+  assert.deepEqual(Object.keys(pruned({ [run.id]: sent }, out, 0)), [run.id])
+  assert.deepEqual(pruned({ [run.id]: sent }, { ...m, runs: [{ ...run, state: 'Merged', question: null }] }, 0), {})
 })

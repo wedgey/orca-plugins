@@ -6,11 +6,15 @@ import { Shell } from './panel/shell'
 import { modelAtom } from './panel/shell-state'
 import { setupStartEpic } from './panel/start-epic/state'
 
+/** A model saved before runs existed has no `runs`; every reader below takes it as none. */
+const withRuns = (m: Model): Model => (m.runs ? m : { ...m, runs: [] })
+
 export function setup(ctx: PanelContext): void {
   setupStartEpic(ctx)
-  ctx.subscriptions.push(plugin.on('epics.changed', (model: Model) => { set(modelAtom, model); pruneReplies(model) }))
+  const show = (model: Model) => { set(modelAtom, withRuns(model)); pruneReplies(withRuns(model)) }
+  ctx.subscriptions.push(plugin.on('epics.changed', show))
   plugin.request('epics.get', {}).then(
-    (model) => { if (!ctx.signal.aborted) { set(modelAtom, model); pruneReplies(model) } },
+    (model) => { if (!ctx.signal.aborted) show(model) },
     // shortcut: a failed first read shows no epics; the read-error states are #17's.
     () => ctx.signal.aborted || set(modelAtom, { epics: [], runs: [], lanes: { inUse: 0, cap: 3 }, activity: [] })
   )

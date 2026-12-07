@@ -63,7 +63,7 @@ export const stateTone = (s: LaneState): Tone =>
 const STUCK_MS = 30 * 60_000
 
 /** Lane row line 2: the ask while it waits, else its last activity. */
-export function laneLine(t: Ticket, now: number): { text: string; tone: Tone | undefined } | null {
+export function laneLine(t: Pick<Ticket, 'state' | 'lastActivityAt'>, now: number): { text: string; tone: Tone | undefined } | null {
   if (t.state === 'Needs you') return { text: 'keeps its lane while it waits', tone: undefined }
   if (!t.lastActivityAt) return null
   return { text: `last activity ${ago(t.lastActivityAt, now)} ago`, tone: now - Date.parse(t.lastActivityAt) >= STUCK_MS ? 'warning' : undefined }

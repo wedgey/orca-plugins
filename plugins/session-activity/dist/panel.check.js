@@ -109,9 +109,9 @@ var TITLES = {
   1143: "Receipts"
 };
 var titleOf = (n) => TITLES[n] ?? `Ticket ${n}`;
-function epicWith(number, total, merged, states = [], extra = {}) {
+function epicWith(number, total, merged2, states = [], extra = {}) {
   const base = number;
-  const all = [...states, ...Array(merged).fill("Merged")];
+  const all = [...states, ...Array(merged2).fill("Merged")];
   while (all.length < total) all.push("Queued");
   const tickets = all.map(
     (s, i) => ticket(number, base + i + 1, titleOf(base + i + 1), s, s === "Needs you" ? { question: { text: "Which way?", askedAt: "2026-12-06T10:00:00Z", replySupported: true } } : s === "Failed" ? { error: "check failed twice" } : {})
@@ -171,7 +171,7 @@ var empty = { empty: {}, "empty-activity": { requests: { "epics.get": { epics: [
 
 // src/scenarios/ticket-row.ts
 var mins = (m) => new Date(Date.now() - m * 6e4).toISOString();
-var profile = (model, effort) => ({ agent: "claude", model: `${model} 5.5`, effort });
+var profile = (model2, effort) => ({ agent: "claude", model: `${model2} 5.5`, effort });
 var sonnet = profile("sonnet", "medium");
 var opus = profile("opus", "high");
 var haiku = profile("haiku", "low");
@@ -250,6 +250,164 @@ var reply = {
   "reply-fallback": serve4(asking({ replySupported: false })),
   "reply-other-epic": other()
 };
+
+// src/scenarios/run-fixtures.ts
+var T02 = Date.now();
+var minsAgo2 = (m) => new Date(T02 - m * 6e4).toISOString();
+var repo = "wedgey/storefront";
+var step = (title, state, extra = {}) => ({
+  id: `task_${title.toLowerCase().replace(/\W+/g, "_")}`,
+  title,
+  state,
+  startedAt: null,
+  waitsFor: [],
+  error: null,
+  ...extra
+});
+var pr3 = (number, state, checks = {}, review = null) => ({
+  number,
+  url: `https://github.com/${repo}/pull/${number}`,
+  state,
+  checks: { done: 0, total: 0, failing: 0, running: true, ...checks },
+  review
+});
+var issueSteps = () => [
+  step("Reproduce the rounding bug", "Done"),
+  step("Write a failing test", "Done"),
+  step("Fix rounding in cart totals", "Doing", { startedAt: minsAgo2(4) }),
+  step("Mark the PR ready for review", "To do"),
+  step("Get a fresh review", "Blocked", { waitsFor: ["Mark the PR ready for review"] })
+];
+var issueRun = (extra = {}) => ({
+  id: `${repo}#1171`,
+  kind: "issue",
+  number: 1171,
+  title: "Coupon total rounds down at checkout",
+  url: `https://github.com/${repo}/issues/1171`,
+  state: "PR open",
+  steps: issueSteps(),
+  prs: [pr3(1176, "Draft")],
+  question: null,
+  lanes: [],
+  profile: { agent: "claude", model: "opus 5.5", effort: "high" },
+  workspace: "storefront \xB7 wedgey/1171-coupon-rounding",
+  startedAt: minsAgo2(22),
+  startedBy: "start",
+  lastActivityAt: minsAgo2(1),
+  lastReadAt: minsAgo2(0),
+  readError: null,
+  hasSession: true,
+  error: null,
+  ...extra
+});
+var taskSteps = () => [step("Read the current README", "Done"), step("Write the new section", "Doing", { startedAt: minsAgo2(4) }), step("Open the PR", "To do")];
+var taskRun = (extra = {}) => ({
+  id: "task:run_readme",
+  kind: "task",
+  number: null,
+  title: "Update the README for release 0.3.5",
+  url: null,
+  state: "Running",
+  steps: taskSteps(),
+  prs: [],
+  question: null,
+  lanes: [],
+  profile: { agent: "claude", model: "sonnet 5.5", effort: "medium" },
+  workspace: "storefront \xB7 main",
+  startedAt: minsAgo2(6),
+  startedBy: "start",
+  lastActivityAt: minsAgo2(1),
+  lastReadAt: null,
+  readError: null,
+  hasSession: true,
+  error: null,
+  ...extra
+});
+var done = (s) => ({ ...s, state: "Done", waitsFor: [], startedAt: null });
+var merged = () => issueRun({ state: "Merged", steps: issueSteps().map(done), prs: [pr3(1176, "Merged", { done: 12, total: 12, running: false }, "Approved")], lastActivityAt: minsAgo2(12), hasSession: false });
+var mergeReady2 = () => issueRun({ state: "Merge-ready", steps: issueSteps().map(done), prs: [pr3(1176, "Open", { done: 12, total: 12, running: false }, "Approved")] });
+var checksFailing = () => issueRun({ prs: [pr3(1176, "Draft", { done: 10, total: 12, failing: 2, running: false })] });
+var noSteps = () => issueRun({ id: `${repo}#1172`, number: 1172, title: "Footer links open in the same tab", url: `https://github.com/${repo}/issues/1172`, state: "Running", steps: [], prs: [], startedBy: "prompt" });
+var loadingRun = () => issueRun({ state: "Running", steps: [], prs: [], hasSession: false, profile: null, workspace: null, lastActivityAt: null });
+var issueNeedsYou = () => issueRun({ state: "Needs you", question: { text: "Round the coupon total half up, or half even?", askedAt: minsAgo2(2), replySupported: true } });
+var stuck = () => issueRun({ state: "Stuck", lastActivityAt: minsAgo2(34), steps: issueSteps().map((s) => s.state === "Doing" ? { ...s, startedAt: minsAgo2(34) } : s) });
+var staleRead = () => issueRun({ lastReadAt: minsAgo2(4), readError: { source: "github", message: "gh: could not reach github.com" } });
+var taskNeedsYou = () => taskRun({ state: "Needs you", question: { text: "Keep the 0.3.4 section, or replace it?", askedAt: minsAgo2(2), replySupported: false } });
+var taskFailed = () => taskRun({
+  state: "Failed",
+  steps: [step("Read the current README", "Done"), step("Write the new section", "Done"), step("Run the e2e spec", "Failed", { error: "Spec times out after 120 s." }), step("Open the PR", "To do")],
+  lastActivityAt: minsAgo2(2),
+  error: "Run the e2e spec failed: Spec times out after 120 s."
+});
+var taskStopped = () => taskRun({ state: "Stopped", steps: [step("Read the current README", "Done"), step("Write the new section", "To do"), step("Open the PR", "To do")], lastActivityAt: minsAgo2(2) });
+var taskDone = () => taskRun({ state: "Done", steps: [step("Read the current README", "Done"), step("Write the new section", "Done")], lastActivityAt: minsAgo2(2), hasSession: false });
+var taskDoneWithPr = () => taskRun({ state: "Merged", steps: taskSteps().map(done), prs: [pr3(1180, "Merged", { done: 4, total: 4, running: false })], lastActivityAt: minsAgo2(6), hasSession: false });
+var taskOther = () => taskRun({ id: "task:run_footer", title: "Tidy the footer styles", startedAt: minsAgo2(3) });
+var lane = (id4, title, state, extra = {}) => ({
+  id: id4,
+  title,
+  state,
+  profile: { agent: "claude", model: "opus 5.5", effort: "high" },
+  prs: [],
+  lastActivityAt: minsAgo2(1),
+  hasSession: true,
+  holdsLane: true,
+  question: null,
+  ...extra
+});
+var splitRun = () => issueRun({ state: "Running", prs: [], lanes: [lane("task_api", "API change", "Running"), lane("task_ui", "UI change", "PR open", { prs: [pr3(1177, "Open")] })] });
+var ev = (type, runId, m, extra = {}) => ({ type, runId, at: minsAgo2(m), ...extra });
+var runActivity = () => [
+  ev("Step started", `${repo}#1171`, 4, { step: "Fix rounding in cart totals" }),
+  ev("Step started", "task:run_readme", 4, { step: "Write the new section" }),
+  ev("Step done", "task:run_readme", 5, { step: "Read the current README" }),
+  ev("Split into lanes", `${repo}#1171`, 9, { lanes: 2 }),
+  ev("Step done", `${repo}#1171`, 12, { step: "Write a failing test" })
+];
+
+// src/scenarios/run-card.ts
+var model = (runs, epics = [], extra = {}) => ({ epics, runs, lanes: { inUse: 0, cap: 3 }, activity: [], ...extra });
+var serve5 = (m, plugin = {}) => ({ requests: { "epics.get": m }, persisted: { plugin } });
+var steps = (r) => ({ "open-steps": { [r.id]: true } });
+var quiet = (e) => ({ ...e, counts: { ...e.counts, needsYou: 0, failed: 0 }, tickets: e.tickets.filter((t) => t.state !== "Needs you" && t.state !== "Failed") });
+var both = { activity: [...activity(), ...runActivity()] };
+var tiles = {
+  // U2
+  "run-issue": serve5(model([issueRun()])),
+  "run-issue-steps": serve5(model([issueRun()]), steps(issueRun())),
+  "run-merge-ready": serve5(model([mergeReady2()])),
+  "run-checks-failing": serve5(model([checksFailing()])),
+  "run-no-steps": serve5(model([noSteps()])),
+  // U3
+  "run-task": serve5(model([taskRun()])),
+  "run-task-steps": serve5(model([taskRun()]), steps(taskRun())),
+  "run-task-needs-you": serve5(model([taskNeedsYou()])),
+  "run-task-failed": serve5(model([taskFailed()])),
+  "run-task-done": serve5(model([taskDone()])),
+  // U6
+  "run-done": serve5(model([merged()])),
+  "run-done-steps": serve5(model([merged()]), steps(merged())),
+  "run-task-done-pr": serve5(model([taskDoneWithPr()])),
+  "run-stopped": serve5(model([taskStopped()])),
+  "run-finished-folds": serve5(model([merged(), taskRun()])),
+  "run-issue-needs-you": serve5(model([issueNeedsYou()])),
+  "run-stuck": serve5(model([stuck()])),
+  "run-loading": serve5(model([loadingRun()])),
+  // U8
+  "run-stale-read": serve5(model([staleRead(), taskRun()])),
+  "run-all-reads-fail": serve5(model([staleRead(), taskRun({ readError: { source: "github", message: "x" }, lastReadAt: minsAgo2(4) })])),
+  // U4
+  "runs-with-epic": serve5(model([taskRun()], [epicA()], both)),
+  "runs-with-epic-lanes": serve5(model([taskRun()], [epicA()], both), { tab: "lanes" }),
+  "runs-with-epic-activity": serve5(model([taskRun()], [epicA()], both), { tab: "activity" }),
+  "runs-three-with-epic": serve5(model([taskRun(), issueRun(), taskOther()], [epicA()])),
+  "runs-folded-ask": serve5(model([taskRun(), issueNeedsYou()], [quiet(epicA())])),
+  // U9
+  "runs-split-lanes": serve5(model([splitRun(), taskRun()], [quiet(epicA())], { ...both, lanes: { inUse: 3, cap: 3 } }), { tab: "lanes" }),
+  "runs-split-lane-open": serve5(model([splitRun(), taskRun()], [quiet(epicA())], { lanes: { inUse: 3, cap: 3 } }), { tab: "lanes", "open-lanes": { [`${splitRun().id}:task_ui`]: true } }),
+  "run-split-no-epic": serve5(model([splitRun()]))
+};
+var runCard = Object.fromEntries(Object.entries(tiles).flatMap(([name, s]) => [[name, s], [`${name}-narrow`, s]]));
 
 // test/model-dump-epic-11.json
 var model_dump_epic_11_default = {
@@ -571,41 +729,42 @@ var model_dump_epic_11_default = {
 
 // src/scenarios/shell.ts
 var id3 = (n) => `wedgey/orca-plugins#${n}`;
-var quiet = () => {
+var quiet2 = () => {
   const m = oneEpic();
   m.epics[0].tickets = m.epics[0].tickets.map((t) => t.number === 1105 ? { ...t, lastActivityAt: new Date(Date.now() - 34 * 6e4).toISOString() } : t);
   return m;
 };
-var serve5 = (model) => ({ requests: { "epics.get": model } });
+var serve6 = (model2) => ({ requests: { "epics.get": model2 } });
 var shell = {
-  "shell-two-epics": serve5(twoEpics()),
-  "shell-second-epic-open": { ...serve5(twoEpics()), persisted: { plugin: { "open-epics": { "wedgey/orca-plugins#1103": false, "wedgey/orca-plugins#1140": true } } } },
+  "shell-two-epics": serve6(twoEpics()),
+  "shell-second-epic-open": { ...serve6(twoEpics()), persisted: { plugin: { "open-epics": { "wedgey/orca-plugins#1103": false, "wedgey/orca-plugins#1140": true } } } },
   // shortcut: a check frame has no act, so keyboard focus is not drawn; the ring is host-drawn on the same frame, shot on the Mac.
-  "shell-focus-epic-row": { ...serve5(twoEpics()), persisted: { plugin: { "open-epics": { "wedgey/orca-plugins#1103": false, "wedgey/orca-plugins#1140": true } } } },
-  "shell-first-load": serve5({ epics: [loadingEpic()], runs: [], lanes: { inUse: 0, cap: 3 }, activity: [] }),
-  "shell-one-epic": serve5(oneEpic()),
-  "shell-narrow": serve5(twoEpics()),
+  "shell-focus-epic-row": { ...serve6(twoEpics()), persisted: { plugin: { "open-epics": { "wedgey/orca-plugins#1103": false, "wedgey/orca-plugins#1140": true } } } },
+  "shell-first-load": serve6({ epics: [loadingEpic()], runs: [], lanes: { inUse: 0, cap: 3 }, activity: [] }),
+  "shell-one-epic": serve6(oneEpic()),
+  "shell-narrow": serve6(twoEpics()),
   // After Reply: #1107 open, so the header drops its "1 needs you" chip.
-  "shell-ask-open": { ...serve5(oneEpic()), persisted: { plugin: { "open-tickets": { [id3(1107)]: true } } } },
-  "lanes-tab": { ...serve5(twoEpics()), persisted: { plugin: { tab: "lanes" } } },
-  "lanes-tab-narrow": { ...serve5(twoEpics()), persisted: { plugin: { tab: "lanes" } } },
-  "lanes-tab-row-open": { ...serve5(twoEpics()), persisted: { plugin: { tab: "lanes", "open-lanes": { [id3(1105)]: true } } } },
-  "lanes-tab-one-epic-stuck": { ...serve5(quiet()), persisted: { plugin: { tab: "lanes" } } },
-  "activity-tab-narrow": { ...serve5(twoEpics()), persisted: { plugin: { tab: "activity" } } },
-  "activity-tab": { ...serve5(twoEpics()), persisted: { plugin: { tab: "activity" } } },
-  "shell-real-model": serve5(model_dump_epic_11_default)
+  "shell-ask-open": { ...serve6(oneEpic()), persisted: { plugin: { "open-tickets": { [id3(1107)]: true } } } },
+  "lanes-tab": { ...serve6(twoEpics()), persisted: { plugin: { tab: "lanes" } } },
+  "lanes-tab-narrow": { ...serve6(twoEpics()), persisted: { plugin: { tab: "lanes" } } },
+  "lanes-tab-row-open": { ...serve6(twoEpics()), persisted: { plugin: { tab: "lanes", "open-lanes": { [id3(1105)]: true } } } },
+  "lanes-tab-one-epic-stuck": { ...serve6(quiet2()), persisted: { plugin: { tab: "lanes" } } },
+  "activity-tab-narrow": { ...serve6(twoEpics()), persisted: { plugin: { tab: "activity" } } },
+  "activity-tab": { ...serve6(twoEpics()), persisted: { plugin: { tab: "activity" } } },
+  "shell-real-model": serve6(model_dump_epic_11_default)
 };
 
 // src/scenarios/start-epic.ts
 var A = epicA().id;
 var B = epicB().id;
-var repo = "wedgey/orca-plugins";
-var E = (n, title, ticketCount) => ({ id: `${repo}#${n}`, title, ticketCount });
-var open3 = (epics = [E(1150, "Coupon codes", 9), E(1151, "Gift cards", 4)], running = []) => ({ epics, running, repo });
+var repo2 = "wedgey/orca-plugins";
+var E = (n, title, ticketCount) => ({ id: `${repo2}#${n}`, title, ticketCount });
+var open3 = (epics = [E(1150, "Coupon codes", 9), E(1151, "Gift cards", 4)], running = []) => ({ epics, running, repo: repo2 });
 var form = (patch2) => ({ plugin: { "start-form": { open: true, epicId: "", notes: "", phase: "idle", error: "", ...patch2 } } });
 var empty2 = { "epics.get": { epics: [], runs: [], lanes: { inUse: 0, cap: 3 }, activity: [] } };
 var withEpics = { "epics.get": twoEpics() };
 var skill = { "settings.skill": { skill: "run-epic" } };
+var issues = () => ({ issues: [{ id: `${repo2}#1171`, title: "Coupon total rounds down at checkout" }, { id: `${repo2}#1172`, title: "Footer links open in the same tab" }], running: [], repo: repo2 });
 var startEpic = {
   "start-form": { requests: { ...empty2, "epics.open": open3(), ...skill }, persisted: form({}) },
   "start-card": { requests: { ...withEpics, "epics.open": open3(void 0, [A, B]), ...skill }, persisted: form({}) },
@@ -613,20 +772,35 @@ var startEpic = {
   "start-select-open": { requests: { ...withEpics, "epics.open": open3(void 0, [A, B]), ...skill }, persisted: form({}) },
   "start-select-loading": { requests: { ...empty2, "epics.open": () => new Promise((r) => setTimeout(() => r(open3()), 1500)) }, persisted: form({}) },
   "start-no-open-epics": { requests: { ...withEpics, "epics.open": open3([], [A, B]) }, persisted: form({}) },
-  "start-starting": { requests: { ...withEpics, "epics.open": open3(), ...skill }, persisted: form({ epicId: `${repo}#1150`, phase: "starting" }) },
-  "start-starting-empty": { requests: { ...empty2, "epics.open": open3(), ...skill }, persisted: form({ epicId: `${repo}#1150`, phase: "starting" }) },
+  "start-starting": { requests: { ...withEpics, "epics.open": open3(), ...skill }, persisted: form({ epicId: `${repo2}#1150`, phase: "starting" }) },
+  "start-starting-empty": { requests: { ...empty2, "epics.open": open3(), ...skill }, persisted: form({ epicId: `${repo2}#1150`, phase: "starting" }) },
   "start-error": {
     requests: { ...withEpics, "epics.open": open3(), ...skill },
-    persisted: form({ epicId: `${repo}#1150`, phase: "error", error: "The orchestrator session didn't open: claude isn't installed in this workspace." })
+    persisted: form({ epicId: `${repo2}#1150`, phase: "error", error: "The orchestrator session didn't open: claude isn't installed in this workspace." })
   },
   "start-no-pick": { requests: { ...withEpics, "epics.open": open3(), ...skill }, persisted: form({ phase: "nopick" }) },
   "start-load-failed": { requests: { ...empty2, "epics.open": { error: "failed", reason: "gh: could not reach github.com" } }, persisted: form({}) },
-  "start-no-task-manager": { requests: { ...empty2, "epics.open": { error: "not_found", reason: "CLI not found: tried gh, /opt/homebrew/bin/gh, /usr/local/bin/gh" } }, persisted: form({}) }
+  "start-no-task-manager": { requests: { ...empty2, "epics.open": { error: "not_found", reason: "CLI not found: tried gh, /opt/homebrew/bin/gh, /usr/local/bin/gh" } }, persisted: form({}) },
+  // U1 and U7: the tabs.
+  "start-issue-tab": { requests: { ...empty2, "epics.open": open3(), "issues.open": issues(), ...skill }, persisted: form({ tab: "issue", issueId: `${repo2}#1171` }) },
+  "start-task-tab": { requests: { ...empty2, "epics.open": open3(), "issues.open": issues(), ...skill }, persisted: form({ tab: "task", text: "Update the README for release 0.3.5" }) },
+  "start-epic-tab-running": { requests: { ...withEpics, "epics.open": open3([E(1150, "Coupon codes", 6)], [A]), "issues.open": issues(), ...skill }, persisted: form({}) },
+  "start-issue-no-pick": { requests: { ...empty2, "epics.open": open3(), "issues.open": issues(), ...skill }, persisted: form({ tab: "issue", phase: "nopick" }) },
+  "start-task-no-pick": { requests: { ...empty2, "epics.open": open3(), "issues.open": issues(), ...skill }, persisted: form({ tab: "task", phase: "nopick" }) },
+  "start-issue-is-epic": { requests: { ...empty2, "epics.open": open3(), "issues.open": issues(), ...skill }, persisted: form({ tab: "issue", issueId: `${repo2}#1171`, phase: "invalid", error: "This issue is an epic. Use the Epic tab." }) },
+  "start-issue-launch-failed": {
+    requests: { ...empty2, "epics.open": open3(), "issues.open": issues(), ...skill },
+    persisted: form({ tab: "issue", issueId: `${repo2}#1171`, phase: "error", error: "Agent claude is not installed in this workspace." })
+  },
+  "start-issue-loading": { requests: { ...empty2, "epics.open": open3(), "issues.open": () => new Promise((r) => setTimeout(() => r(issues()), 1500)) }, persisted: form({ tab: "issue" }) },
+  "start-issue-load-failed": { requests: { ...empty2, "epics.open": open3(), "issues.open": { error: "failed", reason: "gh: could not reach github.com" } }, persisted: form({ tab: "issue" }) },
+  "start-issue-no-task-manager": { requests: { ...empty2, "epics.open": open3(), "issues.open": { error: "not_found", reason: "CLI not found" } }, persisted: form({ tab: "issue" }) },
+  "start-skill-missing": { requests: { ...empty2, "epics.open": open3(), "issues.open": issues(), "settings.skill": { skill: null } }, persisted: form({}) }
   // The palette toast points at the panel with no epic: that frame is `empty-activity`. The toast itself is a Mac step.
 };
 
 // src/panel.check.ts
-var panel_check_default = defineCheck({ ...empty, ...epicEnd, ...reply, ...shell, ...startEpic, ...statusBar, ...ticketRow });
+var panel_check_default = defineCheck({ ...empty, ...epicEnd, ...reply, ...runCard, ...shell, ...startEpic, ...statusBar, ...ticketRow });
 export {
   panel_check_default as default
 };

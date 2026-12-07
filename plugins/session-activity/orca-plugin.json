@@ -46,7 +46,7 @@
       }
     ],
     "commands": [
-      { "id": "start-epic", "title": "Start epic" },
+      { "id": "start-epic", "title": "Start" },
       { "id": "toggle-sidebar", "title": "Session Activity: toggle the right sidebar", "action": "sidebar.right.toggle" }
     ],
     "statusBarItems": [

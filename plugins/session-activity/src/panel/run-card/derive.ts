@@ -1,10 +1,13 @@
 // Pure reads of one issue or task run for its card (canon §12–§12c): every line the card draws is a unit test here.
 import type { KeyValueItem, Tone } from 'orca'
 import { ATTENTION } from '../../model/run-order'
-import type { Epic, PullRequest, Run, RunState, Step } from '../../model/types'
+import type { Epic, PullRequest, Run, RunLane, RunState, Step } from '../../model/types'
 import { ago, profileLine } from '../shell-derive'
 
 export const title = (r: Run): string => (r.kind === 'issue' ? `#${r.number} ${r.title}` : r.title)
+/** A lane is named by what it does: "#1171 · API change". */
+export const laneName = (r: Pick<Run, 'kind' | 'number'>, l: Pick<RunLane, 'title'>): string => (r.kind === 'issue' ? `#${r.number} · ${l.title}` : l.title)
+export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 
 const TONE: Record<RunState, Tone> = {
   Running: 'accent',
@@ -40,7 +43,6 @@ export function ageLine(r: Run, now: number): string | null {
 }
 
 const left = (r: Run) => r.steps.filter((s) => s.state !== 'Done').length
-const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 
 /** The state Callout, line 2 of the card; null when the state needs no words. */
 export function calloutOf(r: Run, now: number): { tone: Tone; text: string } | null {
@@ -90,11 +92,12 @@ export function stepNote(s: Step, now: number): string | null {
 export function detailsOf(r: Run, now: number): KeyValueItem[] {
   const session = profileLine(r.profile)
   const started = r.startedAt ? `${ago(r.startedAt, now)} ago${r.startedBy === 'start' ? ' by Start' : ''}` : null
-  return [
+  const items: (KeyValueItem | null)[] = [
     r.workspace ? { label: 'Workspace', value: r.workspace } : null,
     session ? { label: 'Session', value: session } : null,
     started ? { label: 'Started', value: started } : null
-  ].filter((i): i is KeyValueItem => i !== null)
+  ]
+  return items.filter((i): i is KeyValueItem => i !== null)
 }
 
 export const removable = (r: Run): boolean => finished(r) || r.state === 'Failed' || r.state === 'Stopped'

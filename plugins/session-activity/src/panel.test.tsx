@@ -20,7 +20,7 @@ test('several epics: a count heading, badges that sum, and groups in start order
   assert.equal(groups.length, 2)
   assert.match(groups[0].text ?? '', /#1103/)
   assert.match(groups[1].text ?? '', /#1140/)
-  assert.ok(view.find({ type: 'Button', text: 'Start epic' }))
+  assert.ok(view.find({ type: 'Button', text: 'Start' }))
   await view.unmount()
 })
 
@@ -53,13 +53,14 @@ test('Reply opens the epic group and the ticket row', async () => {
   await view.unmount()
 })
 
-test('the header button opens and closes the Start epic form above the tabs', async () => {
+test('the header Start opens the form and hides while it is open; Cancel closes it', async () => {
   const view = await mount(panel, { host: served(twoEpics()) })
-  assert.equal(view.find({ type: 'Card', text: /Start epic/ }), null)
-  await view.press({ type: 'Button', text: 'Start epic' })
-  assert.ok(view.find({ type: 'Card', text: /Start epic/ }))
-  await view.press({ type: 'Button', text: 'Start epic' })
-  assert.equal(view.find({ type: 'Card', text: /Start epic/ }), null)
+  assert.equal(view.find({ type: 'Card' }), null)
+  await view.press({ type: 'Button', text: 'Start' })
+  assert.ok(view.find({ type: 'Card', text: /Epic.*Issue.*Task/ }))
+  assert.equal(view.findAll({ type: 'Button', text: 'Start' }).length, 0, 'the header Start hides, and the form draws its own once the list loads')
+  await view.press({ type: 'Button', text: 'Cancel' })
+  assert.equal(view.find({ type: 'Card' }), null)
   await view.unmount()
 })
 
@@ -68,22 +69,23 @@ test('a first load shows the heading, the GitHub link and a spinner, no tabs', a
   assert.ok(view.find({ type: 'Heading', text: '#1103' }))
   assert.ok(view.find({ type: 'Spinner' }))
   assert.equal(view.find({ type: 'Tabs' }), null)
-  assert.equal(view.find({ type: 'Button', text: 'Start epic' }), null)
+  assert.equal(view.find({ type: 'Button', text: 'Start' }), null)
   await view.unmount()
 })
 
-test('with no epic the panel is the empty Activity view with a Start epic button that opens the form', async () => {
+test('with nothing running the panel is the empty Activity view; the Start form hides the empty line', async () => {
   const view = await mount(panel, { host: served({ epics: [], runs: [], lanes: { inUse: 0, cap: 3 }, activity: [] }) })
   assert.ok(view.find({ type: 'Heading', text: 'Activity' }))
-  assert.ok(view.find({ type: 'Text', text: /No activity yet/ }))
+  assert.ok(view.find({ type: 'Text', text: 'No activity yet. Press Start to run an epic, an issue or a task.' }))
   assert.equal(view.find({ type: 'Tabs' }), null)
-  assert.equal(view.find({ type: 'Card', text: /Start epic/ }), null)
-  await view.press({ type: 'Button', text: 'Start epic' })
-  assert.ok(view.find({ type: 'Card', text: /Start epic/ }))
-  assert.equal(view.find({ type: 'Button', text: 'Start epic' }), null, 'the toggle hides while the card is open')
+  assert.equal(view.find({ type: 'Card' }), null)
+  await view.press({ type: 'Button', text: 'Start' })
+  assert.ok(view.find({ type: 'Card' }))
+  assert.equal(view.find({ type: 'Text', text: /No activity yet/ }), null)
+  assert.equal(view.findAll({ type: 'Button', text: 'Start' }).length, 0, 'the toggle hides while the card is open')
   await view.press({ type: 'Button', text: 'Cancel' })
-  assert.equal(view.find({ type: 'Card', text: /Start epic/ }), null)
-  assert.ok(view.find({ type: 'Button', text: 'Start epic' }))
+  assert.equal(view.find({ type: 'Card' }), null)
+  assert.ok(view.find({ type: 'Button', text: 'Start' }))
   await view.unmount()
 })
 

@@ -5,7 +5,7 @@ import { existsSync as existsSync2 } from "node:fs";
 var isRunEvent = (e) => "runId" in e;
 
 // src/worker/start-epic.ts
-var PALETTE_TOAST = "Session Activity: press Start epic in the Session Activity tab.";
+var PALETTE_TOAST = "Session Activity: press Start in the Session Activity tab.";
 function registerStartEpic(orca2) {
   orca2.commands.register("start-epic", async () => {
     await orca2.host.call("commands.run", { action: "sidebar.right.toggle" }).catch((e) => orca2.log(`start-epic: ${e instanceof Error ? e.message : String(e)}`));
