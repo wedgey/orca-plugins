@@ -34,6 +34,7 @@ function LaneRow({ ticket, now }: { ticket: Ticket; now: number }) {
             </Stack>
           </Collapsible>
         </Box>
+        {/* shortcut: at 220 the Badge wraps onto its own line under the title (under the body when open), not beside the time on line 2; fine once a host Collapsible takes a trailing slot. */}
         <Box paddingY="sm">
           <Badge tone={stateTone(ticket.state)}>{ticket.state}</Badge>
         </Box>
@@ -54,7 +55,7 @@ export function LanesTab({ epics, now }: { epics: Epic[]; now: number }) {
         const { cards, queued } = lanesOf(epic)
         return (
           <Stack key={epic.id} gap="sm">
-            {epics.length > 1 && <Text muted size="xs">{groupLine(epic)}</Text>}
+            <Text muted size="xs">{groupLine(epic)}</Text>
             {cards.map((t) => <LaneRow key={t.id} ticket={t} now={now} />)}
             {queued.map((t) => (
               <Row key={t.id} gap="sm" align="center" wrap>

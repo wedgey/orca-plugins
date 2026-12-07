@@ -98,6 +98,7 @@ test('event lines read the detail kept with the event, not the ticket now', () =
   assert.equal(eventLine(ev('Failed after retry')), '#7 Failed after Retry 1 of 1')
   assert.equal(eventLine(ev('PR opened', { pr: { number: 9, url: 'p' } })), 'PR #9 opened for #7')
   assert.equal(eventLine(ev('PR opened')), '#7 PR opened')
+  assert.equal(eventLine(ev('PR opened', { pr: { number: 9, url: 'p' } }, null)), 'PR #9 opened')
   assert.equal(eventLine(ev('Merged', { pr: { number: 9, url: 'p' } })), '#7 Merged (PR #9)')
   assert.equal(eventLine(ev('Merged')), '#7 Merged')
   assert.equal(eventLine(ev('Needs you')), '#7 needs you')

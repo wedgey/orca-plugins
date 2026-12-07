@@ -123,12 +123,12 @@ test('the Lanes tab: the shared cap, a line per epic, lanes as rows, queued as a
   await view.unmount()
 })
 
-test('a lane quiet for 30 min turns its line warning; one epic draws no group line', async () => {
+test('a lane quiet for 30 min turns its line warning; one epic still draws its group line', async () => {
   const quiet = oneEpic()
   quiet.epics[0].tickets = quiet.epics[0].tickets.map((t) => (t.number === 1105 ? { ...t, lastActivityAt: new Date(Date.now() - 34 * 60_000).toISOString() } : t))
   const view = await mount(panel, { host: served(quiet), persisted: { plugin: { tab: 'lanes' } } })
   assert.equal(view.find({ type: 'Text', text: 'last activity 34 min ago' })?.props.tone, 'warning')
-  assert.equal(view.find({ type: 'Text', text: /^#1103 · / }), null)
+  assert.ok(view.find({ type: 'Text', text: '#1103 · 1 of 5 merged' }))
   await view.unmount()
 })
 

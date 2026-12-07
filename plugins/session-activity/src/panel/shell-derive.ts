@@ -94,7 +94,8 @@ export function eventLine(ev: ActivityEvent): string {
     case 'Failed after retry':
       return `${id}Failed after Retry ${d?.retry?.count ?? 1} of ${d?.retry?.max ?? 1}`
     case 'PR opened':
-      return d?.pr ? `PR #${d.pr.number} opened for ${id.trim()}` : `${id}PR opened`
+      if (!d?.pr) return `${id}PR opened`
+      return id ? `PR #${d.pr.number} opened for ${id.trim()}` : `PR #${d.pr.number} opened`
     case 'Merged':
       return `${id}Merged${d?.pr ? ` (PR #${d.pr.number})` : ''}`
     case 'Needs you':

@@ -230,7 +230,8 @@ function eventLine(ev) {
     case "Failed after retry":
       return `${id}Failed after Retry ${d?.retry?.count ?? 1} of ${d?.retry?.max ?? 1}`;
     case "PR opened":
-      return d?.pr ? `PR #${d.pr.number} opened for ${id.trim()}` : `${id}PR opened`;
+      if (!d?.pr) return `${id}PR opened`;
+      return id ? `PR #${d.pr.number} opened for ${id.trim()}` : `PR #${d.pr.number} opened`;
     case "Merged":
       return `${id}Merged${d?.pr ? ` (PR #${d.pr.number})` : ""}`;
     case "Needs you":
@@ -670,7 +671,7 @@ function LanesTab({ epics, now }) {
     epics.map((epic) => {
       const { cards, queued } = lanesOf(epic);
       return /* @__PURE__ */ jsxs8(Stack6, { gap: "sm", children: [
-        epics.length > 1 && /* @__PURE__ */ jsx8(Text8, { muted: true, size: "xs", children: groupLine(epic) }),
+        /* @__PURE__ */ jsx8(Text8, { muted: true, size: "xs", children: groupLine(epic) }),
         cards.map((t) => /* @__PURE__ */ jsx8(LaneRow, { ticket: t, now }, t.id)),
         queued.map((t) => /* @__PURE__ */ jsxs8(Row7, { gap: "sm", align: "center", wrap: true, children: [
           /* @__PURE__ */ jsx8(Badge3, { tone: "neutral", children: "Queued" }),

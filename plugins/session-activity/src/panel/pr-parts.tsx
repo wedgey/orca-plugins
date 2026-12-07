@@ -4,7 +4,7 @@ import { prSegments } from './ticket-row/derive'
 
 /**
  * "PR #n" and its facts as separate items of a wrapping Row, spaced by its gap.
- * Atoms cannot see where a Row wraps, so a "·" between items could start or end a line (§12c.4); the gap stands in for it.
+ * shortcut: atoms cannot see where a Row wraps, so a "·" between items could start or end a line (§12c.4); the gap stands in for it until the host draws separators.
  */
 export function PrParts({ pr, checksOnly = false }: { pr: PullRequest; checksOnly?: boolean }) {
   const parts = prSegments(pr).filter((s) => !checksOnly || (s.text !== pr.state && s.text !== pr.review))
