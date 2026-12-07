@@ -191,7 +191,7 @@ const sshWorkspace = {
   'workspace.readContext': { workspaceId: 'wt_ssh', branch: 'main', displayName: 'app', terminals: [] },
   'workspace.list': { workspaces: [{ id: 'wt_ssh', kind: 'worktree', name: 'app', path: '/workspace/app', branch: 'main', hostId: 'ssh:devbox' }], truncated: false }
 }
-const onSsh = (projectId: string) => ({
+const onSsh = (projectId: string | null) => ({
   ...recorded(false),
   'orca worktree show': { ok: true, result: { worktree: { projectId } } },
   'gh repo view': throws(new CliError('failed', 'the folder is on another computer'))
@@ -266,7 +266,7 @@ test('epic.start launches with the list row id when the row matched only by bran
 
 test('epic.start tries the other workspace id once when Orca refuses the first, and logs the one that failed', async () => {
   const launch = (p: { workspaceId: string }) => {
-    if (p.workspaceId === 'wt_new') throw hostError('not_found', 'no workspace has this id')
+    if (p.workspaceId === 'wt_new') throw hostError('invalid_params', 'no workspace has this id')
     return { terminalId: 'term_new' }
   }
   const { w } = await mount(onSsh('github:acme/app'), { results: newWorkspace(launch) })
@@ -277,8 +277,47 @@ test('epic.start tries the other workspace id once when Orca refuses the first, 
   await w.deactivate()
 })
 
+test('epic.start shows the second launch\'s reason when the other id also fails', async () => {
+  const launch = (p: { workspaceId: string }) => {
+    throw hostError('action_failed', p.workspaceId === 'wt_new' ? 'no workspace has this id' : 'the terminal could not start')
+  }
+  const { w } = await mount(onSsh('github:acme/app'), { results: newWorkspace(launch) })
+  assert.deepEqual(await w.request('epic.start', { epicId: EPIC_URL }), { error: 'launch_failed', reason: 'the terminal could not start' })
+  assert.equal(w.host.callsOf('agent.launch').length, 2)
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+test('epic.start never retries a launch that may have started, such as a timeout', async () => {
+  const { w } = await mount(onSsh('github:acme/app'), { results: newWorkspace(throws(hostError('timeout', 'agent.launch timed out'))) })
+  assert.deepEqual(await w.request('epic.start', { epicId: EPIC_URL }), { error: 'launch_failed', reason: 'agent.launch timed out' })
+  assert.equal(w.host.callsOf('agent.launch').length, 1)
+  assert.ok(w.logs.some((l) => l.includes('wt_new')))
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+test('epic.start does not take a same-named row on another host for the workspace', async () => {
+  const results = newWorkspace()
+  results['workspace.list'].workspaces[0].hostId = 'local'
+  const { w } = await mount(onSsh('github:acme/app'), { results })
+  await w.request('epic.start', { epicId: EPIC_URL })
+  assert.deepEqual(w.host.callsOf('agent.launch').map((p) => (p as { workspaceId: string }).workspaceId), [NEW_ID])
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+test('epic.start launches with the context id when a row matched by branch and name cannot be tied to its host', async () => {
+  const results = { ...newWorkspace(), 'workspace.readContext': { workspaceId: 'wt_ctx', branch: 'feature', displayName: 'app', terminals: [] } }
+  const { w } = await mount(onSsh('github:acme/app'), { results })
+  await w.request('epic.start', { epicId: EPIC_URL })
+  assert.deepEqual(w.host.callsOf('agent.launch').map((p) => (p as { workspaceId: string }).workspaceId), ['wt_ctx'])
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
 test('epic.start with one workspace id does not retry, and keeps Orca\'s reason', async () => {
-  const { w } = await mount(onSsh('github:acme/app'), { results: { ...sshWorkspace, 'agent.launch': throws(hostError('not_found', 'no workspace has this id')) } })
+  const { w } = await mount(onSsh('github:acme/app'), { results: { ...sshWorkspace, 'agent.launch': throws(hostError('invalid_params', 'no workspace has this id')) } })
   assert.deepEqual(await w.request('epic.start', { epicId: EPIC_URL }), { error: 'launch_failed', reason: 'no workspace has this id' })
   assert.equal(w.host.callsOf('agent.launch').length, 1)
   assert.ok(w.logs.some((l) => l.includes('wt_ssh')))
@@ -308,6 +347,14 @@ test('epics.open asks gh too when Orca\'s project is not a GitHub one, and says 
     assert.deepEqual(m.w.refusals, [])
     await m.w.deactivate()
   }
+})
+
+test('epics.open says not a GitHub repo when this computer\'s Orca has the worktree with no project, without asking gh', async () => {
+  const { w, cli } = await mount({ ...onSsh(null), 'gh repo view': { nameWithOwner: 'acme/app' } }, { results: sshWorkspace })
+  assert.deepEqual(await w.request('epics.open', {}), { error: 'no_workspace', reason: 'The focused workspace is not a GitHub repo.' })
+  assert.ok(!cli.calls.some((c) => c[0] === 'gh'))
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
 })
 
 test('epic.start in a worktree with no Orca project checks its repo with gh in that environment', async () => {
