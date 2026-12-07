@@ -84,6 +84,8 @@ test('an issue started on its own reads its open state and its PRs, newest first
   assert.equal(issue.open, true)
   assert.deepEqual(issue.prs.map((p) => p.state), parseEpic(fixture('gh-epic-handwritten.json')).tickets[2].prs.map((p) => p.state))
   assert.equal(parseIssue(issueAnswer(1, { state: 'CLOSED' }) as any).open, false)
+  assert.equal(parseIssue(issueAnswer(1, { subIssuesSummary: { total: 3 } }) as any).epic, true)
+  assert.equal(parseIssue(issueAnswer(1) as any).epic, false)
   assert.throws(() => parseIssue({ errors: [{ message: 'Could not resolve' }] }), /Could not resolve/)
   assert.throws(() => parseIssue({ data: { repository: { issue: null } } }), /not found/)
   await assert.rejects(gitHub(cli).issue('#3'), /Not a GitHub issue/)

@@ -321,7 +321,7 @@ var PR_FIELDS = `number url state isDraft createdAt headRefName reviewDecision
 var ISSUE_QUERY = `query($owner: String!, $repo: String!, $n: Int!) {
   repository(owner: $owner, name: $repo) {
     issue(number: $n) {
-      number title url state
+      number title url state subIssuesSummary { total }
       closedByPullRequestsReferences(first: 5, includeClosedPrs: true) { nodes { ${PR_FIELDS} } }
     }
   }
@@ -405,6 +405,7 @@ function parseIssue(res) {
     title: issue.title,
     url: issue.url,
     open: issue.state === "OPEN",
+    epic: (issue.subIssuesSummary?.total ?? 0) > 0,
     prs: issue.closedByPullRequestsReferences.nodes.map(toPr).sort((a, b) => b.createdAt.localeCompare(a.createdAt))
   };
 }
@@ -1018,7 +1019,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
       if (id && (!newest.has(id) || newest.get(id).run.createdAt < r.createdAt)) newest.set(id, { run: r, kind: named?.kind });
     }
     for (const [id, n] of newest) if (removedBefore(id, n)) newest.delete(id);
-    const agents = [...newest.values()].some((n) => n.kind) ? await readAgents(c).catch(() => ({})) : {};
+    const agents = [...newest.values()].some((n) => n.kind) ? await readAgents(c).catch((e) => (orca2.log(`agent list: ${message(e)}`), {})) : {};
     const states = await Promise.all(
       [...newest].map(async ([id, { run: run2, kind }]) => [id, { ...await readRun(c, run2, terminals, dispatchCache), environment, ...kind && { kind, panes, agents } }])
     );
@@ -1349,6 +1350,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
       return { error: e instanceof CliError && e.code === "rate_limited" ? "rate_limited" : "invalid_issue", reason: message(e) };
     }
     if (!issue.open) return { error: "invalid_issue", reason: `${id} is closed.` };
+    if (issue.epic) return { error: "invalid_issue", reason: "This issue is an epic. Use the Epic tab." };
     if (sessionLive(id)) return { error: "already_running", reason: `${id} already has a session.` };
     const mine = storedRuns[id];
     if (justStarted(mine, runs.get(id))) return { error: "already_running", reason: `${id} was started a moment ago.` };

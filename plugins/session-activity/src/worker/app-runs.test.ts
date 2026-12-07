@@ -124,6 +124,13 @@ test('a waiting session is Needs you with its last message; a reply goes through
   await done(w)
 })
 
+test('a failed agent list is logged and the runs still read', async () => {
+  const { w, model } = await mount({ ...answers().answers, 'orca agent list': () => { throw new Error('agent list broke') } })
+  assert.ok(w.logs.some((l) => l.includes('agent list broke')))
+  assert.equal(runOf(model, ISSUE).state, 'PR open')
+  await done(w)
+})
+
 test('a later read logs the run steps that moved, and stamps when a step started', async () => {
   const a = answers()
   const { w, get } = await mount(a.answers)
@@ -197,6 +204,10 @@ test('run.start answers each refusal', async () => {
   const closed = await mount({ ...answers({ issueRun: false }).answers, [ISSUE_READ]: issueAnswer(3, { state: 'CLOSED' }) }, { results: workspace })
   assert.deepEqual(await closed.w.request('run.start', { kind: 'issue', issueId: ISSUE }), { error: 'invalid_issue', reason: `${ISSUE} is closed.` })
   await done(closed.w)
+  const epic = await mount({ ...answers({ issueRun: false }).answers, [ISSUE_READ]: issueAnswer(3, { subIssuesSummary: { total: 2 } }) }, { results: workspace })
+  assert.deepEqual(await epic.w.request('run.start', { kind: 'issue', issueId: ISSUE }), { error: 'invalid_issue', reason: 'This issue is an epic. Use the Epic tab.' })
+  assert.equal(epic.w.host.callsOf('agent.launch').length, 0)
+  await done(epic.w)
   const limited = await mount({ ...answers({ issueRun: false }).answers, [ISSUE_READ]: () => { throw new CliError('rate_limited', 'slow down') } }, { results: workspace })
   assert.deepEqual(await limited.w.request('run.start', { kind: 'issue', issueId: ISSUE }), { error: 'rate_limited', reason: 'slow down' })
   await done(limited.w)
