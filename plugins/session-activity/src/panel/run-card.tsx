@@ -1,4 +1,4 @@
-import { Badge, Box, Button, Callout, Collapsible, KeyValue, Link, List, ListItem, Progress, Row, Skeleton, Stack, Text, Textarea, plugin, read, set, update } from 'orca'
+import { Badge, Box, Button, atom, Callout, Collapsible, KeyValue, Link, List, ListItem, Progress, Row, Skeleton, Stack, Text, Textarea, plugin, read, set, update } from 'orca'
 import { shortName } from '../model/run-order'
 import type { Epic, Run } from '../model/types'
 import { SessionLink } from './lane-link'
@@ -6,15 +6,23 @@ import { PrParts } from './pr-parts'
 import { draft, send } from './reply-box'
 import { currentOf, modeOf } from './reply-box/derive'
 import { repliesAtom } from './reply-box/state'
-import { ageLine, badgeOf, laneName, plural, calloutOf, detailsOf, foldedLine, isLoading, moreLine, nowLine, openRunId, outcomeOf, progressOf, removable, sortRuns, stepNote, title } from './run-card/derive'
-import { ago, stateTone } from './shell-derive'
+import { ageLine, badgeOf, foldOf, staleLine, laneName, plural, calloutOf, detailsOf, foldedLine, isLoading, moreLine, nowLine, openRunId, outcomeOf, progressOf, removable, sortRuns, stepNote, title } from './run-card/derive'
+import { stateTone } from './shell-derive'
 import { modelAtom, moreRunsAtom, openRunsAtom, openStepsAtom } from './shell-state'
 
 /** Runs drawn before "+N more run"; U4 draws two. */
 export const RUNS_SHOWN = 2
 
 const settle = (p: Promise<unknown>) => p.catch(() => undefined)
-const remove = (run: Run) => settle(plugin.request('run.remove', { runId: run.id }).then(() => plugin.request('epics.get', {})).then((m) => set(modelAtom, m)))
+/** Why the last Remove from panel failed, by run id; not persisted. */
+const removeErrorAtom = atom<Record<string, string>>({})
+const removeError = (id: string, reason: string | null) => update(removeErrorAtom, ({ [id]: _, ...rest }) => (reason === null ? rest : { ...rest, [id]: reason }))
+const remove = (run: Run) =>
+  plugin.request('run.remove', { runId: run.id }).then(
+    () => (removeError(run.id, null), settle(plugin.request('epics.get', {}).then((m) => set(modelAtom, m)))),
+    (e: unknown) => removeError(run.id, `Couldn't remove it from the panel: ${e instanceof Error ? e.message : String(e)}`)
+  )
+const fold = (run: Run, open: boolean) => update(openRunsAtom, (m) => ({ ...m, [run.id]: { open, state: run.state, askedAt: run.question?.askedAt ?? null } }))
 const refresh = () => settle(plugin.request('epics.refresh', {}).then((m) => set(modelAtom, m)))
 
 const OpenSession = ({ run }: { run: Run }) => (run.hasSession ? <SessionLink input={{ kind: 'run', runId: run.id }} place="run" label="Open session" /> : null)
@@ -117,10 +125,10 @@ function Body({ run, now, withLanes, stale }: { run: Run; now: number; withLanes
   const details = detailsOf(run, now)
   return (
     <Stack gap="sm">
-      {stale && run.lastReadAt && (
+      {stale && staleLine(run, now) && (
         // shortcut: Text takes no icon, so the stale line is warning text without the warning glyph (§12b).
         <Row gap="sm" align="center" wrap>
-          <Text size="xs" tone="warning">{`Data from ${ago(run.lastReadAt, now)} ago`}</Text>
+          <Text size="xs" tone="warning">{staleLine(run, now)}</Text>
           <Link onPress={() => void refresh()}>Try again</Link>
         </Row>
       )}
@@ -152,9 +160,12 @@ function Body({ run, now, withLanes, stale }: { run: Run; now: number; withLanes
       {steps && <Steps run={run} now={now} />}
       {steps && details.length > 0 && <KeyValue label="Details" items={details} />}
       {removable(run) && (
-        <Row>
-          <Button size="xs" variant="outline" onPress={() => void remove(run)}>Remove from panel</Button>
-        </Row>
+        <Stack gap="xs">
+          <Row>
+            <Button size="xs" variant="outline" onPress={() => void remove(run)}>Remove from panel</Button>
+          </Row>
+          {read(removeErrorAtom)[run.id] && <Text size="xs" tone="danger">{read(removeErrorAtom)[run.id]}</Text>}
+        </Stack>
       )}
     </Stack>
   )
@@ -165,12 +176,12 @@ type CardProps = { run: Run; open: boolean; now: number; withLanes: boolean; sta
 /** One issue or task run (§12): title and Badge, line 2, and the body when open. */
 export function RunCard({ run, open, now, withLanes, stale }: CardProps) {
   const badge = badgeOf(run)
-  const line = open ? (stale ? null : ageLine(run, now)) : (foldedLine(run, now) ?? ageLine(run, now))
+  const line = open ? (stale ? null : ageLine(run, now)) : ((stale && staleLine(run, now)) || (foldedLine(run, now) ?? ageLine(run, now)))
   return (
     <Box border radius="md" padding="sm">
       <Row gap="sm" align="start" wrap>
         <Box grow width="0%" minWidth={180}>
-          <Collapsible title={title(run)} description={line ?? undefined} open={open} onChange={(o) => update(openRunsAtom, (m) => ({ ...m, [run.id]: o }))}>
+          <Collapsible title={title(run)} description={line ?? undefined} open={open} onChange={(o) => fold(run, o)}>
             <Body run={run} now={now} withLanes={withLanes} stale={stale} />
           </Collapsible>
         </Box>
@@ -187,17 +198,17 @@ export function RunCard({ run, open, now, withLanes, stale }: CardProps) {
 export function runView(runs: readonly Run[], epics: readonly Epic[]) {
   const sorted = sortRuns(runs)
   const toggles = read(openRunsAtom)
-  const fold = openRunId(sorted, epics)
+  const byRule = openRunId(sorted, epics)
   const all = read(moreRunsAtom) || sorted.length <= RUNS_SHOWN
   const shown = all ? sorted : sorted.slice(0, RUNS_SHOWN)
-  const isOpen = (r: Run) => shown.includes(r) && (toggles[r.id] ?? r.id === fold)
+  const isOpen = (r: Run) => shown.includes(r) && foldOf(toggles[r.id], r, r.id === byRule)
   return { sorted, shown, hidden: all ? [] : sorted.slice(RUNS_SHOWN), isOpen }
 }
 
 /** Opens a run's card from a top Callout, past "+N more run" if need be. */
 export function goToRun(run: Run) {
   set(moreRunsAtom, true)
-  update(openRunsAtom, (m) => ({ ...m, [run.id]: true }))
+  fold(run, true)
 }
 
 /** The run cards, most attention first, then "+N more run". `allFail` moves the stale line to one Callout under the header. */

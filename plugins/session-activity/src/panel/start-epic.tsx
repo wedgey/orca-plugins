@@ -80,10 +80,11 @@ function Body({ f, onOpenChange }: { f: Form; onOpenChange: (open: boolean) => v
   )
   const edit = (patch: Partial<Form>) => set(formAtom, { ...f, ...patch, phase: 'idle' })
   const tabs = (
-    <Tabs label="Start" value={tab} onChange={(v) => edit({ tab: v as Kind })}>
-      <Tab value="epic" label="Epic" />
-      <Tab value="issue" label="Issue" />
-      <Tab value="task" label="Task" />
+    // A tab switch resets the phase, so it must not happen while a start is in flight.
+    <Tabs label="Start" value={tab} onChange={(v) => f.phase === 'starting' || edit({ tab: v as Kind })}>
+      <Tab value="epic" label="Epic" disabled={f.phase === 'starting'} />
+      <Tab value="issue" label="Issue" disabled={f.phase === 'starting'} />
+      <Tab value="task" label="Task" disabled={f.phase === 'starting'} />
     </Tabs>
   )
   const list = tab === 'task' ? null : listView(tab)

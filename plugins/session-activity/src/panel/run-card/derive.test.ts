@@ -2,7 +2,7 @@ import { assert, test } from 'orca/testing'
 import type { Epic, Run } from '../../model/types'
 import * as f from '../../scenarios/run-fixtures'
 import { epicA } from '../../scenarios/shell-fixtures'
-import { ageLine, badgeOf, laneName, calloutOf, detailsOf, foldedLine, isLoading, moreLine, nowLine, openRunId, outcomeOf, progressOf, removable, sortRuns, stepNote, title } from './derive'
+import { ageLine, badgeOf, foldOf, laneName, staleLine, calloutOf, detailsOf, foldedLine, isLoading, moreLine, nowLine, openRunId, outcomeOf, progressOf, removable, sortRuns, stepNote, title } from './derive'
 
 const now = Date.now()
 
@@ -134,4 +134,28 @@ test('"+N more run" names the count and the first hidden state', () => {
   const hidden: Run[] = [f.taskRun()]
   assert.equal(moreLine(hidden), '+1 more run · Running')
   assert.equal(moreLine([f.merged(), f.taskRun()]), '+2 more runs · Done')
+})
+
+test('a stored fold holds until the run turns Needs you or Failed after it', () => {
+  assert.equal(foldOf(undefined, f.taskRun(), true), true, 'no choice: the fold rule')
+  assert.equal(foldOf({ open: false, state: 'Running' }, f.taskRun(), true), false, 'the choice holds while the state is the same')
+  assert.equal(foldOf({ open: false, state: 'Running' }, f.taskNeedsYou(), false), true, 'turned Needs you: it opens')
+  assert.equal(foldOf({ open: false, state: 'Running' }, f.taskFailed(), false), true, 'turned Failed: it opens')
+  assert.equal(foldOf({ open: false, state: 'Needs you' }, f.taskNeedsYou(), true), false, 'folded while it needs you: stays folded')
+  assert.equal(foldOf({ open: true, state: 'Running' }, f.taskStopped(), false), true, 'any other change keeps the choice')
+  assert.equal(foldOf(false, f.taskRun(), true), false, 'a choice saved before states keeps its value')
+  assert.equal(foldOf(false, f.taskNeedsYou(), false), true, '…unless the run needs you')
+  assert.equal(foldOf(null, f.taskRun(), true), true, 'a null entry is no choice')
+  const asked = f.taskNeedsYou().question!.askedAt
+  const folded = { open: false, state: 'Needs you' as const, askedAt: asked }
+  assert.equal(foldOf(folded, f.taskNeedsYou(), false), false, 'folded on this question: stays folded')
+  const again = { ...f.taskNeedsYou(), question: { ...f.taskNeedsYou().question!, askedAt: f.minsAgo(0) } }
+  assert.equal(foldOf(folded, again, false), true, 'a new question after Running opens it')
+  assert.equal(foldOf({ open: false, state: 'Running', askedAt: null }, f.taskRun(), true), false, 'askedAt only matters while it needs you')
+})
+
+test('a failed read reads "Data from N min ago"', () => {
+  assert.equal(staleLine(f.staleRead(), now), 'Data from 4 min ago')
+  assert.equal(staleLine(f.issueRun(), now), null)
+  assert.equal(staleLine({ ...f.staleRead(), lastReadAt: null }, now), null)
 })
