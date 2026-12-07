@@ -28,11 +28,22 @@ test('an open row keeps one Badge on the title row, a links row first and Detail
   assert.ok(view.find({ type: 'Link', text: 'Issue' }))
   assert.ok(view.find({ type: 'Link', text: 'PR #1117' }))
   assert.equal(view.find({ type: 'Text', text: '2 checks failing' })?.props.tone, 'danger')
-  assert.ok(view.find({ type: 'Text', text: /Retry 1 of 1 · 2 checks failing/ }) ?? view.find({ type: 'Collapsible', text: /Retry 1 of 1 · 2 checks failing/ }), 'line 2 stays while open')
+  assert.equal(view.find({ type: 'Collapsible', text: /#1112/ })?.props.description, undefined, 'the links row already says 2 checks failing')
   assert.ok(view.find({ type: 'Link', text: 'Open lane session' }))
   const order = ['"Issue"', 'PR #1117', 'Seed script times out', 'Open lane session', '"Details"'].map((s) => JSON.stringify(view.tree()).indexOf(s))
   assert.ok(order.every((i) => i >= 0), JSON.stringify(order))
   assert.deepEqual([...order].sort((a, b) => a - b), order)
+  await view.unmount()
+})
+
+test('an open row keeps line 2 when the body does not repeat it', async () => {
+  for (const [name, line] of [['running', 'last activity 1 min ago'], ['merged', 'merged 41 min ago'], ['needs-you', 'asked 6 min ago · keeps its lane while it waits']]) {
+    const view = await one(name, true)
+    assert.equal(view.find({ type: 'Collapsible', text: new RegExp(`#${rows[name].number}`) })?.props.description, line, name)
+    await view.unmount()
+  }
+  const view = await one('in-review-two-prs', true)
+  assert.equal(view.find({ type: 'Collapsible', text: /#1105/ })?.props.description, undefined, 'Changes requested shows on the links row')
   await view.unmount()
 })
 

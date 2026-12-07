@@ -1,6 +1,6 @@
 import { assert, test } from 'orca/testing'
 import { rows, epicWith } from '../../scenarios/ticket-row'
-import { detailItems, foldedLine, issueUrl, prSegments } from './derive'
+import { detailItems, foldedLine, hiddenWhenOpen, issueUrl, prSegments } from './derive'
 
 const now = Date.now()
 const epic = epicWith(Object.values(rows))
@@ -45,6 +45,14 @@ test('PR segments word the state, checks and review, failing checks apart in dan
   assert.deepEqual(words(rows['pr-open'].prs[0]), ['Open', 'Checks running'])
   assert.deepEqual(words({ ...rows['pr-open'].prs[0], checks: { done: 0, total: 0, failing: 0, running: false } }), ['Open'], 'a PR with no checks names none')
   assert.equal(foldedLine({ ...rows['pr-open'], prs: [{ ...rows['pr-open'].prs[0], checks: { done: 0, total: 0, failing: 0, running: false } }] }, now), null)
+})
+
+test('an open row hides line 2 only where the links row repeats it', () => {
+  const hidden = Object.keys(rows).filter((n) => hiddenWhenOpen(rows[n], fold(n)))
+  assert.deepEqual(hidden, ['pr-open', 'in-review-two-prs', 'checks-failing', 'review-required', 'merge-ready', 'failed'])
+  assert.equal(hiddenWhenOpen(rows.merged, fold('merged')), false, '"merged 41 min ago" is not the PR state word')
+  assert.equal(hiddenWhenOpen({ ...rows['in-review-two-prs'], prs: [] }, fold('in-review-two-prs')), false, 'no PR on the links row')
+  assert.equal(hiddenWhenOpen(rows.running, null), false)
 })
 
 test('open detail keeps the board order and values', () => {

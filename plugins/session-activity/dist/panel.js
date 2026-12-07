@@ -484,6 +484,10 @@ function prSegments(pr) {
     ...pr.review ? [{ text: pr.review }] : []
   ];
 }
+function hiddenWhenOpen(t, line) {
+  if (!line) return false;
+  return t.prs.some((pr) => prSegments(pr).some((s) => s.text !== pr.state && line.includes(s.text)));
+}
 function foldedLine(t, now) {
   const pr = reviewPr(t);
   switch (t.state) {
@@ -617,7 +621,7 @@ function Detail({ ticket, epic, now }) {
 function TicketRow({ ticket, epic, open: open2, onOpenChange, now }) {
   const line = foldedLine(ticket, now);
   return /* @__PURE__ */ jsxs6(Row5, { gap: "sm", align: "start", wrap: true, children: [
-    /* @__PURE__ */ jsx6(Box2, { grow: true, width: TITLE_BASIS, minWidth: TITLE_MIN_WIDTH, children: /* @__PURE__ */ jsx6(Collapsible, { title: `#${ticket.number} ${ticket.title}`, description: line ?? void 0, open: open2, onChange: onOpenChange, children: /* @__PURE__ */ jsx6(Detail, { ticket, epic, now }) }) }),
+    /* @__PURE__ */ jsx6(Box2, { grow: true, width: TITLE_BASIS, minWidth: TITLE_MIN_WIDTH, children: /* @__PURE__ */ jsx6(Collapsible, { title: `#${ticket.number} ${ticket.title}`, description: open2 && hiddenWhenOpen(ticket, line) ? void 0 : line ?? void 0, open: open2, onChange: onOpenChange, children: /* @__PURE__ */ jsx6(Detail, { ticket, epic, now }) }) }),
     /* @__PURE__ */ jsx6(Box2, { paddingY: "sm", children: /* @__PURE__ */ jsx6(Badge, { tone: stateTone(ticket.state), children: ticket.state }) })
   ] });
 }

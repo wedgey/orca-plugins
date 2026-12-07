@@ -6,7 +6,7 @@ import { ReplyBox } from './reply-box'
 import { currentOf, modeOf } from './reply-box/derive'
 import { repliesAtom } from './reply-box/state'
 import { ago, numberOf, stateTone } from './shell-derive'
-import { detailItems, foldedLine, issueUrl } from './ticket-row/derive'
+import { detailItems, foldedLine, hiddenWhenOpen, issueUrl } from './ticket-row/derive'
 import { PrParts } from './pr-parts'
 import { openDetailsAtom } from './shell-state'
 
@@ -69,7 +69,7 @@ export function TicketRow({ ticket, epic, open, onOpenChange, now }: TicketRowPr
   return (
     <Row gap="sm" align="start" wrap>
       <Box grow width={TITLE_BASIS} minWidth={TITLE_MIN_WIDTH}>
-        <Collapsible title={`#${ticket.number} ${ticket.title}`} description={line ?? undefined} open={open} onChange={onOpenChange}>
+        <Collapsible title={`#${ticket.number} ${ticket.title}`} description={open && hiddenWhenOpen(ticket, line) ? undefined : line ?? undefined} open={open} onChange={onOpenChange}>
           <Detail ticket={ticket} epic={epic} now={now} />
         </Collapsible>
       </Box>
