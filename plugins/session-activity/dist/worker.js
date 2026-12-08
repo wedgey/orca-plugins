@@ -1129,6 +1129,12 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
   }
   async function readRuntime(environment) {
     const c = cliFor(environment);
+    const last = [...runs.values()].filter((s) => (s.environment ?? null) === environment);
+    const early = /* @__PURE__ */ new Map();
+    for (const s of last) shared(early, s.run.id, () => readRun(c, s.run, {}, dispatchCache));
+    const earlyAgents = last.some((s) => s.kind) ? readAgents(c) : null;
+    earlyAgents?.catch(() => {
+    });
     const [all, { last: terminals, panes }] = await Promise.all([readRuns(c), readTerminalList(c)]);
     const newest = /* @__PURE__ */ new Map();
     for (const r of all) {
@@ -1138,9 +1144,12 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
       if (id && (!newest.has(id) || newest.get(id).run.createdAt < r.createdAt)) newest.set(id, { run: r, kind: named?.kind });
     }
     for (const [id, n] of newest) if (removedBefore(id, n)) newest.delete(id);
-    const agents = [...newest.values()].some((n) => n.kind) ? await readAgents(c).catch((e) => (orca2.log(`agent list: ${message(e)}`), {})) : {};
+    const agents = [...newest.values()].some((n) => n.kind) ? await (earlyAgents ?? readAgents(c)).catch((e) => (orca2.log(`agent list: ${message(e)}`), {})) : {};
     const states = await Promise.all(
-      [...newest].map(async ([id, { run: run2, kind }]) => [id, { ...await readRun(c, run2, terminals, dispatchCache), environment, ...kind && { kind, panes, agents } }])
+      [...newest].map(async ([id, { run: run2, kind }]) => {
+        const state = await (early.get(run2.id) ?? readRun(c, run2, terminals, dispatchCache));
+        return [id, { ...state, run: run2, terminals, environment, ...kind && { kind, panes, agents } }];
+      })
     );
     return new Map(states);
   }

@@ -188,6 +188,12 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
   /** One Orca runtime's runs, each epic's, issue's and task's newest, tagged with the runtime. */
   async function readRuntime(environment: string | null): Promise<Map<string, OrcaRunState>> {
     const c = cliFor(environment)
+    // The last refresh's runs here are read beside the run list; one that is no longer its id's newest run is read again below.
+    const last = [...runs.values()].filter((s) => (s.environment ?? null) === environment)
+    const early = new Map<string, Promise<OrcaRunState>>()
+    for (const s of last) shared(early, s.run.id, () => readRun(c, s.run, {}, dispatchCache))
+    const earlyAgents = last.some((s) => s.kind) ? readAgents(c) : null
+    earlyAgents?.catch(() => {})
     const [all, { last: terminals, panes }] = await Promise.all([readRuns(c), readTerminalList(c)])
     const newest = new Map<string, { run: (typeof all)[number]; kind?: 'issue' | 'task' }>()
     for (const r of all) {
@@ -198,9 +204,13 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
       if (id && (!newest.has(id) || newest.get(id)!.run.createdAt < r.createdAt)) newest.set(id, { run: r, kind: named?.kind })
     }
     for (const [id, n] of newest) if (removedBefore(id, n)) newest.delete(id)
-    const agents = [...newest.values()].some((n) => n.kind) ? await readAgents(c).catch((e) => (orca.log(`agent list: ${message(e)}`), {})) : {}
+    const agents = [...newest.values()].some((n) => n.kind) ? await (earlyAgents ?? readAgents(c)).catch((e) => (orca.log(`agent list: ${message(e)}`), {})) : {}
     const states = await Promise.all(
-      [...newest].map(async ([id, { run, kind }]) => [id, { ...(await readRun(c, run, terminals, dispatchCache)), environment, ...(kind && { kind, panes, agents }) }] as const)
+      [...newest].map(async ([id, { run, kind }]) => {
+        const state = await (early.get(run.id) ?? readRun(c, run, terminals, dispatchCache))
+        // An early read holds the last list's run and no terminals; this refresh's replace them.
+        return [id, { ...state, run, terminals, environment, ...(kind && { kind, panes, agents }) }] as const
+      })
     )
     return new Map(states)
   }
