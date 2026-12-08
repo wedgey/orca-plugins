@@ -253,6 +253,28 @@ test('laneOf: a Jira ticket finds its task by its key as a whole token, never by
   assert.equal(laneOf(retitled('#1 One'), { id: 'acme/app#1', number: 1 }).task?.id, 'task_1')
 })
 
+/** A run whose tasks are listed in this order; `parentId` marks a child task such as a review. */
+const tasked = (...tasks: { id: string; title: string; parentId?: string }[]): OrcaRunState => {
+  const run = runOf([{ agent: 'sonnet', live: true }])
+  run.tasks = tasks.map((t) => ({ ...run.tasks[0], ...t }))
+  return run
+}
+
+test('laneOf: a ticket\'s lane is its top-level task, never a child task that names it', () => {
+  const shop = { id: 'SHOP-44', number: 44 }
+  const run = tasked({ id: 'task_r', title: 'Review SHOP-44 diff', parentId: 'task_l' }, { id: 'task_l', title: 'SHOP-44 Gift cards' })
+  assert.equal(laneOf(run, shop).task?.id, 'task_l')
+  assert.equal(laneOf(tasked({ id: 'task_r', title: 'Review SHOP-44 diff', parentId: 'task_x' }), shop).task, null)
+  const gh = tasked({ id: 'task_r', title: 'Review #1 diff', parentId: 'task_l' }, { id: 'task_l', title: '#1 One' })
+  assert.equal(laneOf(gh, { id: 'acme/app#1', number: 1 }).task?.id, 'task_l')
+})
+
+test('laneOf: among top-level tasks, the one whose title starts with the key wins', () => {
+  const run = tasked({ id: 'task_f', title: 'Follow up on SHOP-44 copy' }, { id: 'task_l', title: 'SHOP-44: Gift cards' })
+  assert.equal(laneOf(run, { id: 'SHOP-44', number: 44 }).task?.id, 'task_l')
+  assert.equal(laneOf(tasked({ id: 'task_f', title: 'Follow up on SHOP-44 copy' }), { id: 'SHOP-44', number: 44 }).task?.id, 'task_f')
+})
+
 test('a Jira ticket keeps its Jira status; a GitHub ticket has none', () => {
   const run = retitled('SHOP-41 Coupon field')
   const t = buildEpic({ tracker: { ...tracker(jiraTicket('SHOP-41')), id: 'SHOP-40', kind: 'jira' }, run, stored: undefined, sessions: new Set(), now: NOW, cap: 3, lastReadAt: null, readError: null })

@@ -67,6 +67,7 @@ test('recorded: a run reads its task, its asking lane with the launch profile, a
     status: 'dispatched',
     result: null,
     dispatchId: DISPATCH,
+    parentId: null,
     deps: [],
     createdAt: '2026-12-06T01:35:54.000Z'
   })
@@ -142,9 +143,27 @@ test('readLinks: the GitHub issues each live worktree links, from either link fi
     ] } }
   })
   assert.deepEqual(await readLinks(cli), [
-    { path: '/w/a', projectId: 'github:acme/app', issues: [832], jira: [] },
-    { path: '/w/b', projectId: null, issues: [7], jira: [] },
-    { path: '/w/e', projectId: 'github:acme/shop', issues: [], jira: [{ key: 'SHOP-40', url: 'https://example.atlassian.net/browse/SHOP-40' }] },
-    { path: '/w/f', projectId: 'github:acme/shop', issues: [], jira: [{ key: 'SHOP-50', url: 'https://example.atlassian.net/browse/SHOP-50' }] }
+    { path: '/w/a', projectId: 'github:acme/app', issues: [832], jira: [], runs: [] },
+    { path: '/w/b', projectId: null, issues: [7], jira: [], runs: [] },
+    { path: '/w/e', projectId: 'github:acme/shop', issues: [], jira: [{ key: 'SHOP-40', url: 'https://example.atlassian.net/browse/SHOP-40' }], runs: [] },
+    { path: '/w/f', projectId: 'github:acme/shop', issues: [], jira: [{ key: 'SHOP-50', url: 'https://example.atlassian.net/browse/SHOP-50' }], runs: [] }
+  ])
+})
+
+test('readLinks: a linking worktree lists the runs of the worktrees made from it, archived ones too; the lanes drop as unlinked', async () => {
+  const parent = 'repo1::/w/shop'
+  const lane = (n: number, extra: Record<string, unknown> = {}) => ({
+    id: `repo1::/w/shop-${n}`, path: `/w/shop-${n}`, projectId: 'github:acme/shop', linkedItems: [], parentWorktreeId: parent,
+    lineage: { origin: 'orchestration', orchestrationRunId: `run_${n % 2}`, taskId: `task_${n}`, parentWorktreeId: parent }, ...extra
+  })
+  const cli = fakeCli({
+    'orca worktree list': { ok: true, result: { worktrees: [
+      { id: parent, path: '/w/shop', projectId: 'github:acme/shop', linkedItems: [{ provider: 'jira', identifier: 'SHOP-40', url: 'https://example.atlassian.net/browse/SHOP-40' }], childWorktreeIds: [] },
+      lane(1), lane(2), lane(3, { isArchived: true }),
+      { id: 'repo1::/w/other', path: '/w/other', linkedItems: [], parentWorktreeId: parent }
+    ] } }
+  })
+  assert.deepEqual(await readLinks(cli), [
+    { path: '/w/shop', projectId: 'github:acme/shop', issues: [], jira: [{ key: 'SHOP-40', url: 'https://example.atlassian.net/browse/SHOP-40' }], runs: ['run_1', 'run_0'] }
   ])
 })

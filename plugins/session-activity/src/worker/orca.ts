@@ -2,7 +2,7 @@ import type { Profile } from '../model/types'
 import { CliError, type Cli } from './cli'
 
 export type OrcaRun = { id: string; objective: string; coordinator: string | null; createdAt: string }
-export type OrcaTask = { id: string; title: string; spec: string; status: string; result: string | null; dispatchId: string | null; deps?: string[]; createdAt?: string | null }
+export type OrcaTask = { id: string; title: string; spec: string; status: string; result: string | null; dispatchId: string | null; deps?: string[]; createdAt?: string | null; parentId?: string | null }
 /** A terminal's pane (`tabId:leafId`, the key agent events use), folder, branch and agent. */
 export type OrcaPane = { paneKey: string | null; path: string | null; branch: string | null; agent: string | null }
 /** `orca agent list`: an agent's state per pane, and its last message (what it asks while it waits). */
@@ -67,9 +67,18 @@ export async function locate(cli: Cli, workspaceId: string, probeMs = PROBE_MS):
   }
 }
 
-/** The GitHub issue numbers (`linkedIssue` or a `linkedItems` issue) and Jira issues each live worktree links, with its folder and Orca project. */
-export async function readLinks(cli: Cli): Promise<{ path: string; projectId: string | null; issues: number[]; jira: { key: string; url: string }[] }[]> {
+/**
+ * The GitHub issue numbers (`linkedIssue` or a `linkedItems` issue) and Jira issues each live worktree links, with its folder and Orca project,
+ * and `runs`: the orchestration runs of the worktrees made from it (their `lineage`), whose lanes work its epic.
+ */
+export async function readLinks(cli: Cli): Promise<{ path: string; projectId: string | null; issues: number[]; jira: { key: string; url: string }[]; runs: string[] }[]> {
   const { worktrees } = await orca(cli, ['worktree', 'list'])
+  const runsOf = new Map<string, Set<string>>()
+  for (const w of worktrees as any[]) {
+    const run = w.lineage?.orchestrationRunId
+    const parent = w.lineage?.parentWorktreeId ?? w.parentWorktreeId
+    if (run && parent) runsOf.set(parent, new Set([...(runsOf.get(parent) ?? []), run]))
+  }
   return (worktrees as any[])
     .filter((w) => !w.isArchived)
     .map((w) => {
@@ -82,7 +91,7 @@ export async function readLinks(cli: Cli): Promise<{ path: string; projectId: st
           .filter((j) => j.key)
           .map((j) => [j.key, j] as const)
       ).values()]
-      return { path: w.path, projectId: w.projectId ?? null, issues: [...new Set([w.linkedIssue, ...items])].filter(Number.isInteger) as number[], jira }
+      return { path: w.path, projectId: w.projectId ?? null, issues: [...new Set([w.linkedIssue, ...items])].filter(Number.isInteger) as number[], jira, runs: [...(runsOf.get(w.id) ?? [])] }
     })
     .filter((l) => l.issues.length || l.jira.length)
 }
@@ -186,6 +195,7 @@ export async function readRun(cli: Cli, run: OrcaRun, terminals: Record<string, 
       status: x.status,
       result: x.result ?? null,
       dispatchId: x.dispatch_id ?? null,
+      parentId: x.parent_id ?? x.parentId ?? null,
       deps: (() => {
         const d = parseJson(x.deps)
         return Array.isArray(d) ? d.map(String) : []
