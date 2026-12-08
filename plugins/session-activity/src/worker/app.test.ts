@@ -1256,6 +1256,25 @@ test('a link the sweep finds is checked by the refresh it starts, inside the Git
   await w.deactivate()
 })
 
+test('a link the sweep finds while GitHub rate-limits waits for the back-off', async () => {
+  const link50 = { ...jiraLink, identifier: 'SHOP-50', jiraIdentifier: 'SHOP-50', url: 'https://example.atlassian.net/browse/SHOP-50' }
+  const answers = jiraLinked({}, {
+    'orca worktree list': (args: string[]) => ({
+      ok: true,
+      result: { worktrees: envOf(args) === 'env_other' ? [{ path: '/w/shop2', projectId: 'github:acme/shop', linkedItems: [link50] }] : [{ path: '/w/shop', projectId: 'github:acme/shop', linkedItems: [jiraLink] }] }
+    }),
+    // This computer's link check hits the rate limit first, so GitHub backs off.
+    'orca jira issue': throws(new CliError('rate_limited', 'API rate limit exceeded'))
+  })
+  const { w, cli } = await mount(answers, { storage: { environments: ['env_other'] } })
+  await statusEvent(w)
+  await statusEvent(w)
+  assert.ok(cli.calls.some((c) => envOf(c) === 'env_other' && c[1] === 'worktree'), 'the sweep listed the other host')
+  assert.ok(!cli.calls.some((c) => c.includes('SHOP-50')), 'no check of the found link during the back-off')
+  assert.ok(!cli.calls.some((c) => envOf(c) === 'env_other' && c[0] === 'gh'), 'no PR list through the found host')
+  await w.deactivate()
+})
+
 test('the refresh a find starts reads the sweep\'s lists instead of asking the host again', async () => {
   const link50 = { ...jiraLink, identifier: 'SHOP-50', jiraIdentifier: 'SHOP-50', url: 'https://example.atlassian.net/browse/SHOP-50' }
   const answers = jiraLinked({}, {

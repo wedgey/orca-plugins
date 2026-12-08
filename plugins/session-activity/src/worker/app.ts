@@ -350,10 +350,10 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
   /** Every epic that a live worktree on any runtime links, and the runs its lane worktrees were made by; true when a run was newly tied to or untied from an epic. `ok` gets `worktrees|env` for each runtime whose worktree list was read. */
   async function readLinked(force: boolean, reads: Reads, envs: string[], ok: Set<string>): Promise<boolean> {
     let tied = false
-    // The check shares the GitHub back-off, so a rate limit stops it too; a never-checked link on a host the sweep just found is checked at once.
+    // The check shares the GitHub back-off, so a rate limit stops it too; a never-checked link on a host the sweep just found skips only the normal wait, never a rate-limit back-off.
     const due = (id: string, env: string | null) => {
       const c = linkCheck.get(id)
-      return !c?.epic && (force || (!c && !!env && discovered.has(env)) || (now() >= ghNext && now() >= (c?.next ?? 0)))
+      return !c?.epic && (force || (!c && !!env && discovered.has(env) && ghDelay === GITHUB_MS) || (now() >= ghNext && now() >= (c?.next ?? 0)))
     }
     const found = new Map<string, string | null>()
     /** Per runtime read, whether it holds a link that may be an epic. */

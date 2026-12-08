@@ -1261,7 +1261,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
     let tied = false;
     const due = (id, env) => {
       const c = linkCheck.get(id);
-      return !c?.epic && (force || !c && !!env && discovered.has(env) || now() >= ghNext && now() >= (c?.next ?? 0));
+      return !c?.epic && (force || !c && !!env && discovered.has(env) && ghDelay === GITHUB_MS || now() >= ghNext && now() >= (c?.next ?? 0));
     };
     const found = /* @__PURE__ */ new Map();
     const held = /* @__PURE__ */ new Map();
