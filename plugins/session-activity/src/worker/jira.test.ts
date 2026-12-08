@@ -94,6 +94,8 @@ test('a bare ticket number matches a branch only as a whole token between / - _ 
   assert.equal(numberIn('7363', 'fix_7363'), true)
   assert.equal(numberIn('7363', 'feat/17363-x'), false)
   assert.equal(numberIn('7363', 'fix/73630'), false)
+  assert.equal(numberIn('7363', 'feat/OPS-7363-x'), false)
+  assert.equal(numberIn('7363', 'fix-7363'), true)
 })
 
 test('withPrs: a branch with only the bare number matches its ticket; a title with only the bare number does not', async () => {

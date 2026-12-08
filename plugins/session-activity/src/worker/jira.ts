@@ -19,8 +19,8 @@ export function parseJiraUrl(s: string): { id: string; url: string } | null {
 /** The key as a whole token, any case: `CPDI-736` is not in `cpdi-7363-login`. `_` counts as a break, so `\b` will not do. */
 export const keyIn = (key: string, text: string): boolean => new RegExp(`(?<![A-Za-z0-9])${key}(?![A-Za-z0-9])`, 'i').test(text)
 
-/** A ticket's bare number in a branch (`feat/7363-seed-demo`), between `/`, `-`, `_` or the ends: not `feat/17363-x` or `fix/73630`. */
-export const numberIn = (n: string, branch: string): boolean => new RegExp(`(?<=^|[/_-])${n}(?=$|[/_-])`).test(branch)
+/** A ticket's bare number in a branch (`feat/7363-seed-demo`), between `/`, `-`, `_` or the ends: not `feat/17363-x`, `fix/73630`, or another key such as `feat/OPS-7363`. */
+export const numberIn = (n: string, branch: string): boolean => new RegExp(`(?<=^|[/_-])(?<![A-Z][A-Z0-9]*-)${n}(?=$|[/_-])`).test(branch)
 
 type JiraIssue = { key: string; title: string; url: string; issueType?: { name?: string }; status?: { name?: string; categoryKey?: string } }
 

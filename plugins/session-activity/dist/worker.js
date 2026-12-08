@@ -313,7 +313,7 @@ function parseJiraUrl(s) {
   return { id, url: `${m[1]}/browse/${id}` };
 }
 var keyIn = (key, text) => new RegExp(`(?<![A-Za-z0-9])${key}(?![A-Za-z0-9])`, "i").test(text);
-var numberIn = (n, branch) => new RegExp(`(?<=^|[/_-])${n}(?=$|[/_-])`).test(branch);
+var numberIn = (n, branch) => new RegExp(`(?<=^|[/_-])(?<![A-Z][A-Z0-9]*-)${n}(?=$|[/_-])`).test(branch);
 var fromJira = (e) => Object.assign(e instanceof Error ? e : new Error(String(e)), { source: "jira" });
 async function jiraEpic(cli, key) {
   const [issue, children] = await Promise.all([
