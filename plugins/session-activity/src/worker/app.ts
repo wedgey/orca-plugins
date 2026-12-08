@@ -19,6 +19,14 @@ export const GITHUB_MS = 30_000
 export const MAX_POLL_MS = 480_000
 /** One runtime's whole read; an offline environment must not hold up the others for the CLI's 30 s timeout. */
 const READ_MS = 15_000
+/** A Jira read through an environment: the owner's take longer than READ_MS. */
+const JIRA_MS = 30_000
+/** A runtime that times out or cannot be reached is skipped this long, doubled per failure up to the max, so it never holds up a refresh. */
+export const BACKOFF_MS = 60_000
+export const MAX_BACKOFF_MS = 600_000
+const UNREACHABLE = /timed out|could not connect/i
+/** How often every saved environment is asked whether it holds a new link or run; a refresh reads only the ones that hold something. */
+export const SWEEP_MS = 5 * 60_000
 /** How often a linked issue that is not an epic is asked again, in case it gains sub-issues. */
 const LINK_RECHECK_MS = 5 * 60_000
 const PROBE_MS = 5_000
@@ -31,6 +39,10 @@ const START_GRACE_MS = 10 * 60_000
 
 /** GitHub's next delay: back to the base after a clean round, doubled up to the cap after a rate limit. */
 export const nextDelay = (current: number, rateLimited: boolean): number => (rateLimited ? Math.min(current * 2, MAX_POLL_MS) : GITHUB_MS)
+
+/** A runtime's next back-off after a failed read: none for an error that is not about reaching it, else doubled from the last one. */
+export const nextBackoff = (error: string, current: number | undefined): number | null =>
+  UNREACHABLE.test(error) ? (current ? Math.min(current * 2, MAX_BACKOFF_MS) : BACKOFF_MS) : null
 
 /** The orchestrator's first prompt: the skill to load, the contract, the epic, the lane cap, the person's notes. */
 export const promptFor = (url: string, { skill, cap, notes }: { skill: string | null; cap: number; notes?: string }): string =>
@@ -93,11 +105,40 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
   let environments: string[] = []
   /** When a lookup that no Orca answered may run again, so a poll does not probe on every tick. */
   const lostUntil = new Map<string, number>()
+  /** A saved environment's back-off per read (`runs|env`, `worktrees|env`): skipped until `until`, keeping its last data and error. */
+  const backoff = new Map<string, { until: number; ms: number }>()
+  const skipped = (read: 'runs' | 'worktrees', env: string | null) => !!env && now() < (backoff.get(`${read}|${env}`)?.until ?? 0)
+  const down = (env: string | null) => skipped('runs', env) || skipped('worktrees', env)
+  /** Starts or doubles a back-off when a runtime cannot be reached, logging it once; true when it did. */
+  const failed = (read: 'runs' | 'worktrees', env: string | null, e: unknown): boolean => {
+    const key = `${read}|${env}`
+    const ms = env ? nextBackoff(message(e), backoff.get(key)?.ms) : null
+    if (!ms) return false
+    backoff.set(key, { until: now() + ms, ms })
+    orca.log(`${read === 'runs' ? 'run list' : 'worktree list'} (${env}): ${message(e)}; skipped for ${ms / 1000} s`)
+    return true
+  }
+  /** The focused workspace's environment, null for this computer's; read at once, like the ones that hold an epic or run. */
+  let focusEnv: string | null = null
+  /** Environments a sweep found holding a link or run; read by the next refresh, which then tracks what they hold. */
+  const discovered = new Set<string>()
+  /** Environments whose last worktree list had a linked worktree, epic or not yet checked. */
+  const linking = new Set<string>()
+  let sweepNext = 0
+  /** The saved environments a normal refresh reads: those holding a shown epic, run or link, the focused one, and the sweep's finds. */
+  const tracked = (): string[] => {
+    const held = new Set<string | null | undefined>([focusEnv, ...discovered, ...linking, ...linked.values(), ...[...runs.values()].map((s) => s.environment)])
+    for (const v of [...Object.values(stored), ...Object.values(storedRuns)]) held.add(v.environment)
+    return environments.filter((e) => held.has(e))
+  }
+  /** `env|runId` to the epic whose linking worktree the run's lane worktrees were made from. Kept while a runtime is down or a lane is archived. */
+  const lineage = new Map<string, string>()
   const cliFor = (environment: string | null | undefined): Cli =>
     environment ? (tool, args, options) => (tool === 'orca' ? cli(tool, [...args, '--environment', environment], options) : cli(tool, args, { ...options, environment })) : cli
   const tmFor = (environment: string | null | undefined): TaskManager => (environment ? gitHub(cliFor(environment)) : tm)
   const viaEnv = <T>(env: string | null, p: Promise<T>) => (env ? within(READ_MS, p) : p)
-  const jiraOf = (reads: Reads, env: string | null, id: string) => shared(reads.jira, `${env}|${id}`, () => viaEnv(env, jiraEpic(cliFor(env), id)))
+  const jiraOf = (reads: Reads, env: string | null, id: string) =>
+    shared(reads.jira, `${env}|${id}`, () => (env ? within(JIRA_MS, jiraEpic(cliFor(env), id)) : jiraEpic(cli, id)))
   const headsOf = (reads: Reads, env: string | null, repo: string) => shared(reads.heads, `${env}|${repo}`, () => viaEnv(env, listPrHeads(cliFor(env), repo)))
   /** Keyed by the PR numbers: a read started for the last refresh's matches serves this one only while they stay the same. */
   const prsOf = (reads: Reads, env: string | null, repo: string, heads: PrHead[]) =>
@@ -163,11 +204,15 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
   const visible = visibleIn(() => stored)
   const visibleRun = visibleIn(() => storedRuns)
 
-  async function readOrca() {
+  async function readOrca(envs: string[]) {
     try {
-      const runtimes = [null, ...environments]
+      const runtimes = [null, ...envs]
       const read = await Promise.all(
-        runtimes.map((env) => (env ? within(READ_MS, readRuntime(env)) : readRuntime(env)).then((states) => ({ env, states }), (e: unknown) => ({ env, error: e })))
+        runtimes.map((env) =>
+          skipped('runs', env)
+            ? { env, skip: true as const }
+            : (env ? within(READ_MS, readRuntime(env)) : readRuntime(env)).then((states) => ({ env, states }), (e: unknown) => ({ env, error: e }))
+        )
       )
       const newest = new Map<string, OrcaRunState>()
       const keep = (id: string, state: OrcaRunState) => {
@@ -177,12 +222,18 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
         if ('states' in r) {
           for (const [id, state] of r.states) keep(id, state)
           orcaErrors.delete(r.env)
+          backoff.delete(`runs|${r.env}`)
         } else {
           // A runtime that fails keeps its last runs, so its epics do not lose their lanes while it is down.
           for (const [id, state] of runs) if ((state.environment ?? null) === r.env) keep(id, state)
-          orcaErrors.set(r.env, { source: 'orca', message: message(r.error) })
+          if ('error' in r) {
+            orcaErrors.set(r.env, { source: 'orca', message: message(r.error) })
+            failed('runs', r.env, r.error)
+          }
         }
       }
+      // A runtime this refresh does not read keeps its runs.
+      for (const [id, state] of runs) if (!runtimes.includes(state.environment ?? null)) keep(id, state)
       runs.clear()
       for (const [id, state] of newest) if (!removedBefore(id, state)) runs.set(id, state)
     } catch (e) {
@@ -202,10 +253,9 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     const [all, { last: terminals, panes }] = await Promise.all([readRuns(c), readTerminalList(c)])
     const newest = new Map<string, { run: (typeof all)[number]; kind?: 'issue' | 'task' }>()
     for (const r of all) {
-      // The run prefix comes first: a task's text can hold an issue link that the epic parse would take.
       const named = runOfObjective(r.objective, r.id, tm.parse)
-      const words = r.objective.split(/\s+/)
-      const id = named ? named.id : (words.map((w) => tm.parse(w)?.id).find(Boolean) ?? words.map(jiraLink).find(Boolean))
+      // An objective that names no epic may still be one by its lanes' worktrees.
+      const id = idOf(r) ?? lineage.get(`${environment}|${r.id}`)
       if (id && (!newest.has(id) || newest.get(id)!.run.createdAt < r.createdAt)) newest.set(id, { run: r, kind: named?.kind })
     }
     for (const [id, n] of newest) if (removedBefore(id, n)) newest.delete(id)
@@ -220,33 +270,66 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     return new Map(states)
   }
 
+  /** The epic, issue or task a run's objective names; the run prefix comes first, as a task's text can hold an issue link that the epic parse would take. */
+  const idOf = (r: { id: string; objective: string }): string | null | undefined => {
+    const named = runOfObjective(r.objective, r.id, tm.parse)
+    const words = r.objective.split(/\s+/)
+    return named ? named.id : (words.map((w) => tm.parse(w)?.id).find(Boolean) ?? words.map(jiraLink).find(Boolean))
+  }
+
+  /** Asks each saved environment that no refresh reads whether it holds a link or a run; a find is read by a refresh at once. Never awaited by a refresh. */
+  async function sweep() {
+    sweepNext = now() + SWEEP_MS
+    const known = new Set(tracked())
+    const finds = await Promise.all(
+      environments
+        .filter((env) => !known.has(env))
+        .map(async (env) => {
+          const c = cliFor(env)
+          const [links, all] = await Promise.all([
+            skipped('worktrees', env) ? [] : within(READ_MS, readLinks(c)).catch((e: unknown) => (failed('worktrees', env, e), [])),
+            skipped('runs', env) ? [] : within(READ_MS, readRuns(c)).catch((e: unknown) => (failed('runs', env, e), []))
+          ])
+          return links.length || all.some((r) => idOf(r)) ? env : null
+        })
+    )
+    for (const env of finds) if (env) discovered.add(env)
+    if (finds.some(Boolean) && !stopped) void refresh()
+  }
+
   const jiraLink = (word: string) => {
     const j = parseJiraUrl(word)
     if (j) jiraUrls.set(j.id, j.url)
     return j?.id
   }
 
-  /** Every epic that a live worktree on any runtime links; a linked plain issue is not tracked. */
-  async function readLinked(force: boolean, reads: Reads) {
+  /** Every epic that a live worktree on any runtime links, and the runs its lane worktrees were made by; true when a run was newly tied to an epic. */
+  async function readLinked(force: boolean, reads: Reads, envs: string[]): Promise<boolean> {
+    let tied = false
     // The check shares the GitHub back-off, so a rate limit stops it too.
     const due = (id: string) => {
       const c = linkCheck.get(id)
       return !c?.epic && (force || (now() >= ghNext && now() >= (c?.next ?? 0)))
     }
     const found = new Map<string, string | null>()
+    for (const [id, e] of linked) if (e && !envs.includes(e)) found.set(id, e)
     await Promise.all(
-      [null, ...environments].map(async (env) => {
-        const links = await (env ? within(READ_MS, readLinks(cliFor(env))) : readLinks(cli)).catch((e: unknown) => {
-          if (linkErrors.get(env) !== message(e)) orca.log(`worktree list${env ? ` (${env})` : ''}: ${message(e)}`)
-          linkErrors.set(env, message(e))
-          return null
-        })
+      [null, ...envs].map(async (env) => {
+        const links = skipped('worktrees', env)
+          ? null
+          : await (env ? within(READ_MS, readLinks(cliFor(env))) : readLinks(cli)).catch((e: unknown) => {
+              if (!failed('worktrees', env, e) && linkErrors.get(env) !== message(e)) orca.log(`worktree list${env ? ` (${env})` : ''}: ${message(e)}`)
+              linkErrors.set(env, message(e))
+              return null
+            })
         if (!links) {
           // A runtime that fails keeps its links, so its epics do not drop out while it is down.
           for (const [id, e] of linked) if (e === env) found.set(id, env)
           return
         }
         linkErrors.delete(env)
+        backoff.delete(`worktrees|${env}`)
+        if (env) links.length ? linking.add(env) : linking.delete(env)
         /** Asks once per due check whether a link is an epic. */
         const check = async (id: string, isEpic: () => Promise<boolean>) => {
           if (due(id)) {
@@ -276,20 +359,24 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
             if (repo && visible(j.key) && (known?.epic ? ghDue(j.key, false, force) : due(j.key))) void headsOf(reads, env, repo)
             await check(j.key, async () => !!(await jiraOf(reads, env, j.key)))
           }
-          if (!repo) continue
-          for (const n of l.issues) {
-            const id = tm.parse(`${repo}#${n}`)?.id
-            if (!id) continue
+          const ids = repo ? l.issues.map((n) => tm.parse(`${repo}#${n}`)?.id).filter((id): id is string => !!id) : []
+          for (const id of ids) {
             await check(id, async () => {
               const epic = await viaEnv(env, tmFor(env).epic(id))
               if (epic.tickets.length) trackers.set(id, { epic, at: iso() })
               return epic.tickets.length > 0
             })
           }
+          const epic = [...l.jira.map((j) => j.key), ...ids].find((id) => linkCheck.get(id)?.epic)
+          for (const run of epic ? l.runs : []) {
+            tied ||= lineage.get(`${env}|${run}`) !== epic
+            lineage.set(`${env}|${run}`, epic!)
+          }
         }
       })
     )
     linked = found
+    return tied
   }
 
   const ghKey = (id: string, issue: boolean) => (issue ? `issue:${id}` : id)
@@ -305,6 +392,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     for (const id of new Set([...linked.keys(), ...runs.keys(), ...Object.keys(stored)])) {
       if (!isJiraKey(id) || !visible(id) || !ghDue(id, false, force)) continue
       const env = envFor(id, false)
+      if (down(env)) continue
       void jiraOf(reads, env, id)
       for (const repo of jiraRepos.get(id) ?? []) void headsOf(reads, env, repo)
       for (const p of prsSeen.get(id) ?? []) if (p.env === env) void prsOf(reads, env, p.repo, p.heads)
@@ -313,7 +401,8 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
 
   async function readGitHub(items: { id: string; issue: boolean }[], all: boolean, reads: Reads) {
     const t = now()
-    items = items.filter(({ id, issue }) => ghDue(id, issue, all))
+    // A runtime in back-off is not asked: its epics keep their last read and error.
+    items = items.filter(({ id, issue }) => ghDue(id, issue, all) && !down(envFor(id, issue)))
     if (!items.length) return
     let rateLimited = false
     await Promise.all(
@@ -381,13 +470,22 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
       // First: it can add the environment both reads below go through.
       const locateMs = await timed(() => within(2 * PROBE_MS, locateFocus()).catch(() => {}))
       // Independent: the links never read the runs.
-      const [orcaMs, linksMs] = await Promise.all([
+      // A forced refresh and the first one read every saved environment; others read the tracked ones and leave the sweep to run beside them.
+      const full = forceGh || sweepNext === 0
+      if (full) sweepNext = now() + SWEEP_MS
+      else if (now() >= sweepNext) void sweep().catch((e) => orca.log(`sweep: ${message(e)}`))
+      const envs = full ? environments : tracked()
+      let tied = false
+      let [orcaMs, linksMs] = await Promise.all([
+        timed(() => readOrca(envs)),
         timed(async () => {
-          await readOrca()
-          await adoptTasks()
-        }),
-        timed(() => readLinked(forceGh, reads))
+          tied = await readLinked(forceGh, reads, envs)
+        })
       ])
+      for (const env of envs) discovered.delete(env)
+      // A run first tied to an epic by its lanes' worktrees is read now, not a poll later.
+      if (tied) orcaMs += await timed(() => readOrca(envs))
+      await adoptTasks()
       const kinds = [...runs].map(([id, s]) => [id, s.kind] as const)
       const ids = [...new Set([...kinds.filter(([, k]) => !k).map(([id]) => id), ...Object.keys(stored), ...linked.keys()])].filter(visible)
       const runIds = [...new Set([...kinds.filter(([, k]) => k).map(([id]) => id), ...Object.keys(storedRuns)])].filter(visibleRun)
@@ -593,10 +691,11 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
   /** Learns which Orca holds a focused workspace on another computer, so the next reads include that runtime. */
   async function locateFocus() {
     const ws = await focused().catch(() => null)
+    focusEnv = ws && !onThisComputer(ws) ? (located.get(ws.workspaceId)?.environment ?? null) : null
     if (!ws || onThisComputer(ws) || located.has(ws.workspaceId) || now() < (lostUntil.get(ws.workspaceId) ?? 0)) return
     // Set before the lookup: the poll's own time limit can end it first, and the next tick must not start another.
     lostUntil.set(ws.workspaceId, now() + POLL_MS)
-    await where(ws.workspaceId).catch(() => {})
+    focusEnv = (await where(ws.workspaceId).catch(() => null))?.environment ?? null
   }
 
   /** The focused workspace's repo for a Start list, and the Orca environment to read it through. */

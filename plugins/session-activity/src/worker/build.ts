@@ -77,10 +77,12 @@ export function questionOf(run: OrcaRunState, worker: OrcaWorker): Question | nu
   return null
 }
 
-/** A ticket's task in the run, by `#<n>` in its title, or a Jira ticket's key; its tries oldest first, and the current try. */
+/** A ticket's top-level task in the run, by `#<n>` in its title, or a Jira ticket's key, one that starts with it first; its tries oldest first, and the current try. */
 export function laneOf(run: OrcaRunState, ticket: { id: string; number: number }): { task: OrcaTask | null; tries: OrcaWorker[]; worker: OrcaWorker | null } {
   const mine = isJiraKey(ticket.id) ? (title: string) => keyIn(ticket.id, title) : (title: string) => Number(TICKET_IN_TITLE.exec(title)?.[1]) === ticket.number
-  const task = run.tasks.find((x) => mine(x.title)) ?? null
+  // A child task (a review of the lane's diff) names the ticket too; only a top-level task is the lane.
+  const top = run.tasks.filter((x) => !x.parentId && mine(x.title))
+  const task = top.find((x) => mine(x.title.trim().split(/\s+/)[0])) ?? top[0] ?? null
   const at = (w: OrcaWorker) => run.dispatches[w.dispatchId]?.dispatchedAt ?? ''
   const tries = task ? run.workers.filter((w) => w.taskId === task.id).sort((a, b) => at(a).localeCompare(at(b))) : []
   const worker = tries.find((w) => w.dispatchId === task?.dispatchId) ?? tries.at(-1) ?? null

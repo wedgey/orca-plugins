@@ -194,12 +194,18 @@ async function locate(cli, workspaceId, probeMs = PROBE_MS) {
 }
 async function readLinks(cli) {
   const { worktrees } = await orca(cli, ["worktree", "list"]);
+  const runsOf = /* @__PURE__ */ new Map();
+  for (const w of worktrees) {
+    const run2 = w.lineage?.orchestrationRunId;
+    const parent = w.lineage?.parentWorktreeId ?? w.parentWorktreeId;
+    if (run2 && parent) runsOf.set(parent, /* @__PURE__ */ new Set([...runsOf.get(parent) ?? [], run2]));
+  }
   return worktrees.filter((w) => !w.isArchived).map((w) => {
     const items = (w.linkedItems ?? []).filter((i) => i?.provider === "github" && i.type === "issue").map((i) => i.number);
     const jira = [...new Map(
       [...w.linkedItems ?? [], w.linkedWorkItem].filter((i) => i?.provider === "jira").map((i) => ({ key: String(i.identifier ?? i.jiraIdentifier ?? /\/browse\/([^/?#]+)/.exec(i.url ?? "")?.[1] ?? "").toUpperCase(), url: i.url ?? "" })).filter((j) => j.key).map((j) => [j.key, j])
     ).values()];
-    return { path: w.path, projectId: w.projectId ?? null, issues: [.../* @__PURE__ */ new Set([w.linkedIssue, ...items])].filter(Number.isInteger), jira };
+    return { path: w.path, projectId: w.projectId ?? null, issues: [.../* @__PURE__ */ new Set([w.linkedIssue, ...items])].filter(Number.isInteger), jira, runs: [...runsOf.get(w.id) ?? []] };
   }).filter((l) => l.issues.length || l.jira.length);
 }
 async function readRuns(cli) {
@@ -291,6 +297,7 @@ async function readRun(cli, run2, terminals, cache) {
       status: x.status,
       result: x.result ?? null,
       dispatchId: x.dispatch_id ?? null,
+      parentId: x.parent_id ?? x.parentId ?? null,
       deps: (() => {
         const d = parseJson(x.deps);
         return Array.isArray(d) ? d.map(String) : [];
@@ -399,7 +406,8 @@ function questionOf(run2, worker) {
 }
 function laneOf(run2, ticket) {
   const mine = isJiraKey(ticket.id) ? (title) => keyIn(ticket.id, title) : (title) => Number(TICKET_IN_TITLE.exec(title)?.[1]) === ticket.number;
-  const task = run2.tasks.find((x) => mine(x.title)) ?? null;
+  const top = run2.tasks.filter((x) => !x.parentId && mine(x.title));
+  const task = top.find((x) => mine(x.title.trim().split(/\s+/)[0])) ?? top[0] ?? null;
   const at = (w) => run2.dispatches[w.dispatchId]?.dispatchedAt ?? "";
   const tries = task ? run2.workers.filter((w) => w.taskId === task.id).sort((a, b) => at(a).localeCompare(at(b))) : [];
   const worker = tries.find((w) => w.dispatchId === task?.dispatchId) ?? tries.at(-1) ?? null;
@@ -996,6 +1004,11 @@ var POLL_MS = 3e4;
 var GITHUB_MS = 3e4;
 var MAX_POLL_MS = 48e4;
 var READ_MS = 15e3;
+var JIRA_MS = 3e4;
+var BACKOFF_MS = 6e4;
+var MAX_BACKOFF_MS = 6e5;
+var UNREACHABLE = /timed out|could not connect/i;
+var SWEEP_MS = 5 * 6e4;
 var LINK_RECHECK_MS = 5 * 6e4;
 var PROBE_MS2 = 5e3;
 var SLOW_TICK_MS = 5e3;
@@ -1003,6 +1016,7 @@ var DEFAULT_CAP = 3;
 var MAX_SESSIONS = 100;
 var START_GRACE_MS = 10 * 6e4;
 var nextDelay = (current, rateLimited) => rateLimited ? Math.min(current * 2, MAX_POLL_MS) : GITHUB_MS;
+var nextBackoff = (error, current) => UNREACHABLE.test(error) ? current ? Math.min(current * 2, MAX_BACKOFF_MS) : BACKOFF_MS : null;
 var promptFor = (url, { skill: skill2, cap, notes }) => [skill2 && `Load skill ${skill2} first.`, CONTRACT.trim(), `Epic: ${url}`, `Lane cap: ${cap}`, notes?.trim() && `Notes:
 ${notes.trim()}`].filter(Boolean).join("\n\n");
 var message = (e) => e instanceof Error ? e.message : String(e);
@@ -1043,10 +1057,31 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
   const located = /* @__PURE__ */ new Map();
   let environments = [];
   const lostUntil = /* @__PURE__ */ new Map();
+  const backoff = /* @__PURE__ */ new Map();
+  const skipped = (read, env) => !!env && now() < (backoff.get(`${read}|${env}`)?.until ?? 0);
+  const down = (env) => skipped("runs", env) || skipped("worktrees", env);
+  const failed = (read, env, e) => {
+    const key = `${read}|${env}`;
+    const ms = env ? nextBackoff(message(e), backoff.get(key)?.ms) : null;
+    if (!ms) return false;
+    backoff.set(key, { until: now() + ms, ms });
+    orca2.log(`${read === "runs" ? "run list" : "worktree list"} (${env}): ${message(e)}; skipped for ${ms / 1e3} s`);
+    return true;
+  };
+  let focusEnv = null;
+  const discovered = /* @__PURE__ */ new Set();
+  const linking = /* @__PURE__ */ new Set();
+  let sweepNext = 0;
+  const tracked = () => {
+    const held = /* @__PURE__ */ new Set([focusEnv, ...discovered, ...linking, ...linked.values(), ...[...runs.values()].map((s) => s.environment)]);
+    for (const v of [...Object.values(stored), ...Object.values(storedRuns)]) held.add(v.environment);
+    return environments.filter((e) => held.has(e));
+  };
+  const lineage = /* @__PURE__ */ new Map();
   const cliFor = (environment) => environment ? (tool, args, options) => tool === "orca" ? cli(tool, [...args, "--environment", environment], options) : cli(tool, args, { ...options, environment }) : cli;
   const tmFor = (environment) => environment ? gitHub(cliFor(environment)) : tm;
   const viaEnv = (env, p) => env ? within(READ_MS, p) : p;
-  const jiraOf = (reads, env, id) => shared(reads.jira, `${env}|${id}`, () => viaEnv(env, jiraEpic(cliFor(env), id)));
+  const jiraOf = (reads, env, id) => shared(reads.jira, `${env}|${id}`, () => env ? within(JIRA_MS, jiraEpic(cliFor(env), id)) : jiraEpic(cli, id));
   const headsOf = (reads, env, repo) => shared(reads.heads, `${env}|${repo}`, () => viaEnv(env, listPrHeads(cliFor(env), repo)));
   const prsOf = (reads, env, repo, heads) => shared(reads.prs, `${env}|${repo}|${heads.map((h) => h.number).sort((a, b) => a - b)}`, () => viaEnv(env, readPrs(cliFor(env), repo, heads)));
   const prsSeen = /* @__PURE__ */ new Map();
@@ -1104,11 +1139,13 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
   };
   const visible = visibleIn(() => stored);
   const visibleRun = visibleIn(() => storedRuns);
-  async function readOrca() {
+  async function readOrca(envs) {
     try {
-      const runtimes = [null, ...environments];
+      const runtimes = [null, ...envs];
       const read = await Promise.all(
-        runtimes.map((env) => (env ? within(READ_MS, readRuntime(env)) : readRuntime(env)).then((states) => ({ env, states }), (e) => ({ env, error: e })))
+        runtimes.map(
+          (env) => skipped("runs", env) ? { env, skip: true } : (env ? within(READ_MS, readRuntime(env)) : readRuntime(env)).then((states) => ({ env, states }), (e) => ({ env, error: e }))
+        )
       );
       const newest = /* @__PURE__ */ new Map();
       const keep = (id, state) => {
@@ -1118,11 +1155,16 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
         if ("states" in r) {
           for (const [id, state] of r.states) keep(id, state);
           orcaErrors.delete(r.env);
+          backoff.delete(`runs|${r.env}`);
         } else {
           for (const [id, state] of runs) if ((state.environment ?? null) === r.env) keep(id, state);
-          orcaErrors.set(r.env, { source: "orca", message: message(r.error) });
+          if ("error" in r) {
+            orcaErrors.set(r.env, { source: "orca", message: message(r.error) });
+            failed("runs", r.env, r.error);
+          }
         }
       }
+      for (const [id, state] of runs) if (!runtimes.includes(state.environment ?? null)) keep(id, state);
       runs.clear();
       for (const [id, state] of newest) if (!removedBefore(id, state)) runs.set(id, state);
     } catch (e) {
@@ -1141,8 +1183,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
     const newest = /* @__PURE__ */ new Map();
     for (const r of all) {
       const named = runOfObjective(r.objective, r.id, tm.parse);
-      const words = r.objective.split(/\s+/);
-      const id = named ? named.id : words.map((w) => tm.parse(w)?.id).find(Boolean) ?? words.map(jiraLink).find(Boolean);
+      const id = idOf(r) ?? lineage.get(`${environment}|${r.id}`);
       if (id && (!newest.has(id) || newest.get(id).run.createdAt < r.createdAt)) newest.set(id, { run: r, kind: named?.kind });
     }
     for (const [id, n] of newest) if (removedBefore(id, n)) newest.delete(id);
@@ -1155,21 +1196,44 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
     );
     return new Map(states);
   }
+  const idOf = (r) => {
+    const named = runOfObjective(r.objective, r.id, tm.parse);
+    const words = r.objective.split(/\s+/);
+    return named ? named.id : words.map((w) => tm.parse(w)?.id).find(Boolean) ?? words.map(jiraLink).find(Boolean);
+  };
+  async function sweep() {
+    sweepNext = now() + SWEEP_MS;
+    const known = new Set(tracked());
+    const finds = await Promise.all(
+      environments.filter((env) => !known.has(env)).map(async (env) => {
+        const c = cliFor(env);
+        const [links, all] = await Promise.all([
+          skipped("worktrees", env) ? [] : within(READ_MS, readLinks(c)).catch((e) => (failed("worktrees", env, e), [])),
+          skipped("runs", env) ? [] : within(READ_MS, readRuns(c)).catch((e) => (failed("runs", env, e), []))
+        ]);
+        return links.length || all.some((r) => idOf(r)) ? env : null;
+      })
+    );
+    for (const env of finds) if (env) discovered.add(env);
+    if (finds.some(Boolean) && !stopped) void refresh();
+  }
   const jiraLink = (word) => {
     const j = parseJiraUrl(word);
     if (j) jiraUrls.set(j.id, j.url);
     return j?.id;
   };
-  async function readLinked(force, reads) {
+  async function readLinked(force, reads, envs) {
+    let tied = false;
     const due = (id) => {
       const c = linkCheck.get(id);
       return !c?.epic && (force || now() >= ghNext && now() >= (c?.next ?? 0));
     };
     const found = /* @__PURE__ */ new Map();
+    for (const [id, e] of linked) if (e && !envs.includes(e)) found.set(id, e);
     await Promise.all(
-      [null, ...environments].map(async (env) => {
-        const links = await (env ? within(READ_MS, readLinks(cliFor(env))) : readLinks(cli)).catch((e) => {
-          if (linkErrors.get(env) !== message(e)) orca2.log(`worktree list${env ? ` (${env})` : ""}: ${message(e)}`);
+      [null, ...envs].map(async (env) => {
+        const links = skipped("worktrees", env) ? null : await (env ? within(READ_MS, readLinks(cliFor(env))) : readLinks(cli)).catch((e) => {
+          if (!failed("worktrees", env, e) && linkErrors.get(env) !== message(e)) orca2.log(`worktree list${env ? ` (${env})` : ""}: ${message(e)}`);
           linkErrors.set(env, message(e));
           return null;
         });
@@ -1178,6 +1242,8 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
           return;
         }
         linkErrors.delete(env);
+        backoff.delete(`worktrees|${env}`);
+        if (env) links.length ? linking.add(env) : linking.delete(env);
         const check = async (id, isEpic) => {
           if (due(id)) {
             try {
@@ -1204,20 +1270,24 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
             if (repo && visible(j.key) && (known?.epic ? ghDue(j.key, false, force) : due(j.key))) void headsOf(reads, env, repo);
             await check(j.key, async () => !!await jiraOf(reads, env, j.key));
           }
-          if (!repo) continue;
-          for (const n of l.issues) {
-            const id = tm.parse(`${repo}#${n}`)?.id;
-            if (!id) continue;
+          const ids = repo ? l.issues.map((n) => tm.parse(`${repo}#${n}`)?.id).filter((id) => !!id) : [];
+          for (const id of ids) {
             await check(id, async () => {
-              const epic = await viaEnv(env, tmFor(env).epic(id));
-              if (epic.tickets.length) trackers.set(id, { epic, at: iso() });
-              return epic.tickets.length > 0;
+              const epic2 = await viaEnv(env, tmFor(env).epic(id));
+              if (epic2.tickets.length) trackers.set(id, { epic: epic2, at: iso() });
+              return epic2.tickets.length > 0;
             });
+          }
+          const epic = [...l.jira.map((j) => j.key), ...ids].find((id) => linkCheck.get(id)?.epic);
+          for (const run2 of epic ? l.runs : []) {
+            tied ||= lineage.get(`${env}|${run2}`) !== epic;
+            lineage.set(`${env}|${run2}`, epic);
           }
         }
       })
     );
     linked = found;
+    return tied;
   }
   const ghKey = (id, issue) => issue ? `issue:${id}` : id;
   const ghDue = (id, issue, all) => all || now() >= ghNext || !(issue ? issues : trackers).has(id) && !ghErrors.has(ghKey(id, issue));
@@ -1226,6 +1296,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
     for (const id of /* @__PURE__ */ new Set([...linked.keys(), ...runs.keys(), ...Object.keys(stored)])) {
       if (!isJiraKey(id) || !visible(id) || !ghDue(id, false, force)) continue;
       const env = envFor(id, false);
+      if (down(env)) continue;
       void jiraOf(reads, env, id);
       for (const repo of jiraRepos.get(id) ?? []) void headsOf(reads, env, repo);
       for (const p of prsSeen.get(id) ?? []) if (p.env === env) void prsOf(reads, env, p.repo, p.heads);
@@ -1233,7 +1304,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
   }
   async function readGitHub(items, all, reads) {
     const t = now();
-    items = items.filter(({ id, issue }) => ghDue(id, issue, all));
+    items = items.filter(({ id, issue }) => ghDue(id, issue, all) && !down(envFor(id, issue)));
     if (!items.length) return;
     let rateLimited = false;
     await Promise.all(
@@ -1291,13 +1362,20 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
       };
       const locateMs = await timed(() => within(2 * PROBE_MS2, locateFocus()).catch(() => {
       }));
-      const [orcaMs, linksMs] = await Promise.all([
+      const full = forceGh || sweepNext === 0;
+      if (full) sweepNext = now() + SWEEP_MS;
+      else if (now() >= sweepNext) void sweep().catch((e) => orca2.log(`sweep: ${message(e)}`));
+      const envs = full ? environments : tracked();
+      let tied = false;
+      let [orcaMs, linksMs] = await Promise.all([
+        timed(() => readOrca(envs)),
         timed(async () => {
-          await readOrca();
-          await adoptTasks();
-        }),
-        timed(() => readLinked(forceGh, reads))
+          tied = await readLinked(forceGh, reads, envs);
+        })
       ]);
+      for (const env of envs) discovered.delete(env);
+      if (tied) orcaMs += await timed(() => readOrca(envs));
+      await adoptTasks();
       const kinds = [...runs].map(([id, s]) => [id, s.kind]);
       const ids = [.../* @__PURE__ */ new Set([...kinds.filter(([, k]) => !k).map(([id]) => id), ...Object.keys(stored), ...linked.keys()])].filter(visible);
       const runIds = [.../* @__PURE__ */ new Set([...kinds.filter(([, k]) => k).map(([id]) => id), ...Object.keys(storedRuns)])].filter(visibleRun);
@@ -1475,10 +1553,10 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
   };
   async function locateFocus() {
     const ws = await focused().catch(() => null);
+    focusEnv = ws && !onThisComputer(ws) ? located.get(ws.workspaceId)?.environment ?? null : null;
     if (!ws || onThisComputer(ws) || located.has(ws.workspaceId) || now() < (lostUntil.get(ws.workspaceId) ?? 0)) return;
     lostUntil.set(ws.workspaceId, now() + POLL_MS);
-    await where(ws.workspaceId).catch(() => {
-    });
+    focusEnv = (await where(ws.workspaceId).catch(() => null))?.environment ?? null;
   }
   async function openList(list) {
     try {
@@ -1576,8 +1654,8 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
     if (wrong) return wrong;
     const skill2 = await orchestratorSkill();
     const at = iso();
-    const failed = await launch(ws, promptFor(epic.url, { skill: skill2, cap: await laneCap(), notes }));
-    if (failed) return failed;
+    const failed2 = await launch(ws, promptFor(epic.url, { skill: skill2, cap: await laneCap(), notes }));
+    if (failed2) return failed2;
     trackers.set(parsed.id, { epic, at: iso() });
     ghErrors.delete(parsed.id);
     stored[parsed.id] = { startedAt: at, startedBy: "start-epic", ...mine?.removed ? { removed: mine.removed } : {}, ...env ? { environment: env } : {} };
@@ -1613,8 +1691,8 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
     const wrong = await notIn(ws, id.slice(0, id.lastIndexOf("#")));
     if (wrong) return wrong;
     const at = iso();
-    const failed = await launch(ws, runPromptFor({ kind: "issue", url: issue.url, number: issue.number, title: issue.title }, notes));
-    if (failed) return failed;
+    const failed2 = await launch(ws, runPromptFor({ kind: "issue", url: issue.url, number: issue.number, title: issue.title }, notes));
+    if (failed2) return failed2;
     issues.set(id, { issue, at: iso() });
     ghErrors.delete(ghKey(id, true));
     storedRuns[id] = { startedAt: at, startedBy: "start", ...mine?.removed ? { removed: mine.removed } : {}, ...env ? { environment: env } : {} };
@@ -1627,8 +1705,8 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
     const here = await focusedHere("Open a workspace first.");
     if ("error" in here) return here;
     const at = iso();
-    const failed = await launch(here.ws, runPromptFor({ kind: "task", text }, notes));
-    if (failed) return failed;
+    const failed2 = await launch(here.ws, runPromptFor({ kind: "task", text }, notes));
+    if (failed2) return failed2;
     pendingTasks = [...pendingTasks, { text, at }];
     await save("pendingTasks", pendingTasks);
     await refresh();
