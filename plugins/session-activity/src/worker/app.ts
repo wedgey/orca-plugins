@@ -9,7 +9,7 @@ import { CliError, type Cli } from './cli'
 import { CONTRACT } from './contract-copy'
 import { gitHub, type TaskManager, type TrackerEpic, type TrackerIssue } from './github'
 import { notifier } from './notifications'
-import { locate, within, orca as orcaCli, readAgents, readRun, readRuns, readTerminalList, type Location, type OrcaDispatch, type OrcaRunState, type OrcaWorker } from './orca'
+import { locate, within, orca as orcaCli, readAgents, readLinks, readRun, readRuns, readTerminalList, type Location, type OrcaDispatch, type OrcaRunState, type OrcaWorker } from './orca'
 import { buildRun, diffRuns, runOfObjective, runPromptFor, withStepStarts, type RunSnapshot, type StoredRun } from './runs'
 import { statusBar } from './status-bar'
 
@@ -18,6 +18,8 @@ export const GITHUB_MS = 30_000
 export const MAX_POLL_MS = 480_000
 /** One runtime's whole read; an offline environment must not hold up the others for the CLI's 30 s timeout. */
 const READ_MS = 15_000
+/** How often a linked issue that is not an epic is asked again, in case it gains sub-issues. */
+const LINK_RECHECK_MS = 5 * 60_000
 const PROBE_MS = 5_000
 export const DEFAULT_CAP = 3
 const MAX_SESSIONS = 100
@@ -57,6 +59,12 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
   const orcaErrors = new Map<string | null, ReadError>()
   const trackers = new Map<string, { epic: TrackerEpic; at: string }>()
   const ghErrors = new Map<string, ReadError>()
+  /** Epics a live worktree links, by id, with the environment whose Orca holds that worktree. */
+  let linked = new Map<string, string | null>()
+  /** Whether a linked issue is an epic, and when a "no" or a failed check may ask GitHub again. */
+  const linkCheck = new Map<string, { epic: boolean; next: number; error?: string }>()
+  const repoAt = new Map<string, string>()
+  const linkErrors = new Map<string | null, string>()
   let ghDelay = GITHUB_MS
   let ghNext = 0
   const dispatchCache = new Map<string, OrcaDispatch>()
@@ -174,6 +182,58 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     return new Map(states)
   }
 
+  /** Every epic that a live worktree on any runtime links; a linked plain issue is not tracked. */
+  async function readLinked(force: boolean) {
+    // The check shares the GitHub back-off, so a rate limit stops it too.
+    const due = (id: string) => {
+      const c = linkCheck.get(id)
+      return !c?.epic && (force || (now() >= ghNext && now() >= (c?.next ?? 0)))
+    }
+    const viaEnv = <T>(env: string | null, p: Promise<T>) => (env ? within(READ_MS, p) : p)
+    const found = new Map<string, string | null>()
+    await Promise.all(
+      [null, ...environments].map(async (env) => {
+        const links = await (env ? within(READ_MS, readLinks(cliFor(env))) : readLinks(cli)).catch((e: unknown) => {
+          if (linkErrors.get(env) !== message(e)) orca.log(`worktree list${env ? ` (${env})` : ''}: ${message(e)}`)
+          linkErrors.set(env, message(e))
+          return null
+        })
+        if (!links) {
+          // A runtime that fails keeps its links, so its epics do not drop out while it is down.
+          for (const [id, e] of linked) if (e === env) found.set(id, env)
+          return
+        }
+        linkErrors.delete(env)
+        for (const l of links) {
+          const key = `${env}|${l.path}`
+          const repo = repoAt.get(key) ?? ((l.projectId && tm.repoOfProject(l.projectId)) || (await viaEnv(env, tmFor(env).repoOf(l.path)).catch(() => null)))
+          if (!repo) continue
+          repoAt.set(key, repo)
+          for (const n of l.issues) {
+            const id = tm.parse(`${repo}#${n}`)?.id
+            if (!id) continue
+            if (due(id)) {
+              try {
+                const epic = await viaEnv(env, tmFor(env).epic(id))
+                linkCheck.set(id, { epic: epic.tickets.length > 0, next: now() + LINK_RECHECK_MS })
+                if (epic.tickets.length) trackers.set(id, { epic, at: iso() })
+              } catch (e) {
+                if (e instanceof CliError && e.code === 'rate_limited') {
+                  ghDelay = nextDelay(ghDelay, true)
+                  ghNext = now() + ghDelay
+                }
+                if (linkCheck.get(id)?.error !== message(e)) orca.log(`linked ${id}: ${message(e)}`)
+                linkCheck.set(id, { epic: false, next: now() + Math.max(ghDelay, LINK_RECHECK_MS), error: message(e) })
+              }
+            }
+            if (linkCheck.get(id)?.epic) found.set(id, env)
+          }
+        }
+      })
+    )
+    linked = found
+  }
+
   const ghKey = (id: string, issue: boolean) => (issue ? `issue:${id}` : id)
 
   async function readGitHub(items: { id: string; issue: boolean }[], all: boolean) {
@@ -185,7 +245,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     await Promise.all(
       items.map(async ({ id, issue }) => {
         try {
-          const env = runs.get(id)?.environment ?? (issue ? storedRuns : stored)[id]?.environment
+          const env = runs.get(id)?.environment ?? (issue ? storedRuns : stored)[id]?.environment ?? (issue || runs.has(id) ? null : linked.get(id))
           const read = <T>(p: (t: TaskManager) => Promise<T>) => (env ? within(READ_MS, p(tmFor(env))) : p(tm))
           if (issue) issues.set(id, { issue: await read((t) => t.issue(id)), at: iso() })
           else trackers.set(id, { epic: await read((t) => t.epic(id)), at: iso() })
@@ -207,8 +267,9 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
       await loaded
       await readOrca()
       await adoptTasks()
+      await readLinked(forceGh)
       const kinds = [...runs].map(([id, s]) => [id, s.kind] as const)
-      const ids = [...new Set([...kinds.filter(([, k]) => !k).map(([id]) => id), ...Object.keys(stored)])].filter(visible)
+      const ids = [...new Set([...kinds.filter(([, k]) => !k).map(([id]) => id), ...Object.keys(stored), ...linked.keys()])].filter(visible)
       const runIds = [...new Set([...kinds.filter(([, k]) => k).map(([id]) => id), ...Object.keys(storedRuns)])].filter(visibleRun)
       const isIssue = (id: string) => (runs.get(id)?.kind ?? (id.startsWith('task:') ? 'task' : 'issue')) === 'issue'
       await readGitHub([...ids.map((id) => ({ id, issue: false })), ...runIds.filter(isIssue).map((id) => ({ id, issue: true }))], forceGh)

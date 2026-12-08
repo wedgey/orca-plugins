@@ -67,6 +67,18 @@ export async function locate(cli: Cli, workspaceId: string, probeMs = PROBE_MS):
   }
 }
 
+/** The GitHub issue numbers each live worktree links (`linkedIssue` or a `linkedItems` issue), with its folder and Orca project. */
+export async function readLinks(cli: Cli): Promise<{ path: string; projectId: string | null; issues: number[] }[]> {
+  const { worktrees } = await orca(cli, ['worktree', 'list'])
+  return (worktrees as any[])
+    .filter((w) => !w.isArchived)
+    .map((w) => {
+      const items = ((w.linkedItems ?? []) as any[]).filter((i) => i?.provider === 'github' && i.type === 'issue').map((i) => i.number)
+      return { path: w.path, projectId: w.projectId ?? null, issues: [...new Set([w.linkedIssue, ...items])].filter(Number.isInteger) as number[] }
+    })
+    .filter((l) => l.issues.length)
+}
+
 export async function readRuns(cli: Cli): Promise<OrcaRun[]> {
   const { runs } = await orca(cli, ['orchestration', 'run-list', '--full'])
   return (runs as any[]).map((r) => ({ id: r.id, objective: r.objective ?? '', coordinator: r.coordinator_handle ?? null, createdAt: isoOf(r.created_at)! }))

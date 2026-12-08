@@ -90,6 +90,26 @@ var activity = () => [
 var modelOf = (epics) => ({ epics, runs: [], lanes: { inUse: epics.reduce((n, e) => n + e.counts.activeLanes, 0), cap: 3 }, activity: activity() });
 var twoEpics = () => modelOf([epicB(), epicA()]);
 var oneEpic = () => modelOf([epicA()]);
+var linkedEpic = () => modelOf([
+  epic(
+    1160,
+    "Saved carts",
+    [
+      ticket(1160, 1161, "Cart storage", "Merged"),
+      ticket(1160, 1162, "Restore cart on sign-in", "PR open", {
+        profile: null,
+        hasSession: false,
+        holdsLane: false,
+        startedAt: null,
+        lastActivityAt: null,
+        prs: [{ number: 44, url: "https://github.com/wedgey/orca-plugins/pull/44", state: "Open", checks: { done: 2, total: 3, failing: 0, running: true }, review: null }]
+      }),
+      ticket(1160, 1163, "Cart badge count", "Queued"),
+      ticket(1160, 1164, "Expired cart notice", "Queued")
+    ],
+    { startedAt: null, startedBy: null, hasOrchestrator: false }
+  )
+]);
 
 // src/scenarios/status-bar.ts
 var TITLES = {
@@ -742,6 +762,9 @@ var shell = {
   "shell-focus-epic-row": { ...serve6(twoEpics()), persisted: { plugin: { "open-epics": { "wedgey/orca-plugins#1103": false, "wedgey/orca-plugins#1140": true } } } },
   "shell-first-load": serve6({ epics: [loadingEpic()], runs: [], lanes: { inUse: 0, cap: 3 }, activity: [] }),
   "shell-one-epic": serve6(oneEpic()),
+  // A workspace links the epic and no Orca run exists: GitHub states only, no session links.
+  "shell-linked-epic": serve6(linkedEpic()),
+  "shell-linked-epic-narrow": serve6(linkedEpic()),
   "shell-narrow": serve6(twoEpics()),
   // After Reply: #1107 open, so the header drops its "1 needs you" chip.
   "shell-ask-open": { ...serve6(oneEpic()), persisted: { plugin: { "open-tickets": { [id3(1107)]: true } } } },
