@@ -99,6 +99,11 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
   const viaEnv = <T>(env: string | null, p: Promise<T>) => (env ? within(READ_MS, p) : p)
   const jiraOf = (reads: Reads, env: string | null, id: string) => shared(reads.jira, `${env}|${id}`, () => viaEnv(env, jiraEpic(cliFor(env), id)))
   const headsOf = (reads: Reads, env: string | null, repo: string) => shared(reads.heads, `${env}|${repo}`, () => viaEnv(env, listPrHeads(cliFor(env), repo)))
+  /** Keyed by the PR numbers: a read started for the last refresh's matches serves this one only while they stay the same. */
+  const prsOf = (reads: Reads, env: string | null, repo: string, heads: PrHead[]) =>
+    shared(reads.prs, `${env}|${repo}|${heads.map((h) => h.number).sort((a, b) => a - b)}`, () => viaEnv(env, readPrs(cliFor(env), repo, heads)))
+  /** Each Jira epic's last matched PRs per environment and repo, which the next refresh reads early. */
+  const prsSeen = new Map<string, { env: string | null; repo: string; heads: PrHead[] }[]>()
   let model: Model = { epics: [], runs: [], lanes: { inUse: 0, cap: DEFAULT_CAP }, activity: [] }
   let posted = ''
   let stopped = false
@@ -291,6 +296,21 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
   /** Whether this refresh reads an epic or issue from GitHub or Jira. An epic with a read error waits for the back-off too, or a rate limit on the first read is retried on every event. */
   const ghDue = (id: string, issue: boolean, all: boolean) => all || now() >= ghNext || (!(issue ? issues : trackers).has(id) && !ghErrors.has(ghKey(id, issue)))
 
+  /** The environment an epic or issue is read through: its run's, its start's, else its linking worktree's. */
+  const envFor = (id: string, issue: boolean): string | null =>
+    runs.get(id)?.environment ?? (issue ? storedRuns : stored)[id]?.environment ?? (issue || runs.has(id) ? null : linked.get(id)) ?? null
+
+  /** Starts the Jira reads this refresh will make, as the last refresh left them, so they need not wait for the runs and links. */
+  function readEarly(reads: Reads, force: boolean) {
+    for (const id of new Set([...linked.keys(), ...runs.keys(), ...Object.keys(stored)])) {
+      if (!isJiraKey(id) || !visible(id) || !ghDue(id, false, force)) continue
+      const env = envFor(id, false)
+      void jiraOf(reads, env, id)
+      for (const repo of jiraRepos.get(id) ?? []) void headsOf(reads, env, repo)
+      for (const p of prsSeen.get(id) ?? []) if (p.env === env) void prsOf(reads, env, p.repo, p.heads)
+    }
+  }
+
   async function readGitHub(items: { id: string; issue: boolean }[], all: boolean, reads: Reads) {
     const t = now()
     items = items.filter(({ id, issue }) => ghDue(id, issue, all))
@@ -299,10 +319,10 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     await Promise.all(
       items.map(async ({ id, issue }) => {
         try {
-          const env = runs.get(id)?.environment ?? (issue ? storedRuns : stored)[id]?.environment ?? (issue || runs.has(id) ? null : linked.get(id))
+          const env = envFor(id, issue)
           const read = <T>(p: (t: TaskManager) => Promise<T>) => (env ? within(READ_MS, p(tmFor(env))) : p(tm))
           if (issue) issues.set(id, { issue: await read((t) => t.issue(id)), at: iso() })
-          else if (isJiraKey(id)) trackers.set(id, { epic: await readJira(id, env ?? null, reads), at: iso() })
+          else if (isJiraKey(id)) trackers.set(id, { epic: await readJira(id, env, reads), at: iso() })
           else trackers.set(id, { epic: await read((t) => t.epic(id)), at: iso() })
           ghErrors.delete(ghKey(id, issue))
         } catch (e) {
@@ -331,14 +351,19 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
       throw Object.assign(e instanceof Error ? e : new Error(String(e)), { source: 'jira' })
     })
     if (!epic) throw Object.assign(new Error(`${id} is not a Jira epic`), { source: 'jira' })
+    const seen: { env: string | null; repo: string; heads: PrHead[] }[] = []
     const prs = await Promise.all(
       repos.map(async (repo) => {
         // Only the PRs that name a ticket get their checks and reviews read.
         const mine = (await headsOf(reads, env, repo)).filter((h) => epic.tickets.some((t) => prMatches(t.id, h)))
         if (!mine.length) return []
-        return viaEnv(env, readPrs(cliFor(env), repo, mine))
+        seen.push({ env, repo, heads: mine })
+        // An early read holds the last list's titles, which `withPrs` matches on.
+        const title = new Map(mine.map((h) => [h.number, h.title]))
+        return (await prsOf(reads, env, repo, mine)).map((p) => ({ ...p, title: title.get(p.number) ?? p.title }))
       })
     )
+    prsSeen.set(id, seen)
     return withPrs(epic, prs.flat())
   }
 
@@ -346,6 +371,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     try {
       await loaded
       const reads = newReads()
+      readEarly(reads, forceGh)
       const began = now()
       const timed = async (go: () => Promise<void>) => {
         const t = now()
