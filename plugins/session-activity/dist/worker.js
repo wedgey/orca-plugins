@@ -907,6 +907,7 @@ var POLL_MS = 3e4;
 var GITHUB_MS = 3e4;
 var MAX_POLL_MS = 48e4;
 var READ_MS = 15e3;
+var LINK_RECHECK_MS = 5 * 6e4;
 var PROBE_MS2 = 5e3;
 var DEFAULT_CAP = 3;
 var MAX_SESSIONS = 100;
@@ -930,7 +931,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
   const trackers = /* @__PURE__ */ new Map();
   const ghErrors = /* @__PURE__ */ new Map();
   let linked = /* @__PURE__ */ new Map();
-  const linkIsEpic = /* @__PURE__ */ new Map();
+  const linkCheck = /* @__PURE__ */ new Map();
   const repoAt = /* @__PURE__ */ new Map();
   const linkErrors = /* @__PURE__ */ new Map();
   let ghDelay = GITHUB_MS;
@@ -1038,7 +1039,12 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
     );
     return new Map(states);
   }
-  async function readLinked() {
+  async function readLinked(force) {
+    const due = (id) => {
+      const c = linkCheck.get(id);
+      return !c?.epic && (force || now() >= ghNext && now() >= (c?.next ?? 0));
+    };
+    const viaEnv = (env, p) => env ? within(READ_MS, p) : p;
     const found = /* @__PURE__ */ new Map();
     await Promise.all(
       [null, ...environments].map(async (env) => {
@@ -1054,19 +1060,27 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
         linkErrors.delete(env);
         for (const l of links) {
           const key = `${env}|${l.path}`;
-          const repo = repoAt.get(key) ?? (l.projectId && tm.repoOfProject(l.projectId) || await tmFor(env).repoOf(l.path).catch(() => null));
+          const repo = repoAt.get(key) ?? (l.projectId && tm.repoOfProject(l.projectId) || await viaEnv(env, tmFor(env).repoOf(l.path)).catch(() => null));
           if (!repo) continue;
           repoAt.set(key, repo);
           for (const n of l.issues) {
             const id = tm.parse(`${repo}#${n}`)?.id;
             if (!id) continue;
-            if (!linkIsEpic.has(id)) {
-              const epic = await tmFor(env).epic(id).catch(() => null);
-              if (!epic) continue;
-              linkIsEpic.set(id, epic.tickets.length > 0);
-              if (epic.tickets.length) trackers.set(id, { epic, at: iso() });
+            if (due(id)) {
+              try {
+                const epic = await viaEnv(env, tmFor(env).epic(id));
+                linkCheck.set(id, { epic: epic.tickets.length > 0, next: now() + LINK_RECHECK_MS });
+                if (epic.tickets.length) trackers.set(id, { epic, at: iso() });
+              } catch (e) {
+                if (e instanceof CliError && e.code === "rate_limited") {
+                  ghDelay = nextDelay(ghDelay, true);
+                  ghNext = now() + ghDelay;
+                }
+                if (linkCheck.get(id)?.error !== message(e)) orca2.log(`linked ${id}: ${message(e)}`);
+                linkCheck.set(id, { epic: false, next: now() + Math.max(ghDelay, LINK_RECHECK_MS), error: message(e) });
+              }
             }
-            if (linkIsEpic.get(id)) found.set(id, env);
+            if (linkCheck.get(id)?.epic) found.set(id, env);
           }
         }
       })
@@ -1082,7 +1096,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
     await Promise.all(
       items.map(async ({ id, issue }) => {
         try {
-          const env = runs.get(id)?.environment ?? (issue ? storedRuns : stored)[id]?.environment ?? (issue ? null : linked.get(id));
+          const env = runs.get(id)?.environment ?? (issue ? storedRuns : stored)[id]?.environment ?? (issue || runs.has(id) ? null : linked.get(id));
           const read = (p) => env ? within(READ_MS, p(tmFor(env))) : p(tm);
           if (issue) issues.set(id, { issue: await read((t2) => t2.issue(id)), at: iso() });
           else trackers.set(id, { epic: await read((t2) => t2.epic(id)), at: iso() });
@@ -1103,7 +1117,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
       await loaded;
       await readOrca();
       await adoptTasks();
-      await readLinked();
+      await readLinked(forceGh);
       const kinds = [...runs].map(([id, s]) => [id, s.kind]);
       const ids = [.../* @__PURE__ */ new Set([...kinds.filter(([, k]) => !k).map(([id]) => id), ...Object.keys(stored), ...linked.keys()])].filter(visible);
       const runIds = [.../* @__PURE__ */ new Set([...kinds.filter(([, k]) => k).map(([id]) => id), ...Object.keys(storedRuns)])].filter(visibleRun);

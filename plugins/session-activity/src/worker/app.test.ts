@@ -782,3 +782,24 @@ test('a failed worktree list is logged and the panel still serves', async () => 
   assert.ok(w.logs.some((l) => l.includes('list broke')))
   await w.deactivate()
 })
+
+test('a linked issue that was not an epic is checked again on a refresh, and shows once it has sub-issues', async () => {
+  const plain = { data: { repository: { issue: { ...fixture('gh-epic-handwritten.json').data.repository.issue, subIssues: { nodes: [] } } } } }
+  const answers: Record<string, unknown> = linkedOnly(undefined, { 'gh api graphql': plain })
+  const { w } = await mount(answers)
+  answers['gh api graphql'] = fixture('gh-epic-handwritten.json')
+  await w.request('epics.refresh', {})
+  assert.ok(((await w.request('epics.get', {})) as Model).epics.some((e) => e.id === EPIC))
+  await w.deactivate()
+})
+
+test('a rate-limited epic check backs off: a status event does not ask GitHub again, and the failure is logged', async () => {
+  const { w, cli } = await mount(linkedOnly(undefined, { 'gh api graphql': throws(new CliError('rate_limited', 'API rate limit exceeded')) }))
+  const reads = () => cli.calls.filter((c) => c[2] === 'graphql').length
+  const before = reads()
+  await w.emit('agent.status.changed', { workspaceId: 'ws::/repo', paneKey: PANE, state: 'working', receivedAt: NOW })
+  await w.request('epics.get', {})
+  assert.equal(reads(), before)
+  assert.ok(w.logs.some((l) => l.includes('API rate limit exceeded')))
+  await w.deactivate()
+})
