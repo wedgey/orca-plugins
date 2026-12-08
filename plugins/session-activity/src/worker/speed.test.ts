@@ -68,6 +68,14 @@ const timed = async (go: () => Promise<unknown>) => {
   await go()
   return Math.round((performance.now() - t) / scale)
 }
+/** The first posted model that shows the epic with all its tickets. */
+async function shown(w: Awaited<ReturnType<typeof mountWorker>>): Promise<Model> {
+  const find = () => w.posts.map((p) => p.payload as Model).find((m) => m?.epics?.some((e) => e.id === SHOP && e.tickets.length === 6))
+  const t = performance.now()
+  while (!find() && performance.now() - t < 60_000) await new Promise((r) => setTimeout(r, 20))
+  assert.ok(find())
+  return find()!
+}
 const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)]
 
 if (process.env.SPEED_BENCH)
@@ -82,9 +90,14 @@ if (process.env.SPEED_BENCH)
     }
     let model: Model | undefined
     let w: Awaited<ReturnType<typeof mountWorker>> | undefined
+    let screen = 0
+    // The epic's environment is not tracked yet, so the sweep finds it and the refresh it starts shows it.
     const first = await timed(async () => {
+      const t = performance.now()
       w = await mountWorker(module as never, { host: mockHost({ storage: { environments: [ENV] } }), events: ['agent.status.changed'] })
-      model = (await w.request('epics.get', {})) as Model
+      await w.request('epics.get', {})
+      screen = Math.round((performance.now() - t) / scale)
+      model = await shown(w)
     })
     const epic = model!.epics.find((e) => e.id === SHOP)!
     assert.equal(epic.tickets.length, 6)
@@ -99,6 +112,28 @@ if (process.env.SPEED_BENCH)
     const after = ((await w!.request('epics.get', {})) as Model).epics.find((e) => e.id === SHOP)!
     assert.equal(after.tickets.length, 6)
     assert.deepEqual(w!.refusals, [])
-    console.log(`SPEED first sight ${first} ms · poll ${median(polls)} ms (${polls.join(', ')}) · status event ${median(events)} ms (${events.join(', ')}) · ${cli.calls.length} calls · logs: ${JSON.stringify(w!.logs)}`)
+    console.log(`SPEED first screen ${screen} ms · first sight ${first} ms · poll ${median(polls)} ms (${polls.join(', ')}) · status event ${median(events)} ms (${events.join(', ')}) · ${cli.calls.length} calls · logs: ${JSON.stringify(w!.logs)}`)
     await w!.deactivate()
+  })
+
+if (process.env.SPEED_BENCH)
+  test('speed: first sight with one untracked dead environment beside the one that holds the epic', async () => {
+    const cli = fakeCli(answers())
+    const live = slow(cli)
+    // A host that never answers: every read through it waits out the worker's own timeout.
+    const dead: Cli = (tool, args, options) => (envOf(args) === 'env_dead' || options?.environment === 'env_dead' ? new Promise(() => {}) : live(tool, args, options))
+    let app: { stop(): void } | undefined
+    const module = {
+      default: (orca: Parameters<typeof start>[0]) => {
+        app = start(orca, { cli: dead, now: Date.now })
+      },
+      deactivate: () => app?.stop()
+    }
+    const t = performance.now()
+    const w = await mountWorker(module as never, { host: mockHost({ storage: { environments: ['env_dead', ENV] } }), events: ['agent.status.changed'] })
+    await w.request('epics.get', {})
+    const screen = Math.round(performance.now() - t)
+    await shown(w)
+    console.log(`SPEED dead env: first screen ${screen} ms · epic shown ${Math.round(performance.now() - t)} ms · logs: ${JSON.stringify(w.logs)}`)
+    await w.deactivate()
   })

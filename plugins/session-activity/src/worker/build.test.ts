@@ -260,13 +260,19 @@ const tasked = (...tasks: { id: string; title: string; parentId?: string }[]): O
   return run
 }
 
-test('laneOf: a ticket\'s lane is its top-level task, never a child task that names it', () => {
+test('laneOf: a top-level task that names the ticket is its lane over a child task that names it', () => {
   const shop = { id: 'SHOP-44', number: 44 }
   const run = tasked({ id: 'task_r', title: 'Review SHOP-44 diff', parentId: 'task_l' }, { id: 'task_l', title: 'SHOP-44 Gift cards' })
   assert.equal(laneOf(run, shop).task?.id, 'task_l')
-  assert.equal(laneOf(tasked({ id: 'task_r', title: 'Review SHOP-44 diff', parentId: 'task_x' }), shop).task, null)
   const gh = tasked({ id: 'task_r', title: 'Review #1 diff', parentId: 'task_l' }, { id: 'task_l', title: '#1 One' })
   assert.equal(laneOf(gh, { id: 'acme/app#1', number: 1 }).task?.id, 'task_l')
+})
+
+test('laneOf: with no top-level task for the ticket, a child task that names it is the lane', () => {
+  const nested = tasked({ id: 'task_p', title: 'Run the epic' }, { id: 'task_a', title: 'SHOP-44 Gift cards', parentId: 'task_p' }, { id: 'task_b', title: 'SHOP-45 Tax', parentId: 'task_p' })
+  assert.equal(laneOf(nested, { id: 'SHOP-44', number: 44 }).task?.id, 'task_a')
+  assert.equal(laneOf(nested, { id: 'SHOP-45', number: 45 }).task?.id, 'task_b')
+  assert.equal(laneOf(nested, { id: 'SHOP-46', number: 46 }).task, null)
 })
 
 test('laneOf: among top-level tasks, the one whose title starts with the key wins', () => {

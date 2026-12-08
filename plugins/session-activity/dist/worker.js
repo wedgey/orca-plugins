@@ -407,7 +407,7 @@ function questionOf(run2, worker) {
 function laneOf(run2, ticket) {
   const mine = isJiraKey(ticket.id) ? (title) => keyIn(ticket.id, title) : (title) => Number(TICKET_IN_TITLE.exec(title)?.[1]) === ticket.number;
   const top = run2.tasks.filter((x) => !x.parentId && mine(x.title));
-  const task = top.find((x) => mine(x.title.trim().split(/\s+/)[0])) ?? top[0] ?? null;
+  const task = top.find((x) => mine(x.title.trim().split(/\s+/)[0])) ?? top[0] ?? run2.tasks.find((x) => mine(x.title)) ?? null;
   const at = (w) => run2.dispatches[w.dispatchId]?.dispatchedAt ?? "";
   const tries = task ? run2.workers.filter((w) => w.taskId === task.id).sort((a, b) => at(a).localeCompare(at(b))) : [];
   const worker = tries.find((w) => w.dispatchId === task?.dispatchId) ?? tries.at(-1) ?? null;
@@ -1147,7 +1147,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
   };
   const visible = visibleIn(() => stored);
   const visibleRun = visibleIn(() => storedRuns);
-  async function readOrca(envs) {
+  async function readOrca(envs, ok) {
     try {
       const runtimes = [null, ...envs];
       const read = await Promise.all(
@@ -1164,6 +1164,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
           for (const [id, state] of r.states) keep(id, state);
           orcaErrors.delete(r.env);
           backoff.delete(`runs|${r.env}`);
+          ok.add(`runs|${r.env}`);
         } else {
           for (const [id, state] of runs) if ((state.environment ?? null) === r.env) keep(id, state);
           if ("error" in r) {
@@ -1187,11 +1188,11 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
     const earlyAgents = last.some((s) => s.kind) ? readAgents(c) : null;
     earlyAgents?.catch(() => {
     });
-    const [all, { last: terminals, panes }] = await Promise.all([readRuns(c), readTerminalList(c)]);
+    const [all, { last: terminals, panes }] = await (take(sweptRuns, environment) ?? Promise.all([readRuns(c), readTerminalList(c)]));
     const newest = /* @__PURE__ */ new Map();
     for (const r of all) {
       const named = runOfObjective(r.objective, r.id, tm.parse);
-      const id = named ? named.id : idOf(r) ?? lineage.get(`${environment}|${r.id}`);
+      const id = named ? named.id : idOf(r) ?? lineage.get(`${environment}|${r.id}`)?.epic;
       if (id && (!newest.has(id) || newest.get(id).run.createdAt < r.createdAt)) newest.set(id, { run: r, kind: named?.kind });
     }
     for (const [id, n] of newest) if (removedBefore(id, n)) newest.delete(id);
@@ -1209,40 +1210,61 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
     const words = r.objective.split(/\s+/);
     return named ? named.id : words.map((w) => tm.parse(w)?.id).find(Boolean) ?? words.map(jiraLink).find(Boolean);
   };
-  async function sweep() {
+  const sweptLinks = /* @__PURE__ */ new Map();
+  const sweptRuns = /* @__PURE__ */ new Map();
+  const take = (m, env) => {
+    const v = env ? m.get(env) : void 0;
+    if (env) m.delete(env);
+    return v;
+  };
+  let sweeping = null;
+  const sweep = () => sweeping ??= sweepAll().finally(() => sweeping = null);
+  async function sweepAll() {
     sweepNext = now() + SWEEP_MS;
     const known = new Set(tracked());
-    const finds = await Promise.all(
+    await Promise.all(
       environments.filter((env) => !known.has(env)).map(async (env) => {
         const c = cliFor(env);
+        const answered = /* @__PURE__ */ new Set();
         const read = (what, p) => skipped(what, env) ? Promise.resolve([]) : within(READ_MS, p()).then(
-          (x) => (backoff.delete(`${what}|${env}`), x),
+          (x) => (backoff.delete(`${what}|${env}`), answered.add(what), x),
           (e) => (failed(what, env, e), [])
         );
+        const terminals = skipped("runs", env) ? null : within(READ_MS, readTerminalList(c));
+        terminals?.catch(() => {
+        });
         const [links, all] = await Promise.all([read("worktrees", () => readLinks(c)), read("runs", () => readRuns(c))]);
-        return links.some((l) => linkIds(l, l.projectId && tm.repoOfProject(l.projectId)).some(mayBeEpic)) || all.some((r) => idOf(r)) ? env : null;
+        const holds = all.some((r) => idOf(r)) || links.some((l) => {
+          const repo = repoAt.get(`${env}|${l.path}`) ?? (l.projectId && tm.repoOfProject(l.projectId));
+          return linkIds(l, repo).some(mayBeEpic) || !repo && l.issues.length > 0;
+        });
+        if (holds && !stopped) {
+          if (answered.has("worktrees")) sweptLinks.set(env, links);
+          if (answered.has("runs") && terminals) sweptRuns.set(env, terminals.then((t) => [all, t]));
+          discovered.add(env);
+          void refresh();
+        }
       })
     );
-    for (const env of finds) if (env) discovered.add(env);
-    if (finds.some(Boolean) && !stopped) void refresh();
   }
   const jiraLink = (word) => {
     const j = parseJiraUrl(word);
     if (j) jiraUrls.set(j.id, j.url);
     return j?.id;
   };
-  async function readLinked(force, reads, envs) {
+  async function readLinked(force, reads, envs, ok) {
     let tied = false;
-    const due = (id) => {
+    const due = (id, env) => {
       const c = linkCheck.get(id);
-      return !c?.epic && (force || now() >= ghNext && now() >= (c?.next ?? 0));
+      return !c?.epic && (force || !c && !!env && discovered.has(env) || now() >= ghNext && now() >= (c?.next ?? 0));
     };
     const found = /* @__PURE__ */ new Map();
     const held = /* @__PURE__ */ new Map();
     for (const [id, e] of linked) if (e && !envs.includes(e)) found.set(id, e);
     await Promise.all(
       [null, ...envs].map(async (env) => {
-        const links = skipped("worktrees", env) ? null : await (env ? within(READ_MS, readLinks(cliFor(env))) : readLinks(cli)).catch((e) => {
+        const swept = take(sweptLinks, env);
+        const links = skipped("worktrees", env) ? null : swept ?? await (env ? within(READ_MS, readLinks(cliFor(env))) : readLinks(cli)).catch((e) => {
           if (!failed("worktrees", env, e) && linkErrors.get(env) !== message(e)) orca2.log(`worktree list${env ? ` (${env})` : ""}: ${message(e)}`);
           linkErrors.set(env, message(e));
           return null;
@@ -1253,9 +1275,11 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
         }
         linkErrors.delete(env);
         backoff.delete(`worktrees|${env}`);
+        ok.add(`worktrees|${env}`);
         held.set(env, false);
+        const parents = /* @__PURE__ */ new Map();
         const check = async (id, isEpic) => {
-          if (due(id)) {
+          if (due(id, env)) {
             try {
               linkCheck.set(id, { epic: await isEpic(), next: now() + LINK_RECHECK_MS });
             } catch (e) {
@@ -1277,7 +1301,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
             if (j.url) jiraUrls.set(j.key, j.url);
             if (repo) jiraRepos.set(j.key, /* @__PURE__ */ new Set([...jiraRepos.get(j.key) ?? [], repo]));
             const known = linkCheck.get(j.key);
-            if (repo && visible(j.key) && (known?.epic ? ghDue(j.key, false, force) : due(j.key))) void headsOf(reads, env, repo);
+            if (repo && visible(j.key) && (known?.epic ? ghDue(j.key, false, force) : due(j.key, env))) void headsOf(reads, env, repo);
             await check(j.key, async () => !!await jiraOf(reads, env, j.key));
           }
           const ids = linkIds({ jira: [], issues: l.issues }, repo);
@@ -1288,11 +1312,19 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
               return epic2.tickets.length > 0;
             });
           }
-          if (linkIds(l, repo).some(mayBeEpic)) held.set(env, true);
+          const may = linkIds(l, repo).some(mayBeEpic);
+          if (may) held.set(env, true);
+          parents.set(l.path, may);
           const epic = [...l.jira.map((j) => j.key), ...ids].find((id) => linkCheck.get(id)?.epic);
           for (const run2 of epic ? l.runs : []) {
-            tied ||= lineage.get(`${env}|${run2}`) !== epic;
-            lineage.set(`${env}|${run2}`, epic);
+            tied ||= lineage.get(`${env}|${run2}`)?.epic !== epic;
+            lineage.set(`${env}|${run2}`, { epic, path: l.path });
+          }
+        }
+        for (const [key, { path }] of lineage) {
+          if (key.startsWith(`${env}|`) && !parents.get(path)) {
+            lineage.delete(key);
+            tied = true;
           }
         }
       })
@@ -1374,19 +1406,19 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
       };
       const locateMs = await timed(() => within(2 * PROBE_MS2, locateFocus()).catch(() => {
       }));
-      const full = forceGh || sweepNext === 0;
-      if (full) sweepNext = now() + SWEEP_MS;
-      else if (now() >= sweepNext) void sweep().catch((e) => orca2.log(`sweep: ${message(e)}`));
-      const envs = full ? environments : tracked();
+      if (forceGh || sweepNext === 0 || now() >= sweepNext) void sweep().catch((e) => orca2.log(`sweep: ${message(e)}`));
+      const envs = tracked();
+      if (forceGh) for (const env of envs) for (const read of ["runs", "worktrees"]) backoff.delete(`${read}|${env}`);
       let tied = false;
+      const ok = /* @__PURE__ */ new Set();
       let [orcaMs, linksMs] = await Promise.all([
-        timed(() => readOrca(envs)),
+        timed(() => readOrca(envs, ok)),
         timed(async () => {
-          tied = await readLinked(forceGh, reads, envs);
+          tied = await readLinked(forceGh, reads, envs, ok);
         })
       ]);
-      for (const env of envs) discovered.delete(env);
-      if (tied) orcaMs += await timed(() => readOrca(envs));
+      for (const env of envs) if (ok.has(`runs|${env}`) && ok.has(`worktrees|${env}`)) discovered.delete(env);
+      if (tied) orcaMs += await timed(() => readOrca(envs, ok));
       await adoptTasks();
       const kinds = [...runs].map(([id, s]) => [id, s.kind]);
       const ids = [.../* @__PURE__ */ new Set([...kinds.filter(([, k]) => !k).map(([id]) => id), ...Object.keys(stored), ...linked.keys()])].filter(visible);
