@@ -1,5 +1,6 @@
 import { Box, Button, Callout, Field, Link, Row, Select, Spinner, Stack, Tab, Tabs, Text, Textarea, read, set } from 'orca'
 import type { StartEpicProps } from './seams'
+import { labelOf } from '../model/label'
 import { numberOf } from './shell-derive'
 import { modelAtom } from './shell-state'
 import { blank, formAtom, issuesAtom, listAtom, loadEpics, loadIssues, loadList, resetStart, skillAtom, startEpic, tabOf } from './start-epic/state'
@@ -7,7 +8,7 @@ import type { Form, Kind } from './start-epic/state'
 
 /** "#1103", "#1103 and #1140", "#1, #2 and #3". */
 const hashes = (ids: string[]) => {
-  const n = ids.map((id) => `#${numberOf(id)}`)
+  const n = ids.map(labelOf)
   return n.length < 2 ? n.join('') : `${n.slice(0, -1).join(', ')} and ${n[n.length - 1]}`
 }
 

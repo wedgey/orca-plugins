@@ -119,3 +119,9 @@ test('a run that could not be read keeps its shown keys and shows nothing new', 
   await notify([], [runWith('issue', 'Stopped')])
   assert.equal(w.host.callsOf('notifications.show').length, 1)
 })
+
+test('a Jira epic names its ticket and itself by key', () => {
+  const e = epicWith(1103, 9, 1, ['Needs you'])
+  const jira = { ...e, id: 'SHOP-40', tickets: e.tickets.map((t, i) => ({ ...t, id: `SHOP-${41 + i}` })) }
+  assert.equal(noticesFor([jira])[0].title, 'SHOP-41 needs you · Epic SHOP-40')
+})

@@ -66,123 +66,6 @@ function countEpic(tickets, cap) {
   };
 }
 
-// src/worker/build.ts
-var STUCK_MS = 30 * 6e4;
-var MAX_RETRIES = 1;
-var lastActivity = (run2, worker) => worker.terminal && run2.terminals[worker.terminal] || null;
-var TICKET_IN_TITLE = /#(\d+)/;
-var PROFILE_LINE = /^profile:\s*(\S+)\s*·\s*(\S+)\s*·\s*(\S+)/m;
-var plannedProfile = (spec) => {
-  const m = PROFILE_LINE.exec(spec);
-  return m ? { agent: m[1], model: m[2], effort: m[3] } : null;
-};
-function laneState({ ticket, task, tries, live, needsYou: needsYou2, idleMs }) {
-  if (!ticket.open || ticket.prs.find((p) => p.state !== "Closed")?.state === "Merged") return "Merged";
-  if (task?.status === "failed" && tries > MAX_RETRIES) return "Failed";
-  if (needsYou2) return "Needs you";
-  if (live && idleMs !== null && idleMs > STUCK_MS) return "Stuck";
-  const pr = ticket.prs.find((p) => p.state === "Open" || p.state === "Draft");
-  if (pr?.state === "Open") return reviewState(pr);
-  if (live) return "Running";
-  if (pr) return "PR open";
-  return ticket.blockers.length ? "Blocked" : "Queued";
-}
-function reviewState(pr) {
-  const approved = pr.verdict ? pr.verdict.state === "approved" : pr.review === "Approved";
-  const green = pr.checks.failing === 0 && !pr.checks.running;
-  if (approved && green) return "Merge-ready";
-  const inReview = pr.verdict ? pr.verdict.state !== "approved" : pr.review === "Changes requested";
-  return inReview ? "In review" : "PR open";
-}
-var currentAsks = (run2, worker) => run2.asks.filter((a) => a.dispatchId === worker.dispatchId).sort((a, b) => b.at.localeCompare(a.at));
-function questionOf(run2, worker) {
-  const mine = currentAsks(run2, worker);
-  if (worker.attention.includes("input")) {
-    const q = mine.find((a) => a.kind === "question");
-    if (q) return { text: q.text, askedAt: q.at, replySupported: run2.run.coordinator !== null };
-  }
-  const seen = /* @__PURE__ */ new Set();
-  for (const a of mine) {
-    if (a.kind !== "approval" || seen.has(a.approvalId)) continue;
-    seen.add(a.approvalId);
-    if (a.open) return { text: a.text, askedAt: a.at, replySupported: false };
-  }
-  return null;
-}
-function laneOf(run2, n) {
-  const task = run2.tasks.find((x) => Number(TICKET_IN_TITLE.exec(x.title)?.[1]) === n) ?? null;
-  const at = (w) => run2.dispatches[w.dispatchId]?.dispatchedAt ?? "";
-  const tries = task ? run2.workers.filter((w) => w.taskId === task.id).sort((a, b) => at(a).localeCompare(at(b))) : [];
-  const worker = tries.find((w) => w.dispatchId === task?.dispatchId) ?? tries.at(-1) ?? null;
-  return { task, tries, worker };
-}
-function buildTicket(t, run2, sessions, now) {
-  const { task, tries, worker } = run2 ? laneOf(run2, t.number) : { task: null, tries: [], worker: null };
-  const at = (w) => run2?.dispatches[w.dispatchId]?.dispatchedAt ?? "";
-  const dispatch = worker && run2?.dispatches[worker.dispatchId];
-  const question = run2 && worker ? questionOf(run2, worker) : null;
-  const lastOut = run2 && worker ? lastActivity(run2, worker) : null;
-  const planned = task ? plannedProfile(task.spec) : null;
-  const state = laneState({ ticket: t, task, tries: tries.length, live: !!worker?.live, needsYou: !!question, idleMs: lastOut === null ? null : now - lastOut });
-  const firstFailure = tries.length ? run2?.dispatches[tries[0].dispatchId]?.failure ?? null : null;
-  const stoppedEarly = task?.status === "dispatched" && !tries[0]?.live && !!firstFailure;
-  const firstFailed = tries.length > 1 || tries.length === 1 && (task?.status === "failed" || stoppedEarly);
-  const firstError = !firstFailed ? null : tries.length === 1 && task?.status === "failed" ? task.result ?? firstFailure ?? "Failed" : firstFailure ?? "Failed";
-  return {
-    id: t.id,
-    number: t.number,
-    title: t.title,
-    url: t.url,
-    state,
-    profile: dispatch?.profile ?? planned,
-    planned: !dispatch?.profile && !!planned,
-    retry: {
-      count: Math.max(0, tries.length - 1),
-      max: MAX_RETRIES,
-      firstProfile: tries.length > 1 ? run2?.dispatches[tries[0].dispatchId]?.profile ?? null : null,
-      firstError
-    },
-    prs: t.prs.map(({ number, url, state: state2, checks, review }) => ({ number, url, state: state2, checks, review })),
-    verdict: t.prs.find((p) => p.state !== "Closed")?.verdict ?? null,
-    blockers: t.blockers,
-    branch: t.prs[0]?.branch ?? null,
-    startedAt: tries[0] ? at(tries[0]) || null : null,
-    lastActivityAt: lastOut ? new Date(lastOut).toISOString() : null,
-    error: state === "Failed" ? task?.result || "Failed" : null,
-    hasSession: !!worker && (!!worker.terminal && worker.terminal in run2.terminals || !!dispatch?.paneKey && sessions.has(dispatch.paneKey)),
-    holdsLane: !!worker?.live,
-    question
-  };
-}
-function buildEpic({ tracker, run: run2, stored, sessions, now, cap, lastReadAt, readError }) {
-  const tickets = tracker.tickets.map((t) => buildTicket(t, run2, sessions, now));
-  const counts = countEpic(tickets, cap);
-  const hasOrchestrator = !!run2?.run.coordinator && run2.run.coordinator in run2.terminals;
-  const mergeReady = tickets.filter((t) => t.state === "Merge-ready");
-  const failed = tickets.find((t) => t.state === "Failed");
-  const settled = counts.activeLanes === 0;
-  const end = counts.total > 0 && counts.merged === counts.total ? "done" : settled && failed ? "failed" : settled && counts.mergeReady > 0 && counts.merged + counts.mergeReady === counts.total ? "merge-ready" : run2 && !hasOrchestrator ? "stopped" : "running";
-  return {
-    id: tracker.id,
-    title: tracker.title,
-    url: tracker.url,
-    source: { kind: tracker.kind },
-    counts,
-    startedAt: stored?.startedAt ?? run2?.run.createdAt ?? null,
-    startedBy: stored?.startedBy ?? (run2 ? "prompt" : null),
-    hasOrchestrator,
-    end,
-    mergeReadyPrs: mergeReady.flatMap((t) => {
-      const pr = t.prs.find((p) => p.state === "Open");
-      return pr ? [{ number: pr.number, url: pr.url, ticketId: t.id }] : [];
-    }),
-    failed: failed ? { ticketId: failed.id } : null,
-    lastReadAt,
-    readError,
-    tickets
-  };
-}
-
 // src/worker/cli.ts
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
@@ -283,6 +166,308 @@ function createCli({ run: run2 = runJson, sshConfig = readSshConfig } = {}) {
   return (tool, args, options) => tool === "gh" && options?.environment ? overSsh(options.environment, [tool, ...args], options.cwd) : run2(candidates(tool), args, options?.cwd);
 }
 var nodeCli = createCli();
+
+// src/worker/orca.ts
+var isoOf = (s) => s ? new Date(/Z|[+-]\d\d:?\d\d$/.test(s) ? s : `${s.replace(" ", "T")}Z`).toISOString() : null;
+async function orca(cli, args) {
+  const out = await cli("orca", [...args, "--json"]);
+  if (out?.ok === false) throw new CliError("failed", out.error?.message ?? `orca ${args.join(" ")} failed`);
+  return out?.result;
+}
+var PROBE_MS = 5e3;
+var within = (ms, p) => Promise.race([p, new Promise((_, reject) => setTimeout(() => reject(new CliError("failed", "timed out")), ms).unref?.())]);
+async function locate(cli, workspaceId, probeMs = PROBE_MS) {
+  const selector = workspaceId.startsWith("identity:") ? workspaceId : `id:${workspaceId}`;
+  const show = async (environment) => {
+    const { worktree } = await orca(cli, ["worktree", "show", "--worktree", selector, ...environment ? ["--environment", environment] : []]);
+    return { projectId: worktree?.projectId ?? null, environment };
+  };
+  try {
+    return await show(null);
+  } catch (local) {
+    const listed = await orca(cli, ["environment", "list"]).catch(() => null);
+    const ids = (listed?.environments ?? []).map((e) => e.id);
+    return Promise.any(ids.map((id) => within(probeMs, show(id)))).catch(() => {
+      throw local;
+    });
+  }
+}
+async function readLinks(cli) {
+  const { worktrees } = await orca(cli, ["worktree", "list"]);
+  return worktrees.filter((w) => !w.isArchived).map((w) => {
+    const items = (w.linkedItems ?? []).filter((i) => i?.provider === "github" && i.type === "issue").map((i) => i.number);
+    const jira = [...new Map(
+      [...w.linkedItems ?? [], w.linkedWorkItem].filter((i) => i?.provider === "jira").map((i) => ({ key: String(i.identifier ?? i.jiraIdentifier ?? /\/browse\/([^/?#]+)/.exec(i.url ?? "")?.[1] ?? "").toUpperCase(), url: i.url ?? "" })).filter((j) => j.key).map((j) => [j.key, j])
+    ).values()];
+    return { path: w.path, projectId: w.projectId ?? null, issues: [.../* @__PURE__ */ new Set([w.linkedIssue, ...items])].filter(Number.isInteger), jira };
+  }).filter((l) => l.issues.length || l.jira.length);
+}
+async function readRuns(cli) {
+  const { runs } = await orca(cli, ["orchestration", "run-list", "--full"]);
+  return runs.map((r) => ({ id: r.id, objective: r.objective ?? "", coordinator: r.coordinator_handle ?? null, createdAt: isoOf(r.created_at) }));
+}
+async function readTerminalList(cli) {
+  const { terminals } = await orca(cli, ["terminal", "list"]);
+  const list = terminals;
+  return {
+    last: Object.fromEntries(list.map((t) => [t.handle, t.lastOutputAt ?? 0])),
+    panes: Object.fromEntries(
+      list.map((t) => [
+        t.handle,
+        { paneKey: t.tabId && t.leafId ? `${t.tabId}:${t.leafId}` : null, path: t.worktreePath ?? null, branch: t.branch?.replace(/^refs\/heads\//, "") ?? null, agent: t.agentIdentity ?? null }
+      ])
+    )
+  };
+}
+async function readAgents(cli) {
+  const { agents } = await orca(cli, ["agent", "list"]);
+  return Object.fromEntries(
+    agents.filter((a) => a.paneKey).map((a) => [a.paneKey, { state: a.state ?? "", message: a.lastAssistantMessage ?? null, updatedAt: a.updatedAt ?? null }])
+  );
+}
+var parseJson = (s) => {
+  try {
+    return typeof s === "string" ? JSON.parse(s) : s ?? {};
+  } catch {
+    return {};
+  }
+};
+function asksOf(messages) {
+  return messages.flatMap((m) => {
+    const p = parseJson(m.payload);
+    const at = isoOf(m.created_at);
+    if (m.type === "question" && p.dispatchId) return [{ kind: "question", id: m.id, dispatchId: p.dispatchId, text: p.question ?? m.body ?? "", at }];
+    if (m.type === "escalation" && p.approval?.approvalId) {
+      const s = p.approval.summary ?? {};
+      const text = [s.title, s.detail].filter(Boolean).join(" ");
+      return [{ kind: "approval", id: m.id, dispatchId: p.dispatchId, approvalId: p.approval.approvalId, open: p.approval.state === "open", text, at }];
+    }
+    return [];
+  });
+}
+function dispatchOf(show) {
+  const e = show?.worker?.startOptions?.launch?.effective;
+  return {
+    profile: e?.agent ? { agent: e.agent, model: e.model ?? null, effort: e.effort ?? null } : null,
+    dispatchedAt: isoOf(show?.dispatch?.dispatchedAt),
+    paneKey: show?.dispatch?.assigneePaneKey ?? null,
+    failure: show?.dispatch?.lastFailure ?? show?.dispatch?.terminationReason ?? null
+  };
+}
+async function readRun(cli, run2, terminals, cache) {
+  const scope = ["--run", run2.id];
+  const [t, w, inbox] = await Promise.all([
+    orca(cli, ["orchestration", "task-list", ...scope, "--full"]),
+    orca(cli, ["orchestration", "worker-list", ...scope]),
+    orca(cli, ["orchestration", "inbox", ...scope, "--full"])
+  ]);
+  const workers = w.workers.map((x) => ({
+    dispatchId: x.dispatchId,
+    taskId: x.taskId,
+    live: x.liveness === "live",
+    attention: x.attention ?? [],
+    terminal: x.terminal ?? null
+  }));
+  const keyOf = (x) => x.dispatchId + (x.live ? "" : ":final");
+  const dispatches = {};
+  for (const x of workers) {
+    let d = cache.get(keyOf(x));
+    if (!d) {
+      const show = await orca(cli, ["orchestration", "worker-show", "--dispatch", x.dispatchId, "--full"]);
+      d = dispatchOf(show);
+      const status = show?.dispatch?.status;
+      if (x.live || status !== "dispatched" && (status !== "failed" || d.failure)) cache.set(keyOf(x), d);
+    }
+    dispatches[x.dispatchId] = d;
+  }
+  return {
+    run: run2,
+    tasks: t.tasks.map((x) => ({
+      id: x.id,
+      title: x.task_title ?? "",
+      spec: x.spec ?? "",
+      status: x.status,
+      result: x.result ?? null,
+      dispatchId: x.dispatch_id ?? null,
+      deps: (() => {
+        const d = parseJson(x.deps);
+        return Array.isArray(d) ? d.map(String) : [];
+      })(),
+      createdAt: isoOf(x.created_at)
+    })),
+    workers,
+    dispatches,
+    asks: asksOf(inbox.messages ?? []),
+    terminals
+  };
+}
+
+// src/worker/jira.ts
+var KEY = /^[A-Z][A-Z0-9_]*-\d+$/;
+var BROWSE = /^(https?:\/\/[^/\s]+)\/browse\/([A-Za-z][A-Za-z0-9_]*-\d+)(?=$|[/?#])/;
+var isJiraKey = (id) => KEY.test(id);
+function parseJiraUrl(s) {
+  const m = BROWSE.exec(s.trim());
+  if (!m) return null;
+  const id = m[2].toUpperCase();
+  return { id, url: `${m[1]}/browse/${id}` };
+}
+var keyIn = (key, text) => new RegExp(`(?<![A-Za-z0-9])${key}(?![A-Za-z0-9])`, "i").test(text);
+var numberIn = (n, branch) => new RegExp(`(?<=^|[/_-])${n}(?=$|[/_-])`).test(branch);
+var fromJira = (e) => Object.assign(e instanceof Error ? e : new Error(String(e)), { source: "jira" });
+async function jiraEpic(cli, key) {
+  const [issue, children] = await Promise.all([
+    orca(cli, ["jira", "issue", key]),
+    orca(cli, ["jira", "search", `parent = ${key}`])
+  ]).catch((e) => {
+    throw fromJira(e);
+  });
+  if (issue?.issueType?.name !== "Epic" && !children?.length) return null;
+  return {
+    id: issue.key,
+    title: issue.title,
+    url: issue.url,
+    kind: "jira",
+    tickets: (children ?? []).map((c) => ({
+      id: c.key,
+      number: Number(c.key.slice(c.key.lastIndexOf("-") + 1)),
+      title: c.title,
+      url: c.url,
+      open: c.status?.categoryKey !== "done",
+      blockers: [],
+      prs: [],
+      ...c.status?.name ? { status: c.status.name } : {}
+    }))
+  };
+}
+function withPrs(epic, prs) {
+  return {
+    ...epic,
+    tickets: epic.tickets.map((t) => ({
+      ...t,
+      prs: prs.filter((p) => keyIn(t.id, p.branch) || keyIn(t.id, p.title) || numberIn(t.id.slice(t.id.lastIndexOf("-") + 1), p.branch)).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map(({ title: _, ...p }) => p)
+    }))
+  };
+}
+
+// src/worker/build.ts
+var STUCK_MS = 30 * 6e4;
+var MAX_RETRIES = 1;
+var lastActivity = (run2, worker) => worker.terminal && run2.terminals[worker.terminal] || null;
+var TICKET_IN_TITLE = /#(\d+)/;
+var PROFILE_LINE = /^profile:\s*(\S+)\s*·\s*(\S+)\s*·\s*(\S+)/m;
+var plannedProfile = (spec) => {
+  const m = PROFILE_LINE.exec(spec);
+  return m ? { agent: m[1], model: m[2], effort: m[3] } : null;
+};
+function laneState({ ticket, task, tries, live, needsYou: needsYou2, idleMs }) {
+  if (!ticket.open || ticket.prs.find((p) => p.state !== "Closed")?.state === "Merged") return "Merged";
+  if (task?.status === "failed" && tries > MAX_RETRIES) return "Failed";
+  if (needsYou2) return "Needs you";
+  if (live && idleMs !== null && idleMs > STUCK_MS) return "Stuck";
+  const pr = ticket.prs.find((p) => p.state === "Open" || p.state === "Draft");
+  if (pr?.state === "Open") return reviewState(pr);
+  if (live) return "Running";
+  if (pr) return "PR open";
+  return ticket.blockers.length ? "Blocked" : "Queued";
+}
+function reviewState(pr) {
+  const approved = pr.verdict ? pr.verdict.state === "approved" : pr.review === "Approved";
+  const green = pr.checks.failing === 0 && !pr.checks.running;
+  if (approved && green) return "Merge-ready";
+  const inReview = pr.verdict ? pr.verdict.state !== "approved" : pr.review === "Changes requested";
+  return inReview ? "In review" : "PR open";
+}
+var currentAsks = (run2, worker) => run2.asks.filter((a) => a.dispatchId === worker.dispatchId).sort((a, b) => b.at.localeCompare(a.at));
+function questionOf(run2, worker) {
+  const mine = currentAsks(run2, worker);
+  if (worker.attention.includes("input")) {
+    const q = mine.find((a) => a.kind === "question");
+    if (q) return { text: q.text, askedAt: q.at, replySupported: run2.run.coordinator !== null };
+  }
+  const seen = /* @__PURE__ */ new Set();
+  for (const a of mine) {
+    if (a.kind !== "approval" || seen.has(a.approvalId)) continue;
+    seen.add(a.approvalId);
+    if (a.open) return { text: a.text, askedAt: a.at, replySupported: false };
+  }
+  return null;
+}
+function laneOf(run2, ticket) {
+  const mine = isJiraKey(ticket.id) ? (title) => keyIn(ticket.id, title) : (title) => Number(TICKET_IN_TITLE.exec(title)?.[1]) === ticket.number;
+  const task = run2.tasks.find((x) => mine(x.title)) ?? null;
+  const at = (w) => run2.dispatches[w.dispatchId]?.dispatchedAt ?? "";
+  const tries = task ? run2.workers.filter((w) => w.taskId === task.id).sort((a, b) => at(a).localeCompare(at(b))) : [];
+  const worker = tries.find((w) => w.dispatchId === task?.dispatchId) ?? tries.at(-1) ?? null;
+  return { task, tries, worker };
+}
+function buildTicket(t, run2, sessions, now) {
+  const { task, tries, worker } = run2 ? laneOf(run2, t) : { task: null, tries: [], worker: null };
+  const at = (w) => run2?.dispatches[w.dispatchId]?.dispatchedAt ?? "";
+  const dispatch = worker && run2?.dispatches[worker.dispatchId];
+  const question = run2 && worker ? questionOf(run2, worker) : null;
+  const lastOut = run2 && worker ? lastActivity(run2, worker) : null;
+  const planned = task ? plannedProfile(task.spec) : null;
+  const state = laneState({ ticket: t, task, tries: tries.length, live: !!worker?.live, needsYou: !!question, idleMs: lastOut === null ? null : now - lastOut });
+  const firstFailure = tries.length ? run2?.dispatches[tries[0].dispatchId]?.failure ?? null : null;
+  const stoppedEarly = task?.status === "dispatched" && !tries[0]?.live && !!firstFailure;
+  const firstFailed = tries.length > 1 || tries.length === 1 && (task?.status === "failed" || stoppedEarly);
+  const firstError = !firstFailed ? null : tries.length === 1 && task?.status === "failed" ? task.result ?? firstFailure ?? "Failed" : firstFailure ?? "Failed";
+  return {
+    id: t.id,
+    number: t.number,
+    title: t.title,
+    url: t.url,
+    state,
+    profile: dispatch?.profile ?? planned,
+    planned: !dispatch?.profile && !!planned,
+    retry: {
+      count: Math.max(0, tries.length - 1),
+      max: MAX_RETRIES,
+      firstProfile: tries.length > 1 ? run2?.dispatches[tries[0].dispatchId]?.profile ?? null : null,
+      firstError
+    },
+    prs: t.prs.map(({ number, url, state: state2, checks, review }) => ({ number, url, state: state2, checks, review })),
+    verdict: t.prs.find((p) => p.state !== "Closed")?.verdict ?? null,
+    blockers: t.blockers,
+    branch: t.prs[0]?.branch ?? null,
+    startedAt: tries[0] ? at(tries[0]) || null : null,
+    lastActivityAt: lastOut ? new Date(lastOut).toISOString() : null,
+    error: state === "Failed" ? task?.result || "Failed" : null,
+    hasSession: !!worker && (!!worker.terminal && worker.terminal in run2.terminals || !!dispatch?.paneKey && sessions.has(dispatch.paneKey)),
+    holdsLane: !!worker?.live,
+    question,
+    ...t.status ? { status: t.status } : {}
+  };
+}
+function buildEpic({ tracker, run: run2, stored, sessions, now, cap, lastReadAt, readError }) {
+  const tickets = tracker.tickets.map((t) => buildTicket(t, run2, sessions, now));
+  const counts = countEpic(tickets, cap);
+  const hasOrchestrator = !!run2?.run.coordinator && run2.run.coordinator in run2.terminals;
+  const mergeReady = tickets.filter((t) => t.state === "Merge-ready");
+  const failed = tickets.find((t) => t.state === "Failed");
+  const settled = counts.activeLanes === 0;
+  const end = counts.total > 0 && counts.merged === counts.total ? "done" : settled && failed ? "failed" : settled && counts.mergeReady > 0 && counts.merged + counts.mergeReady === counts.total ? "merge-ready" : run2 && !hasOrchestrator ? "stopped" : "running";
+  return {
+    id: tracker.id,
+    title: tracker.title,
+    url: tracker.url,
+    source: { kind: tracker.kind },
+    counts,
+    startedAt: stored?.startedAt ?? run2?.run.createdAt ?? null,
+    startedBy: stored?.startedBy ?? (run2 ? "prompt" : null),
+    hasOrchestrator,
+    end,
+    mergeReadyPrs: mergeReady.flatMap((t) => {
+      const pr = t.prs.find((p) => p.state === "Open");
+      return pr ? [{ number: pr.number, url: pr.url, ticketId: t.id }] : [];
+    }),
+    failed: failed ? { ticketId: failed.id } : null,
+    lastReadAt,
+    readError,
+    tickets
+  };
+}
 
 // src/worker/contract-copy.ts
 var CONTRACT = "# Epic contract\n\nYou are the orchestrator of one epic. The Session Activity panel reads Orca and the task manager to show the owner where every ticket stands, so follow these rules exactly: the panel only sees what they produce.\n\n## Run and tasks\n\n1. Read the epic and its sub-issues. Each sub-issue is one ticket. Read each ticket's \"Blocked by\" links.\n2. Create one run for the epic: `orca orchestration run-create --objective \"<epic link> <epic title>\" --json`. The epic link comes first. One run per epic; never start a second run for the same epic.\n3. Create one task per ticket: `orca orchestration task-create --run <run> --task-title \"#<n> <ticket title>\" --deps '<json array of the task ids it waits on>' --spec-file - --json`. The title starts with `#<n>`, the ticket number. The spec's first line is the planned profile, `profile: <agent> \xB7 <model> \xB7 <effort>`, then the ticket link and what the lane must do.\n4. Pick the profile from the tier table below. Start at most the owner's lane cap of lanes at once (3 unless the owner says otherwise).\n\n| Ticket | Profile |\n|---|---|\n| Mechanical: a rename, a copy change, a config value | `claude \xB7 haiku \xB7 low` |\n| Ordinary: a feature or fix with a clear spec | `claude \xB7 sonnet \xB7 medium` |\n| Hard: design choices left open, many files, a spike | `claude \xB7 opus \xB7 high` |\n\n## Lanes\n\n5. Start each lane when its deps are merged: `orca orchestration worker-start --run <run> --task <task> --agent <agent> --model <model> --effort <effort> --worktree new-top-level --json`, with the profile from its spec line.\n6. Tell every lane to:\n   - work only on its ticket, in its own worktree and branch;\n   - open one PR whose body contains `Closes #<n>` for its ticket, and link it in Orca with `orca worktree set --worktree current --issue <n> --pr <pr number> --json`;\n   - ask with `orca orchestration ask --question \"<question>\" --json` only for a real unknown it cannot settle from the ticket, the code or the repo's rules, then end its turn and wait for the answer;\n   - mark its task done with `orca orchestration task-update` when its PR is merge-ready or merged, or failed with the reason when it cannot finish.\n7. Answer a lane's question yourself when the ticket or the repo settles it. Otherwise leave it for the owner, who answers from the panel.\n\n## Retry and stuck\n\n8. A lane that fails gets one retry, one tier higher: `orca orchestration worker-start --task <task> --retry-of <dispatch id> --agent <agent> --model <model> --effort <effort> --json`. A second failure ends the ticket as failed; do not retry again.\n9. A lane with no activity for 30 minutes is stuck. Read it with `orca orchestration worker-read`; if it waits on something the owner must do, ask the owner, otherwise stop it and retry it as a failure.\n\n## Review and merge\n\n10. Every PR gets a fresh reviewer, a new agent that did not write it. The reviewer posts one PR comment whose first line is `Reviewer: <reviewing|changes requested|approved> \xB7 <N> findings`, and a new comment in that form for every round. The lane fixes the findings and asks for the next round.\n11. A PR is merge-ready when the reviewer approved it and its checks pass. Merge it the way the repo's own rules say (its AGENTS.md, CONTRIBUTING.md or the owner's notes). When they do not allow you to merge, stop at merge-ready and tell the owner which PRs are ready.\n12. The epic is done when every ticket is merged. Close the epic issue only then.\n";
@@ -445,6 +630,26 @@ function gitHub(cli) {
     return res.data?.repository.issues.nodes ?? [];
   }
 }
+var LIST_FIELDS = "number,url,title,state,isDraft,createdAt,headRefName,reviewDecision,statusCheckRollup,reviews,comments";
+async function listPrs(cli, repo) {
+  const list = await cli("gh", ["pr", "list", "--repo", repo, "--state", "all", "--limit", "100", "--json", LIST_FIELDS]);
+  return list.map((p) => ({
+    ...toPr({
+      ...p,
+      reviewDecision: p.reviewDecision || null,
+      reviews: { nodes: p.reviews ?? [] },
+      comments: { nodes: p.comments ?? [] },
+      commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: p.statusCheckRollup ?? [] } } } }] }
+    }),
+    title: p.title
+  }));
+}
+
+// src/model/label.ts
+var labelOf = (id) => {
+  const i = id.lastIndexOf("#");
+  return i < 0 ? id : id.slice(i);
+};
 
 // src/model/run-order.ts
 var shortName = (r) => {
@@ -614,7 +819,7 @@ ${notes.trim()}`
 }
 
 // src/worker/notifications.ts
-var hash = (e) => e.id.slice(e.id.lastIndexOf("#"));
+var hash = (e) => labelOf(e.id);
 var cut = (s, n) => s.length > n ? `${s.slice(0, n - 1)}\u2026` : s;
 function runNotice(r) {
   const name = shortName(r);
@@ -637,8 +842,8 @@ function epicNotices(epics) {
   return epics.flatMap((e) => {
     const lanes = e.tickets.flatMap((t) => {
       if (t.state === "Needs you" || t.state === "Stuck")
-        return [{ key: `${e.id}|needs|${t.id}|${t.question?.askedAt ?? ""}`, title: `#${t.number} needs you \xB7 Epic ${hash(e)}`, body: t.question?.text }];
-      if (t.state === "Failed") return [{ key: `${e.id}|failed|${t.id}`, title: `#${t.number} failed \xB7 Epic ${hash(e)}`, body: t.error ?? void 0 }];
+        return [{ key: `${e.id}|needs|${t.id}|${t.question?.askedAt ?? ""}`, title: `${labelOf(t.id)} needs you \xB7 Epic ${hash(e)}`, body: t.question?.text }];
+      if (t.state === "Failed") return [{ key: `${e.id}|failed|${t.id}`, title: `${labelOf(t.id)} failed \xB7 Epic ${hash(e)}`, body: t.error ?? void 0 }];
       return [];
     });
     const done = e.end === "done" ? [{ key: `${e.id}|done`, title: `Epic ${hash(e)} is done`, body: `All ${e.counts.total} tickets are merged.` }] : [];
@@ -682,138 +887,6 @@ function notifier(orca2) {
   return (epics, runs = []) => chain = chain.then(() => run2(epics, runs));
 }
 
-// src/worker/orca.ts
-var isoOf = (s) => s ? new Date(/Z|[+-]\d\d:?\d\d$/.test(s) ? s : `${s.replace(" ", "T")}Z`).toISOString() : null;
-async function orca(cli, args) {
-  const out = await cli("orca", [...args, "--json"]);
-  if (out?.ok === false) throw new CliError("failed", out.error?.message ?? `orca ${args.join(" ")} failed`);
-  return out?.result;
-}
-var PROBE_MS = 5e3;
-var within = (ms, p) => Promise.race([p, new Promise((_, reject) => setTimeout(() => reject(new CliError("failed", "timed out")), ms).unref?.())]);
-async function locate(cli, workspaceId, probeMs = PROBE_MS) {
-  const selector = workspaceId.startsWith("identity:") ? workspaceId : `id:${workspaceId}`;
-  const show = async (environment) => {
-    const { worktree } = await orca(cli, ["worktree", "show", "--worktree", selector, ...environment ? ["--environment", environment] : []]);
-    return { projectId: worktree?.projectId ?? null, environment };
-  };
-  try {
-    return await show(null);
-  } catch (local) {
-    const listed = await orca(cli, ["environment", "list"]).catch(() => null);
-    const ids = (listed?.environments ?? []).map((e) => e.id);
-    return Promise.any(ids.map((id) => within(probeMs, show(id)))).catch(() => {
-      throw local;
-    });
-  }
-}
-async function readLinks(cli) {
-  const { worktrees } = await orca(cli, ["worktree", "list"]);
-  return worktrees.filter((w) => !w.isArchived).map((w) => {
-    const items = (w.linkedItems ?? []).filter((i) => i?.provider === "github" && i.type === "issue").map((i) => i.number);
-    return { path: w.path, projectId: w.projectId ?? null, issues: [.../* @__PURE__ */ new Set([w.linkedIssue, ...items])].filter(Number.isInteger) };
-  }).filter((l) => l.issues.length);
-}
-async function readRuns(cli) {
-  const { runs } = await orca(cli, ["orchestration", "run-list", "--full"]);
-  return runs.map((r) => ({ id: r.id, objective: r.objective ?? "", coordinator: r.coordinator_handle ?? null, createdAt: isoOf(r.created_at) }));
-}
-async function readTerminalList(cli) {
-  const { terminals } = await orca(cli, ["terminal", "list"]);
-  const list = terminals;
-  return {
-    last: Object.fromEntries(list.map((t) => [t.handle, t.lastOutputAt ?? 0])),
-    panes: Object.fromEntries(
-      list.map((t) => [
-        t.handle,
-        { paneKey: t.tabId && t.leafId ? `${t.tabId}:${t.leafId}` : null, path: t.worktreePath ?? null, branch: t.branch?.replace(/^refs\/heads\//, "") ?? null, agent: t.agentIdentity ?? null }
-      ])
-    )
-  };
-}
-async function readAgents(cli) {
-  const { agents } = await orca(cli, ["agent", "list"]);
-  return Object.fromEntries(
-    agents.filter((a) => a.paneKey).map((a) => [a.paneKey, { state: a.state ?? "", message: a.lastAssistantMessage ?? null, updatedAt: a.updatedAt ?? null }])
-  );
-}
-var parseJson = (s) => {
-  try {
-    return typeof s === "string" ? JSON.parse(s) : s ?? {};
-  } catch {
-    return {};
-  }
-};
-function asksOf(messages) {
-  return messages.flatMap((m) => {
-    const p = parseJson(m.payload);
-    const at = isoOf(m.created_at);
-    if (m.type === "question" && p.dispatchId) return [{ kind: "question", id: m.id, dispatchId: p.dispatchId, text: p.question ?? m.body ?? "", at }];
-    if (m.type === "escalation" && p.approval?.approvalId) {
-      const s = p.approval.summary ?? {};
-      const text = [s.title, s.detail].filter(Boolean).join(" ");
-      return [{ kind: "approval", id: m.id, dispatchId: p.dispatchId, approvalId: p.approval.approvalId, open: p.approval.state === "open", text, at }];
-    }
-    return [];
-  });
-}
-function dispatchOf(show) {
-  const e = show?.worker?.startOptions?.launch?.effective;
-  return {
-    profile: e?.agent ? { agent: e.agent, model: e.model ?? null, effort: e.effort ?? null } : null,
-    dispatchedAt: isoOf(show?.dispatch?.dispatchedAt),
-    paneKey: show?.dispatch?.assigneePaneKey ?? null,
-    failure: show?.dispatch?.lastFailure ?? show?.dispatch?.terminationReason ?? null
-  };
-}
-async function readRun(cli, run2, terminals, cache) {
-  const scope = ["--run", run2.id];
-  const [t, w, inbox] = await Promise.all([
-    orca(cli, ["orchestration", "task-list", ...scope, "--full"]),
-    orca(cli, ["orchestration", "worker-list", ...scope]),
-    orca(cli, ["orchestration", "inbox", ...scope, "--full"])
-  ]);
-  const workers = w.workers.map((x) => ({
-    dispatchId: x.dispatchId,
-    taskId: x.taskId,
-    live: x.liveness === "live",
-    attention: x.attention ?? [],
-    terminal: x.terminal ?? null
-  }));
-  const keyOf = (x) => x.dispatchId + (x.live ? "" : ":final");
-  const dispatches = {};
-  for (const x of workers) {
-    let d = cache.get(keyOf(x));
-    if (!d) {
-      const show = await orca(cli, ["orchestration", "worker-show", "--dispatch", x.dispatchId, "--full"]);
-      d = dispatchOf(show);
-      const status = show?.dispatch?.status;
-      if (x.live || status !== "dispatched" && (status !== "failed" || d.failure)) cache.set(keyOf(x), d);
-    }
-    dispatches[x.dispatchId] = d;
-  }
-  return {
-    run: run2,
-    tasks: t.tasks.map((x) => ({
-      id: x.id,
-      title: x.task_title ?? "",
-      spec: x.spec ?? "",
-      status: x.status,
-      result: x.result ?? null,
-      dispatchId: x.dispatch_id ?? null,
-      deps: (() => {
-        const d = parseJson(x.deps);
-        return Array.isArray(d) ? d.map(String) : [];
-      })(),
-      createdAt: isoOf(x.created_at)
-    })),
-    workers,
-    dispatches,
-    asks: asksOf(inbox.messages ?? []),
-    terminals
-  };
-}
-
 // src/worker/status-bar.ts
 var sum = (epics, f) => epics.reduce((n, e) => n + f(e), 0);
 var needsYou = (e) => e.counts.needsYou + e.counts.stuck;
@@ -822,7 +895,7 @@ function tooltipLine(e, several) {
   const named = several && needs === 1 ? e.tickets.find((t) => t.state === "Needs you" || t.state === "Stuck") : void 0;
   const parts = [
     `${e.counts.activeLanes} of ${e.counts.cap} lanes active`,
-    needs && (named ? `#${named.number} needs you` : `${needs} needs you`),
+    needs && (named ? `${labelOf(named.id)} needs you` : `${needs} needs you`),
     e.counts.failed && `${e.counts.failed} failed`
   ];
   return `Epic ${hash(e)}: ${parts.filter(Boolean).join(", ")}`;
@@ -933,6 +1006,8 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
   let linked = /* @__PURE__ */ new Map();
   const linkCheck = /* @__PURE__ */ new Map();
   const repoAt = /* @__PURE__ */ new Map();
+  const jiraUrls = /* @__PURE__ */ new Map();
+  const jiraRepos = /* @__PURE__ */ new Map();
   const linkErrors = /* @__PURE__ */ new Map();
   let ghDelay = GITHUB_MS;
   let ghNext = 0;
@@ -1029,7 +1104,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
     const newest = /* @__PURE__ */ new Map();
     for (const r of all) {
       const named = runOfObjective(r.objective, r.id, tm.parse);
-      const id = named ? named.id : r.objective.split(/\s+/).map((w) => tm.parse(w)?.id).find(Boolean);
+      const id = named ? named.id : r.objective.split(/\s+/).map((w) => tm.parse(w)?.id ?? jiraLink(w)).find(Boolean);
       if (id && (!newest.has(id) || newest.get(id).run.createdAt < r.createdAt)) newest.set(id, { run: r, kind: named?.kind });
     }
     for (const [id, n] of newest) if (removedBefore(id, n)) newest.delete(id);
@@ -1039,6 +1114,11 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
     );
     return new Map(states);
   }
+  const jiraLink = (word) => {
+    const j = parseJiraUrl(word);
+    if (j) jiraUrls.set(j.id, j.url);
+    return j?.id;
+  };
   async function readLinked(force) {
     const due = (id) => {
       const c = linkCheck.get(id);
@@ -1058,29 +1138,39 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
           return;
         }
         linkErrors.delete(env);
+        const check = async (id, isEpic) => {
+          if (due(id)) {
+            try {
+              linkCheck.set(id, { epic: await isEpic(), next: now() + LINK_RECHECK_MS });
+            } catch (e) {
+              if (e instanceof CliError && e.code === "rate_limited") {
+                ghDelay = nextDelay(ghDelay, true);
+                ghNext = now() + ghDelay;
+              }
+              if (linkCheck.get(id)?.error !== message(e)) orca2.log(`linked ${id}: ${message(e)}`);
+              linkCheck.set(id, { epic: false, next: now() + Math.max(ghDelay, LINK_RECHECK_MS), error: message(e) });
+            }
+          }
+          if (linkCheck.get(id)?.epic) found.set(id, env);
+        };
         for (const l of links) {
           const key = `${env}|${l.path}`;
           const repo = repoAt.get(key) ?? (l.projectId && tm.repoOfProject(l.projectId) || await viaEnv(env, tmFor(env).repoOf(l.path)).catch(() => null));
+          if (repo) repoAt.set(key, repo);
+          for (const j of l.jira) {
+            if (j.url) jiraUrls.set(j.key, j.url);
+            if (repo) jiraRepos.set(j.key, /* @__PURE__ */ new Set([...jiraRepos.get(j.key) ?? [], repo]));
+            await check(j.key, async () => !!await viaEnv(env, jiraEpic(cliFor(env), j.key)));
+          }
           if (!repo) continue;
-          repoAt.set(key, repo);
           for (const n of l.issues) {
             const id = tm.parse(`${repo}#${n}`)?.id;
             if (!id) continue;
-            if (due(id)) {
-              try {
-                const epic = await viaEnv(env, tmFor(env).epic(id));
-                linkCheck.set(id, { epic: epic.tickets.length > 0, next: now() + LINK_RECHECK_MS });
-                if (epic.tickets.length) trackers.set(id, { epic, at: iso() });
-              } catch (e) {
-                if (e instanceof CliError && e.code === "rate_limited") {
-                  ghDelay = nextDelay(ghDelay, true);
-                  ghNext = now() + ghDelay;
-                }
-                if (linkCheck.get(id)?.error !== message(e)) orca2.log(`linked ${id}: ${message(e)}`);
-                linkCheck.set(id, { epic: false, next: now() + Math.max(ghDelay, LINK_RECHECK_MS), error: message(e) });
-              }
-            }
-            if (linkCheck.get(id)?.epic) found.set(id, env);
+            await check(id, async () => {
+              const epic = await viaEnv(env, tmFor(env).epic(id));
+              if (epic.tickets.length) trackers.set(id, { epic, at: iso() });
+              return epic.tickets.length > 0;
+            });
           }
         }
       })
@@ -1093,17 +1183,26 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
     if (!all && t < ghNext) items = items.filter(({ id, issue }) => !(issue ? issues : trackers).has(id) && !ghErrors.has(ghKey(id, issue)));
     if (!items.length) return;
     let rateLimited = false;
+    const prLists = /* @__PURE__ */ new Map();
+    const prsOf = (env, repo) => {
+      const k = `${env}|${repo}`;
+      if (!prLists.has(k)) prLists.set(k, env ? within(READ_MS, listPrs(cliFor(env), repo)) : listPrs(cli, repo));
+      return prLists.get(k);
+    };
     await Promise.all(
       items.map(async ({ id, issue }) => {
         try {
           const env = runs.get(id)?.environment ?? (issue ? storedRuns : stored)[id]?.environment ?? (issue || runs.has(id) ? null : linked.get(id));
           const read = (p) => env ? within(READ_MS, p(tmFor(env))) : p(tm);
           if (issue) issues.set(id, { issue: await read((t2) => t2.issue(id)), at: iso() });
+          else if (isJiraKey(id)) trackers.set(id, { epic: await readJira(id, env ?? null, prsOf), at: iso() });
           else trackers.set(id, { epic: await read((t2) => t2.epic(id)), at: iso() });
           ghErrors.delete(ghKey(id, issue));
         } catch (e) {
           rateLimited ||= e instanceof CliError && e.code === "rate_limited";
-          ghErrors.set(ghKey(id, issue), { source: "github", message: message(e) });
+          const source = e.source ?? "github";
+          if (isJiraKey(id) && ghErrors.get(id)?.message !== message(e)) orca2.log(`jira ${id}: ${message(e)}`);
+          ghErrors.set(ghKey(id, issue), { source, message: message(e) });
         }
       })
     );
@@ -1111,6 +1210,14 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
       ghDelay = nextDelay(ghDelay, rateLimited);
       ghNext = t + ghDelay;
     }
+  }
+  async function readJira(id, env, prsOf) {
+    const epic = await (env ? within(READ_MS, jiraEpic(cliFor(env), id)) : jiraEpic(cli, id)).catch((e) => {
+      throw Object.assign(e instanceof Error ? e : new Error(String(e)), { source: "jira" });
+    });
+    if (!epic) throw Object.assign(new Error(`${id} is not a Jira epic`), { source: "jira" });
+    const prs = await Promise.all([...jiraRepos.get(id) ?? []].map((repo) => prsOf(env, repo)));
+    return withPrs(epic, prs.flat());
   }
   async function tick(forceGh) {
     try {
@@ -1128,7 +1235,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
       const epicRun = (id) => runs.get(id)?.kind ? null : runs.get(id) ?? null;
       const epics = ids.map((id) => {
         const read = trackers.get(id);
-        const tracker = read?.epic ?? { id, title: id, url: tm.parse(id)?.url ?? "", kind: tm.kind, tickets: [] };
+        const tracker = read?.epic ?? (isJiraKey(id) ? { id, title: id, url: jiraUrls.get(id) ?? "", kind: "jira", tickets: [] } : { id, title: id, url: tm.parse(id)?.url ?? "", kind: tm.kind, tickets: [] });
         return buildEpic({ tracker, run: epicRun(id), stored: stored[id], sessions: sessionKeys, now: now(), cap, lastReadAt: read?.at ?? null, readError: ghErrors.get(id) ?? orcaErrors.get(epicRun(id)?.environment ?? null) ?? null });
       });
       epics.sort((a, b) => (b.startedAt ?? "").localeCompare(a.startedAt ?? ""));
@@ -1500,7 +1607,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
     }
     const found = ticketOf(ticketId ?? "");
     if (!found?.run || !found.ticket.question?.replySupported) return { sent: false, reason: "This ticket has no question to answer." };
-    return answer(found.run, laneOf(found.run, found.ticket.number).worker, text, "This ticket has no question to answer.");
+    return answer(found.run, laneOf(found.run, found.ticket).worker, text, "This ticket has no question to answer.");
   });
   async function show(environment, handle, paneKey, reason) {
     if (handle) {
@@ -1533,7 +1640,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
       return show(s?.environment, handle2, handle2 ? s?.panes?.[handle2]?.paneKey : null, "This run has no session.");
     }
     const found = kind === "lane" && ticketId ? ticketOf(ticketId) : null;
-    const lane = found?.run ? laneOf(found.run, found.ticket.number).worker : null;
+    const lane = found?.run ? laneOf(found.run, found.ticket).worker : null;
     const handleRun = kind === "lane" ? found?.run : epicId ? runs.get(tm.parse(epicId)?.id ?? epicId) : null;
     const handle = kind === "lane" ? lane?.terminal : handleRun?.run.coordinator;
     const paneKey = lane && found?.run?.dispatches[lane.dispatchId]?.paneKey;

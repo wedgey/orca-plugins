@@ -1,5 +1,5 @@
 import { assert, test } from 'orca/testing'
-import { buildEpic, laneState, plannedProfile, STUCK_MS, type LaneInput } from './build'
+import { buildEpic, laneOf, laneState, plannedProfile, STUCK_MS, type LaneInput } from './build'
 import type { TrackerEpic, TrackerPr, TrackerTicket } from './github'
 import type { OrcaRunState, OrcaWorker } from './orca'
 
@@ -236,4 +236,28 @@ test('a Closed PR gives no verdict: the open PR\'s counts, a Closed-only ticket 
   const open = pr({ number: 7, verdict: { state: 'reviewing', findings: null } })
   assert.deepEqual(build(null, ticket({ prs: [closed, open] })).tickets[0].verdict, open.verdict)
   assert.equal(build(null, ticket({ prs: [closed] })).tickets[0].verdict, null)
+})
+
+const jiraTicket = (key: string, title = 'Coupon field') => ticket({ id: key, number: Number(key.split('-')[1]), title, url: `https://example.atlassian.net/browse/${key}`, status: 'In Progress' })
+const retitled = (title: string): OrcaRunState => {
+  const run = runOf([{ agent: 'sonnet', live: true }])
+  run.tasks[0].title = title
+  return run
+}
+
+test('laneOf: a Jira ticket finds its task by its key as a whole token, never by #n', () => {
+  assert.equal(laneOf(retitled('SHOP-41 Coupon field'), { id: 'SHOP-41', number: 41 }).task?.id, 'task_1')
+  assert.equal(laneOf(retitled('shop-41: coupon field'), { id: 'SHOP-41', number: 41 }).task?.id, 'task_1')
+  assert.equal(laneOf(retitled('SHOP-410 Other'), { id: 'SHOP-41', number: 41 }).task, null)
+  assert.equal(laneOf(retitled('#41 Coupon field'), { id: 'SHOP-41', number: 41 }).task, null)
+  assert.equal(laneOf(retitled('#1 One'), { id: 'acme/app#1', number: 1 }).task?.id, 'task_1')
+})
+
+test('a Jira ticket keeps its Jira status; a GitHub ticket has none', () => {
+  const run = retitled('SHOP-41 Coupon field')
+  const t = buildEpic({ tracker: { ...tracker(jiraTicket('SHOP-41')), id: 'SHOP-40', kind: 'jira' }, run, stored: undefined, sessions: new Set(), now: NOW, cap: 3, lastReadAt: null, readError: null })
+  assert.equal(t.source.kind, 'jira')
+  assert.equal(t.tickets[0].status, 'In Progress')
+  assert.equal(t.tickets[0].state, 'Running')
+  assert.equal('status' in build(null).tickets[0], false)
 })

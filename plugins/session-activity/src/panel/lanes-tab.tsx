@@ -5,7 +5,8 @@ import type { Epic, Lanes, LaneState, Profile, PullRequest, Run } from '../model
 import { SessionLink } from './lane-link'
 import { PrParts } from './pr-parts'
 import { laneName, plural } from './run-card/derive'
-import { laneLine, lanesInUse, lanesOf, numberOf, profileLine, stateTone } from './shell-derive'
+import { labelOf } from '../model/label'
+import { laneLine, lanesInUse, lanesOf, profileLine, stateTone } from './shell-derive'
 import { openLanesAtom } from './shell-state'
 
 /** What a lane row reads, from an epic ticket or a run's lane. */
@@ -51,7 +52,7 @@ function LaneRow({ lane, now }: { lane: LaneView; now: number }) {
   )
 }
 
-const groupLine = (e: Epic) => `#${numberOf(e.id)} · ${e.counts.merged} of ${e.counts.total} merged`
+const groupLine = (e: Epic) => `${labelOf(e.id)} · ${e.counts.merged} of ${e.counts.total} merged`
 
 /** Every lane under the one cap: each epic's, then each split run's ("#1171 · 2 lanes"). */
 export function LanesTab({ epics, runs = [], lanes, now }: { epics: Epic[]; runs?: Run[]; lanes: Lanes; now: number }) {
@@ -64,13 +65,13 @@ export function LanesTab({ epics, runs = [], lanes, now }: { epics: Epic[]; runs
           <Stack key={epic.id} gap="sm">
             <Text muted size="xs">{groupLine(epic)}</Text>
             {cards.map((t) => (
-              <LaneRow key={t.id} lane={{ ...t, key: t.id, title: `#${t.number} ${t.title}`, session: t.hasSession ? { kind: 'lane', ticketId: t.id } : null }} now={now} />
+              <LaneRow key={t.id} lane={{ ...t, key: t.id, title: `${labelOf(t.id)} ${t.title}`, session: t.hasSession ? { kind: 'lane', ticketId: t.id } : null }} now={now} />
             ))}
             {queued.map((t) => (
               <Row key={t.id} gap="sm" align="center" wrap>
                 <Badge tone="neutral">Queued</Badge>
                 <Text size="xs" muted>
-                  <Link href={t.url}>{`#${t.number}`}</Link> starts when a lane is free
+                  <Link href={t.url}>{labelOf(t.id)}</Link> starts when a lane is free
                 </Text>
               </Row>
             ))}

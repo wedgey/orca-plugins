@@ -136,11 +136,15 @@ test('readLinks: the GitHub issues each live worktree links, from either link fi
       { path: '/w/a', projectId: 'github:acme/app', linkedIssue: 832, linkedItems: [{ provider: 'github', type: 'issue', number: 832 }, { provider: 'github', type: 'pr', number: 9 }], isArchived: false },
       { path: '/w/b', projectId: null, linkedIssue: null, linkedItems: [{ provider: 'github', type: 'issue', number: 7 }] },
       { path: '/w/c', projectId: 'github:acme/app', linkedIssue: 5, isArchived: true },
-      { path: '/w/d', projectId: 'github:acme/app', linkedIssue: null, linkedItems: [] }
+      { path: '/w/d', projectId: 'github:acme/app', linkedIssue: null, linkedItems: [] },
+      { path: '/w/e', projectId: 'github:acme/shop', linkedIssue: null, linkedItems: [{ provider: 'jira', type: 'issue', number: 0, identifier: 'SHOP-40', url: 'https://example.atlassian.net/browse/SHOP-40', jiraIdentifier: 'SHOP-40' }], linkedWorkItem: { provider: 'jira', type: 'issue', number: 0, url: 'https://example.atlassian.net/browse/SHOP-40', jiraIdentifier: 'SHOP-40' } },
+      { path: '/w/f', projectId: 'github:acme/shop', linkedIssue: null, linkedWorkItem: { provider: 'jira', type: 'issue', number: 0, url: 'https://example.atlassian.net/browse/SHOP-50' } }
     ] } }
   })
   assert.deepEqual(await readLinks(cli), [
-    { path: '/w/a', projectId: 'github:acme/app', issues: [832] },
-    { path: '/w/b', projectId: null, issues: [7] }
+    { path: '/w/a', projectId: 'github:acme/app', issues: [832], jira: [] },
+    { path: '/w/b', projectId: null, issues: [7], jira: [] },
+    { path: '/w/e', projectId: 'github:acme/shop', issues: [], jira: [{ key: 'SHOP-40', url: 'https://example.atlassian.net/browse/SHOP-40' }] },
+    { path: '/w/f', projectId: 'github:acme/shop', issues: [], jira: [{ key: 'SHOP-50', url: 'https://example.atlassian.net/browse/SHOP-50' }] }
   ])
 })

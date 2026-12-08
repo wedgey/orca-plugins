@@ -7,7 +7,8 @@ import { appendActivity, diffActivity, type Snapshot } from './activity'
 import { buildEpic, currentAsks, laneOf, questionOf, type StoredEpic } from './build'
 import { CliError, type Cli } from './cli'
 import { CONTRACT } from './contract-copy'
-import { gitHub, type TaskManager, type TrackerEpic, type TrackerIssue } from './github'
+import { gitHub, listPrs, type TaskManager, type TitledPr, type TrackerEpic, type TrackerIssue } from './github'
+import { isJiraKey, jiraEpic, parseJiraUrl, withPrs } from './jira'
 import { notifier } from './notifications'
 import { locate, within, orca as orcaCli, readAgents, readLinks, readRun, readRuns, readTerminalList, type Location, type OrcaDispatch, type OrcaRunState, type OrcaWorker } from './orca'
 import { buildRun, diffRuns, runOfObjective, runPromptFor, withStepStarts, type RunSnapshot, type StoredRun } from './runs'
@@ -64,6 +65,9 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
   /** Whether a linked issue is an epic, and when a "no" or a failed check may ask GitHub again. */
   const linkCheck = new Map<string, { epic: boolean; next: number; error?: string }>()
   const repoAt = new Map<string, string>()
+  /** A Jira epic's link and the repos of the worktrees that link it, whose PRs may name its tickets. */
+  const jiraUrls = new Map<string, string>()
+  const jiraRepos = new Map<string, Set<string>>()
   const linkErrors = new Map<string | null, string>()
   let ghDelay = GITHUB_MS
   let ghNext = 0
@@ -171,7 +175,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     for (const r of all) {
       // The run prefix comes first: a task's text can hold an issue link that the epic parse would take.
       const named = runOfObjective(r.objective, r.id, tm.parse)
-      const id = named ? named.id : r.objective.split(/\s+/).map((w) => tm.parse(w)?.id).find(Boolean)
+      const id = named ? named.id : r.objective.split(/\s+/).map((w) => tm.parse(w)?.id ?? jiraLink(w)).find(Boolean)
       if (id && (!newest.has(id) || newest.get(id)!.run.createdAt < r.createdAt)) newest.set(id, { run: r, kind: named?.kind })
     }
     for (const [id, n] of newest) if (removedBefore(id, n)) newest.delete(id)
@@ -180,6 +184,12 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
       [...newest].map(async ([id, { run, kind }]) => [id, { ...(await readRun(c, run, terminals, dispatchCache)), environment, ...(kind && { kind, panes, agents }) }] as const)
     )
     return new Map(states)
+  }
+
+  const jiraLink = (word: string) => {
+    const j = parseJiraUrl(word)
+    if (j) jiraUrls.set(j.id, j.url)
+    return j?.id
   }
 
   /** Every epic that a live worktree on any runtime links; a linked plain issue is not tracked. */
@@ -204,29 +214,41 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
           return
         }
         linkErrors.delete(env)
+        /** Asks once per due check whether a link is an epic. */
+        const check = async (id: string, isEpic: () => Promise<boolean>) => {
+          if (due(id)) {
+            try {
+              linkCheck.set(id, { epic: await isEpic(), next: now() + LINK_RECHECK_MS })
+            } catch (e) {
+              if (e instanceof CliError && e.code === 'rate_limited') {
+                ghDelay = nextDelay(ghDelay, true)
+                ghNext = now() + ghDelay
+              }
+              if (linkCheck.get(id)?.error !== message(e)) orca.log(`linked ${id}: ${message(e)}`)
+              linkCheck.set(id, { epic: false, next: now() + Math.max(ghDelay, LINK_RECHECK_MS), error: message(e) })
+            }
+          }
+          if (linkCheck.get(id)?.epic) found.set(id, env)
+        }
         for (const l of links) {
           const key = `${env}|${l.path}`
           const repo = repoAt.get(key) ?? ((l.projectId && tm.repoOfProject(l.projectId)) || (await viaEnv(env, tmFor(env).repoOf(l.path)).catch(() => null)))
+          if (repo) repoAt.set(key, repo)
+          // A Jira epic shows without a repo too, with no PRs; it is only checked here and read in full by readGitHub.
+          for (const j of l.jira) {
+            if (j.url) jiraUrls.set(j.key, j.url)
+            if (repo) jiraRepos.set(j.key, new Set([...(jiraRepos.get(j.key) ?? []), repo]))
+            await check(j.key, async () => !!(await viaEnv(env, jiraEpic(cliFor(env), j.key))))
+          }
           if (!repo) continue
-          repoAt.set(key, repo)
           for (const n of l.issues) {
             const id = tm.parse(`${repo}#${n}`)?.id
             if (!id) continue
-            if (due(id)) {
-              try {
-                const epic = await viaEnv(env, tmFor(env).epic(id))
-                linkCheck.set(id, { epic: epic.tickets.length > 0, next: now() + LINK_RECHECK_MS })
-                if (epic.tickets.length) trackers.set(id, { epic, at: iso() })
-              } catch (e) {
-                if (e instanceof CliError && e.code === 'rate_limited') {
-                  ghDelay = nextDelay(ghDelay, true)
-                  ghNext = now() + ghDelay
-                }
-                if (linkCheck.get(id)?.error !== message(e)) orca.log(`linked ${id}: ${message(e)}`)
-                linkCheck.set(id, { epic: false, next: now() + Math.max(ghDelay, LINK_RECHECK_MS), error: message(e) })
-              }
-            }
-            if (linkCheck.get(id)?.epic) found.set(id, env)
+            await check(id, async () => {
+              const epic = await viaEnv(env, tmFor(env).epic(id))
+              if (epic.tickets.length) trackers.set(id, { epic, at: iso() })
+              return epic.tickets.length > 0
+            })
           }
         }
       })
@@ -242,17 +264,27 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     if (!all && t < ghNext) items = items.filter(({ id, issue }) => !(issue ? issues : trackers).has(id) && !ghErrors.has(ghKey(id, issue)))
     if (!items.length) return
     let rateLimited = false
+    /** One `gh pr list` per environment and repo per read, shared by the Jira epics there. */
+    const prLists = new Map<string, Promise<TitledPr[]>>()
+    const prsOf = (env: string | null, repo: string) => {
+      const k = `${env}|${repo}`
+      if (!prLists.has(k)) prLists.set(k, env ? within(READ_MS, listPrs(cliFor(env), repo)) : listPrs(cli, repo))
+      return prLists.get(k)!
+    }
     await Promise.all(
       items.map(async ({ id, issue }) => {
         try {
           const env = runs.get(id)?.environment ?? (issue ? storedRuns : stored)[id]?.environment ?? (issue || runs.has(id) ? null : linked.get(id))
           const read = <T>(p: (t: TaskManager) => Promise<T>) => (env ? within(READ_MS, p(tmFor(env))) : p(tm))
           if (issue) issues.set(id, { issue: await read((t) => t.issue(id)), at: iso() })
+          else if (isJiraKey(id)) trackers.set(id, { epic: await readJira(id, env ?? null, prsOf), at: iso() })
           else trackers.set(id, { epic: await read((t) => t.epic(id)), at: iso() })
           ghErrors.delete(ghKey(id, issue))
         } catch (e) {
           rateLimited ||= e instanceof CliError && e.code === 'rate_limited'
-          ghErrors.set(ghKey(id, issue), { source: 'github', message: message(e) })
+          const source = (e as { source?: 'jira' }).source ?? 'github'
+          if (isJiraKey(id) && ghErrors.get(id)?.message !== message(e)) orca.log(`jira ${id}: ${message(e)}`)
+          ghErrors.set(ghKey(id, issue), { source, message: message(e) })
         }
       })
     )
@@ -260,6 +292,19 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
       ghDelay = nextDelay(ghDelay, rateLimited)
       ghNext = t + ghDelay
     }
+  }
+
+  /**
+   * A Jira epic with its tickets' PRs, all or nothing: a read without its PRs would log them as new once they came back.
+   * shortcut: the repos come from the worktrees that link the epic, so an epic known only from a run objective shows no PRs; read the run's worktree repo when that shows.
+   */
+  async function readJira(id: string, env: string | null, prsOf: (env: string | null, repo: string) => Promise<TitledPr[]>): Promise<TrackerEpic> {
+    const epic = await (env ? within(READ_MS, jiraEpic(cliFor(env), id)) : jiraEpic(cli, id)).catch((e: unknown) => {
+      throw Object.assign(e instanceof Error ? e : new Error(String(e)), { source: 'jira' })
+    })
+    if (!epic) throw Object.assign(new Error(`${id} is not a Jira epic`), { source: 'jira' })
+    const prs = await Promise.all([...(jiraRepos.get(id) ?? [])].map((repo) => prsOf(env, repo)))
+    return withPrs(epic, prs.flat())
   }
 
   async function tick(forceGh: boolean) {
@@ -278,7 +323,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
       const epicRun = (id: string) => (runs.get(id)?.kind ? null : (runs.get(id) ?? null))
       const epics: Epic[] = ids.map((id) => {
         const read = trackers.get(id)
-        const tracker = read?.epic ?? { id, title: id, url: tm.parse(id)?.url ?? '', kind: tm.kind, tickets: [] }
+        const tracker: TrackerEpic = read?.epic ?? (isJiraKey(id) ? { id, title: id, url: jiraUrls.get(id) ?? '', kind: 'jira', tickets: [] } : { id, title: id, url: tm.parse(id)?.url ?? '', kind: tm.kind, tickets: [] })
         return buildEpic({ tracker, run: epicRun(id), stored: stored[id], sessions: sessionKeys, now: now(), cap, lastReadAt: read?.at ?? null, readError: ghErrors.get(id) ?? orcaErrors.get(epicRun(id)?.environment ?? null) ?? null })
       })
       epics.sort((a, b) => (b.startedAt ?? '').localeCompare(a.startedAt ?? ''))
@@ -713,7 +758,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     }
     const found = ticketOf(ticketId ?? '')
     if (!found?.run || !found.ticket.question?.replySupported) return { sent: false, reason: 'This ticket has no question to answer.' }
-    return answer(found.run, laneOf(found.run, found.ticket.number).worker, text, 'This ticket has no question to answer.')
+    return answer(found.run, laneOf(found.run, found.ticket).worker, text, 'This ticket has no question to answer.')
   })
 
   /** Shows a terminal, or resumes the pane's stored agent session once the terminal is gone. */
@@ -750,7 +795,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
       return show(s?.environment, handle, handle ? s?.panes?.[handle]?.paneKey : null, 'This run has no session.')
     }
     const found = kind === 'lane' && ticketId ? ticketOf(ticketId) : null
-    const lane = found?.run ? laneOf(found.run, found.ticket.number).worker : null
+    const lane = found?.run ? laneOf(found.run, found.ticket).worker : null
     const handleRun = kind === 'lane' ? found?.run : epicId ? runs.get(tm.parse(epicId)?.id ?? epicId) : null
     const handle = kind === 'lane' ? lane?.terminal : handleRun?.run.coordinator
     // shortcut: only a lane falls back to agent.resume; the orchestrator's pane key is not in the run, add it when the Mac run shows one.

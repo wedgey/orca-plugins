@@ -67,16 +67,24 @@ export async function locate(cli: Cli, workspaceId: string, probeMs = PROBE_MS):
   }
 }
 
-/** The GitHub issue numbers each live worktree links (`linkedIssue` or a `linkedItems` issue), with its folder and Orca project. */
-export async function readLinks(cli: Cli): Promise<{ path: string; projectId: string | null; issues: number[] }[]> {
+/** The GitHub issue numbers (`linkedIssue` or a `linkedItems` issue) and Jira issues each live worktree links, with its folder and Orca project. */
+export async function readLinks(cli: Cli): Promise<{ path: string; projectId: string | null; issues: number[]; jira: { key: string; url: string }[] }[]> {
   const { worktrees } = await orca(cli, ['worktree', 'list'])
   return (worktrees as any[])
     .filter((w) => !w.isArchived)
     .map((w) => {
       const items = ((w.linkedItems ?? []) as any[]).filter((i) => i?.provider === 'github' && i.type === 'issue').map((i) => i.number)
-      return { path: w.path, projectId: w.projectId ?? null, issues: [...new Set([w.linkedIssue, ...items])].filter(Number.isInteger) as number[] }
+      // `linkedWorkItem` repeats a link without `identifier`; the key may then only be in the browse url.
+      const jira = [...new Map(
+        [...((w.linkedItems ?? []) as any[]), w.linkedWorkItem]
+          .filter((i) => i?.provider === 'jira')
+          .map((i) => ({ key: String(i.identifier ?? i.jiraIdentifier ?? /\/browse\/([^/?#]+)/.exec(i.url ?? '')?.[1] ?? '').toUpperCase(), url: i.url ?? '' }))
+          .filter((j) => j.key)
+          .map((j) => [j.key, j] as const)
+      ).values()]
+      return { path: w.path, projectId: w.projectId ?? null, issues: [...new Set([w.linkedIssue, ...items])].filter(Number.isInteger) as number[], jira }
     })
-    .filter((l) => l.issues.length)
+    .filter((l) => l.issues.length || l.jira.length)
 }
 
 export async function readRuns(cli: Cli): Promise<OrcaRun[]> {

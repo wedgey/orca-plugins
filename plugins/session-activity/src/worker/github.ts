@@ -3,8 +3,9 @@ import type { Cli } from './cli'
 
 /** One ticket as the task manager sees it. */
 export type TrackerPr = PullRequest & { createdAt: string; branch: string; verdict: Verdict | null }
-export type TrackerTicket = { id: string; number: number; title: string; url: string; open: boolean; blockers: string[]; prs: TrackerPr[] }
-export type TrackerEpic = { id: string; title: string; url: string; kind: 'github'; tickets: TrackerTicket[] }
+/** `status` is the Jira status name; absent for GitHub. */
+export type TrackerTicket = { id: string; number: number; title: string; url: string; open: boolean; blockers: string[]; prs: TrackerPr[]; status?: string }
+export type TrackerEpic = { id: string; title: string; url: string; kind: 'github' | 'jira'; tickets: TrackerTicket[] }
 export type OpenEpic = { id: string; title: string; ticketCount: number }
 /** An issue started on its own: its open state and its linked PRs, newest first. */
 /** `epic` is true when it has sub-issues, so Start takes it from the Epic tab only. */
@@ -140,7 +141,7 @@ export function verdictOf(pr: Pick<GhPr, 'reviews' | 'comments'>): Verdict | nul
 
 const REVIEW = { APPROVED: 'Approved', CHANGES_REQUESTED: 'Changes requested', REVIEW_REQUIRED: 'Review required' } as const
 
-function toPr(pr: GhPr): TrackerPr {
+export function toPr(pr: GhPr): TrackerPr {
   const contexts = pr.commits.nodes[0]?.commit.statusCheckRollup?.contexts.nodes ?? []
   return {
     number: pr.number,
@@ -235,4 +236,31 @@ export function gitHub(cli: Cli): TaskManager {
     if (res.errors?.length) throw new Error(res.errors[0].message)
     return res.data?.repository.issues.nodes ?? []
   }
+}
+
+/** A PR with its title, for matching a Jira key in the branch or title. */
+export type TitledPr = TrackerPr & { title: string }
+type ListedPr = Omit<GhPr, 'reviewDecision' | 'reviews' | 'comments' | 'commits'> & {
+  title: string
+  /** `gh pr list` gives "" where GraphQL gives null. */
+  reviewDecision: GhPr['reviewDecision'] | ''
+  reviews: { body: string; submittedAt: string | null }[]
+  comments: { body: string; createdAt: string }[]
+  statusCheckRollup: GhContext[] | null
+}
+const LIST_FIELDS = 'number,url,title,state,isDraft,createdAt,headRefName,reviewDecision,statusCheckRollup,reviews,comments'
+
+/** shortcut: the newest 100 PRs of the repo only; an older ticket's PR is missed, page when a repo shows that. */
+export async function listPrs(cli: Cli, repo: string): Promise<TitledPr[]> {
+  const list = (await cli('gh', ['pr', 'list', '--repo', repo, '--state', 'all', '--limit', '100', '--json', LIST_FIELDS])) as ListedPr[]
+  return list.map((p) => ({
+    ...toPr({
+      ...p,
+      reviewDecision: p.reviewDecision || null,
+      reviews: { nodes: p.reviews ?? [] },
+      comments: { nodes: p.comments ?? [] },
+      commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: p.statusCheckRollup ?? [] } } } }] }
+    }),
+    title: p.title
+  }))
 }

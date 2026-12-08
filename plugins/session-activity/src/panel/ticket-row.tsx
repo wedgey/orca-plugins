@@ -5,6 +5,7 @@ import { LaneLink } from './lane-link'
 import { ReplyBox } from './reply-box'
 import { currentOf, modeOf } from './reply-box/derive'
 import { repliesAtom } from './reply-box/state'
+import { labelOf } from '../model/label'
 import { ago, numberOf, stateTone } from './shell-derive'
 import { detailItems, foldedLine, hiddenWhenOpen, issueUrl } from './ticket-row/derive'
 import { PrParts } from './pr-parts'
@@ -57,7 +58,7 @@ function Detail({ ticket, epic, now }: { ticket: Ticket; epic: Epic; now: number
       <ReplyBox ticket={ticket} epic={epic} now={now} />
       {items.length > 0 && (
         <Collapsible title="Details" open={details} onChange={(o) => update(openDetailsAtom, (m) => ({ ...m, [ticket.id]: o }))}>
-          <KeyValue label={`Ticket #${ticket.number}`} items={items} />
+          <KeyValue label={`Ticket ${labelOf(ticket.id)}`} items={items} />
         </Collapsible>
       )}
     </Stack>
@@ -69,7 +70,7 @@ export function TicketRow({ ticket, epic, open, onOpenChange, now }: TicketRowPr
   return (
     <Row gap="sm" align="start" wrap>
       <Box grow width={TITLE_BASIS} minWidth={TITLE_MIN_WIDTH}>
-        <Collapsible title={`#${ticket.number} ${ticket.title}`} description={open && hiddenWhenOpen(ticket, line) ? undefined : line ?? undefined} open={open} onChange={onOpenChange}>
+        <Collapsible title={`${labelOf(ticket.id)} ${ticket.title}`} description={open && hiddenWhenOpen(ticket, line) ? undefined : line ?? undefined} open={open} onChange={onOpenChange}>
           <Detail ticket={ticket} epic={epic} now={now} />
         </Collapsible>
       </Box>

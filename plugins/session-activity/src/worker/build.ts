@@ -1,6 +1,7 @@
 import { countEpic } from '../model/count'
 import type { Epic, LaneState, Profile, Question, ReadError, Ticket } from '../model/types'
 import type { TrackerEpic, TrackerPr, TrackerTicket } from './github'
+import { isJiraKey, keyIn } from './jira'
 import type { OrcaRunState, OrcaTask, OrcaWorker } from './orca'
 
 export const STUCK_MS = 30 * 60_000
@@ -76,9 +77,10 @@ export function questionOf(run: OrcaRunState, worker: OrcaWorker): Question | nu
   return null
 }
 
-/** A ticket's task in the run, its tries oldest first, and the current try. */
-export function laneOf(run: OrcaRunState, n: number): { task: OrcaTask | null; tries: OrcaWorker[]; worker: OrcaWorker | null } {
-  const task = run.tasks.find((x) => Number(TICKET_IN_TITLE.exec(x.title)?.[1]) === n) ?? null
+/** A ticket's task in the run, by `#<n>` in its title, or a Jira ticket's key; its tries oldest first, and the current try. */
+export function laneOf(run: OrcaRunState, ticket: { id: string; number: number }): { task: OrcaTask | null; tries: OrcaWorker[]; worker: OrcaWorker | null } {
+  const mine = isJiraKey(ticket.id) ? (title: string) => keyIn(ticket.id, title) : (title: string) => Number(TICKET_IN_TITLE.exec(title)?.[1]) === ticket.number
+  const task = run.tasks.find((x) => mine(x.title)) ?? null
   const at = (w: OrcaWorker) => run.dispatches[w.dispatchId]?.dispatchedAt ?? ''
   const tries = task ? run.workers.filter((w) => w.taskId === task.id).sort((a, b) => at(a).localeCompare(at(b))) : []
   const worker = tries.find((w) => w.dispatchId === task?.dispatchId) ?? tries.at(-1) ?? null
@@ -86,7 +88,7 @@ export function laneOf(run: OrcaRunState, n: number): { task: OrcaTask | null; t
 }
 
 function buildTicket(t: TrackerTicket, run: OrcaRunState | null, sessions: ReadonlySet<string>, now: number): Ticket {
-  const { task, tries, worker } = run ? laneOf(run, t.number) : { task: null, tries: [], worker: null }
+  const { task, tries, worker } = run ? laneOf(run, t) : { task: null, tries: [], worker: null }
   const at = (w: OrcaWorker) => run?.dispatches[w.dispatchId]?.dispatchedAt ?? ''
   const dispatch = worker && run?.dispatches[worker.dispatchId]
   const question = run && worker ? questionOf(run, worker) : null
@@ -121,7 +123,8 @@ function buildTicket(t: TrackerTicket, run: OrcaRunState | null, sessions: Reado
     error: state === 'Failed' ? task?.result || 'Failed' : null,
     hasSession: !!worker && ((!!worker.terminal && worker.terminal in run!.terminals) || (!!dispatch?.paneKey && sessions.has(dispatch.paneKey))),
     holdsLane: !!worker?.live,
-    question
+    question,
+    ...(t.status ? { status: t.status } : {})
   }
 }
 

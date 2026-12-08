@@ -1,11 +1,15 @@
 // Pure reads of the model for the shell: no components, so each is a unit test.
 import type { Tone } from 'orca'
-import type { ActivityEvent, Epic, Lanes, LaneState, Profile, RunActivityEvent, Ticket } from '../model/types'
+import { labelOf } from '../model/label'
+import type { ActivityEvent, Epic, Lanes, LaneState, Profile, ReadError, RunActivityEvent, Ticket } from '../model/types'
 
 /** `owner/repo#1103` -> `1103`. */
 export const numberOf = (id: string): string => id.slice(id.lastIndexOf('#') + 1)
 /** The worker titles a placeholder epic with its id until the first read lands. */
-export const epicTitle = (e: Epic): string => (e.title && e.title !== e.id ? `#${numberOf(e.id)} ${e.title}` : `#${numberOf(e.id)}`)
+export const epicTitle = (e: Epic): string => (e.title && e.title !== e.id ? `${labelOf(e.id)} ${e.title}` : labelOf(e.id))
+/** Where an epic lives, and who a read error could not reach. */
+export const trackerName = (e: Pick<Epic, 'source'>): string => (e.source.kind === 'jira' ? 'Jira' : 'GitHub')
+export const sourceName = (s: ReadError['source'] | undefined): string => ({ orca: 'Orca', jira: 'Jira', github: 'GitHub' })[s ?? 'github']
 
 const FOLDED: Partial<Record<Epic['end'], string>> = { done: 'done', failed: 'ended', stopped: 'stopped' }
 /** A finished epic's folded title ends in its state, so it reads without opening. */
@@ -82,7 +86,7 @@ export function foldedAsks(epics: readonly Epic[], openTickets: Record<string, b
 /** Activity line 1: the event in words, its ticket first. */
 export function eventLine(ev: ActivityEvent): string {
   const d = ev.detail
-  const id = ev.ticketId ? `#${numberOf(ev.ticketId)} ` : ''
+  const id = ev.ticketId ? `${labelOf(ev.ticketId)} ` : ''
   switch (ev.type) {
     case 'Reviewer verdict': {
       const v = d?.verdict
@@ -97,11 +101,11 @@ export function eventLine(ev: ActivityEvent): string {
     case 'Merged':
       return `${id}Merged${d?.pr ? ` (PR #${d.pr.number})` : ''}`
     case 'Needs you':
-      return id ? `${id}needs you` : `Epic #${numberOf(ev.epicId)} needs you`
+      return id ? `${id}needs you` : `Epic ${labelOf(ev.epicId)} needs you`
     case 'Lane started':
       return `${id}Lane started`
     case 'Epic started':
-      return `Epic #${numberOf(ev.epicId)} started`
+      return `Epic ${labelOf(ev.epicId)} started`
   }
 }
 

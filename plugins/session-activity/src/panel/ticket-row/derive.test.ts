@@ -108,3 +108,10 @@ test('a Failed ticket whose only PR is Closed shows no checks failing', () => {
   const closed = { ...rows.failed.prs[0], state: 'Closed' as const }
   assert.equal(foldedLine({ ...rows.failed, prs: [closed] }, now), 'Retry 1 of 1')
 })
+
+test('a Jira ticket leads its folded line with its Jira status, and keeps it when open', () => {
+  const t = { ...rows.queued, id: 'SHOP-42', status: 'To Do' }
+  assert.equal(foldedLine(t, now), 'To Do · starts when a lane is free')
+  assert.equal(foldedLine({ ...rows.running, status: 'In Progress', lastActivityAt: null }, now), 'In Progress')
+  assert.equal(hiddenWhenOpen(t, foldedLine(t, now)), false)
+})
