@@ -32,7 +32,12 @@ const model = (): Model => ({
   ]
 })
 
-const serve = (plugin: Record<string, unknown> = {}): CheckScenario => ({ requests: { 'epics.get': model() }, persisted: { plugin } })
+const serve = (plugin: Record<string, unknown> = {}, m: Model = model()): CheckScenario => ({ requests: { 'epics.get': m }, persisted: { plugin } })
+const patched = (extra: Partial<Model['epics'][number]>): Model => {
+  const m = model()
+  m.epics[0] = { ...m.epics[0], ...extra }
+  return m
+}
 const open = { 'open-tickets': { 'SHOP-41': true } }
 
 /** Shot at 350 and 220 wide. */
@@ -40,5 +45,8 @@ export const jiraEpic: Record<string, CheckScenario> = {
   'jira-epic-350': serve(open),
   'jira-epic-220': serve(open),
   'jira-lanes': serve({ tab: 'lanes' }),
-  'jira-activity': serve({ tab: 'activity' })
+  'jira-activity': serve({ tab: 'activity' }),
+  // First read not back yet: "Loading SHOP-40 from Jira…".
+  'jira-loading': serve({}, patched({ title: 'SHOP-40', tickets: [], lastReadAt: null, counts: countEpic([], 3) })),
+  'jira-read-error': serve(open, patched({ readError: { source: 'jira', message: 'Jira is not connected' } }))
 }

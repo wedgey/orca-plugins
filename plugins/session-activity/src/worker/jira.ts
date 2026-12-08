@@ -30,7 +30,8 @@ const fromJira = (e: unknown): Error => Object.assign(e instanceof Error ? e : n
 export async function jiraEpic(cli: Cli, key: string): Promise<TrackerEpic | null> {
   const [issue, children] = await Promise.all([
     orca(cli, ['jira', 'issue', key]) as Promise<JiraIssue>,
-    orca(cli, ['jira', 'search', `parent = ${key}`]) as Promise<JiraIssue[]>
+    // shortcut: an epic's first 100 children only; page when an epic has more.
+    orca(cli, ['jira', 'search', `parent = ${key}`, '--limit', '100']) as Promise<JiraIssue[]>
   ]).catch((e) => {
     throw fromJira(e)
   })

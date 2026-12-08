@@ -213,13 +213,21 @@ var model = () => ({
     act2("Epic started", null, 120)
   ]
 });
-var serve3 = (plugin = {}) => ({ requests: { "epics.get": model() }, persisted: { plugin } });
+var serve3 = (plugin = {}, m = model()) => ({ requests: { "epics.get": m }, persisted: { plugin } });
+var patched = (extra) => {
+  const m = model();
+  m.epics[0] = { ...m.epics[0], ...extra };
+  return m;
+};
 var open2 = { "open-tickets": { "SHOP-41": true } };
 var jiraEpic = {
   "jira-epic-350": serve3(open2),
   "jira-epic-220": serve3(open2),
   "jira-lanes": serve3({ tab: "lanes" }),
-  "jira-activity": serve3({ tab: "activity" })
+  "jira-activity": serve3({ tab: "activity" }),
+  // First read not back yet: "Loading SHOP-40 from Jira…".
+  "jira-loading": serve3({}, patched({ title: "SHOP-40", tickets: [], lastReadAt: null, counts: countEpic([], 3) })),
+  "jira-read-error": serve3(open2, patched({ readError: { source: "jira", message: "Jira is not connected" } }))
 };
 
 // src/scenarios/ticket-row.ts

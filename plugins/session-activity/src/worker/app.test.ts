@@ -926,3 +926,15 @@ test('a bare Jira key in a run objective is not an epic', async () => {
   assert.equal(jiraCalls(cli), 0)
   await w.deactivate()
 })
+
+test('a Jira link in a run objective that is not an epic shows its key and link, with a read error naming Jira', async () => {
+  const runs = fixture('orca-run-list-full.json')
+  runs.result.runs[0].objective = `${SHOP_URL} Checkout rework`
+  const story = { ok: true, result: { ...fixture('orca-jira-issue-epic.json').result, issueType: { name: 'Story' } } }
+  const { w, model } = await mount(jiraLinked({}, { 'orca orchestration run-list': runs, 'orca worktree list': { ok: true, result: { worktrees: [] } }, 'orca jira issue': story, 'orca jira search': { ok: true, result: [] } }))
+  const epic = model.epics.find((e) => e.id === SHOP)!
+  assert.equal(epic.source.kind, 'jira')
+  assert.equal(epic.url, SHOP_URL)
+  assert.deepEqual(epic.readError, { source: 'jira', message: 'SHOP-40 is not a Jira epic' })
+  await w.deactivate()
+})

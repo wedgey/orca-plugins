@@ -32,7 +32,7 @@ test('recorded shape: the epic, its children with their Jira states, read throug
   const epic = (await jiraEpic(cli, 'SHOP-40'))!
   assert.deepEqual(cli.calls, [
     ['orca', 'jira', 'issue', 'SHOP-40', '--json'],
-    ['orca', 'jira', 'search', 'parent = SHOP-40', '--json']
+    ['orca', 'jira', 'search', 'parent = SHOP-40', '--limit', '100', '--json']
   ])
   assert.equal(epic.id, 'SHOP-40')
   assert.equal(epic.kind, 'jira')
@@ -67,7 +67,7 @@ test('a Jira failure carries Jira as its source', async () => {
 test('gh pr list: the PRs of a repo with state, checks, review and the Reviewer line', async () => {
   const cli = fakeCli({ 'gh pr list': fixture('gh-pr-list.json') })
   const prs = await listPrs(cli, 'acme/shop')
-  assert.deepEqual(cli.calls[0], ['gh', 'pr', 'list', '--repo', 'acme/shop', '--state', 'all', '--limit', '100', '--json', 'number,url,title,state,isDraft,createdAt,headRefName,reviewDecision,statusCheckRollup,reviews,comments'])
+  assert.deepEqual(cli.calls[0], ['gh', 'pr', 'list', '--repo', 'acme/shop', '--state', 'all', '--limit', '30', '--json', 'number,url,title,state,isDraft,createdAt,headRefName,reviewDecision,statusCheckRollup,reviews,comments'])
   const [p71, p70, p69] = prs
   assert.deepEqual(
     { ...p71, title: undefined },

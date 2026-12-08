@@ -318,7 +318,8 @@ var fromJira = (e) => Object.assign(e instanceof Error ? e : new Error(String(e)
 async function jiraEpic(cli, key) {
   const [issue, children] = await Promise.all([
     orca(cli, ["jira", "issue", key]),
-    orca(cli, ["jira", "search", `parent = ${key}`])
+    // shortcut: an epic's first 100 children only; page when an epic has more.
+    orca(cli, ["jira", "search", `parent = ${key}`, "--limit", "100"])
   ]).catch((e) => {
     throw fromJira(e);
   });
@@ -631,8 +632,9 @@ function gitHub(cli) {
   }
 }
 var LIST_FIELDS = "number,url,title,state,isDraft,createdAt,headRefName,reviewDecision,statusCheckRollup,reviews,comments";
+var PR_LIMIT = "30";
 async function listPrs(cli, repo) {
-  const list = await cli("gh", ["pr", "list", "--repo", repo, "--state", "all", "--limit", "100", "--json", LIST_FIELDS]);
+  const list = await cli("gh", ["pr", "list", "--repo", repo, "--state", "all", "--limit", PR_LIMIT, "--json", LIST_FIELDS]);
   return list.map((p) => ({
     ...toPr({
       ...p,

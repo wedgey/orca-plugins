@@ -250,9 +250,12 @@ type ListedPr = Omit<GhPr, 'reviewDecision' | 'reviews' | 'comments' | 'commits'
 }
 const LIST_FIELDS = 'number,url,title,state,isDraft,createdAt,headRefName,reviewDecision,statusCheckRollup,reviews,comments'
 
-/** shortcut: the newest 100 PRs of the repo only; an older ticket's PR is missed, page when a repo shows that. */
+/** GitHub refuses 100 with checks and comments on a busy repo (resource limits), and 50 takes ~7 s of the 15 s an environment read gets. */
+const PR_LIMIT = '30'
+
+/** shortcut: the newest 30 PRs of the repo only; an older ticket's PR is missed. List cheap fields wider and read the matched PRs when a repo shows that. */
 export async function listPrs(cli: Cli, repo: string): Promise<TitledPr[]> {
-  const list = (await cli('gh', ['pr', 'list', '--repo', repo, '--state', 'all', '--limit', '100', '--json', LIST_FIELDS])) as ListedPr[]
+  const list = (await cli('gh', ['pr', 'list', '--repo', repo, '--state', 'all', '--limit', PR_LIMIT, '--json', LIST_FIELDS])) as ListedPr[]
   return list.map((p) => ({
     ...toPr({
       ...p,
