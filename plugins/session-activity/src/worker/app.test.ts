@@ -1030,3 +1030,23 @@ test('a poll after an epic\'s run is replaced shows the new run\'s lanes', async
   assert.notEqual(ticketOf(model).state, 'Needs you')
   await w.deactivate()
 })
+
+test('a Jira link added inside the GitHub wait gets no gh call from a status event', async () => {
+  const answers: Record<string, unknown> = jiraLinked()
+  const { w, cli } = await mount(answers)
+  const shop50 = { ...jiraLink, identifier: 'SHOP-50', jiraIdentifier: 'SHOP-50', url: 'https://example.atlassian.net/browse/SHOP-50' }
+  answers['orca worktree list'] = { ok: true, result: { worktrees: [{ path: '/w/shop', projectId: 'github:acme/shop', linkedIssue: null, linkedItems: [jiraLink, shop50] }] } }
+  const before = cli.calls.filter((c) => c[0] === 'gh' || c[1] === 'jira').length
+  await w.emit('agent.status.changed', { workspaceId: 'ws::/repo', paneKey: PANE, state: 'working', receivedAt: NOW })
+  assert.equal(cli.calls.filter((c) => c[0] === 'gh' || c[1] === 'jira').length, before)
+  await w.deactivate()
+})
+
+test('a removed Jira epic that a worktree still links gets no PR list on a refresh', async () => {
+  const { w, cli } = await mount(jiraLinked())
+  await w.request('epic.remove', { epicId: SHOP })
+  const before = cli.calls.filter((c) => c[1] === 'pr').length
+  await w.request('epics.refresh', {})
+  assert.equal(cli.calls.filter((c) => c[1] === 'pr').length, before)
+  await w.deactivate()
+})

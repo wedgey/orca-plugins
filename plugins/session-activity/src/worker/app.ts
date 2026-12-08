@@ -271,9 +271,9 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
           for (const j of l.jira) {
             if (j.url) jiraUrls.set(j.key, j.url)
             if (repo) jiraRepos.set(j.key, new Set([...(jiraRepos.get(j.key) ?? []), repo]))
-            // The PR list goes out beside the check, under GitHub's gate; a link known not to be an epic gets none.
+            // The PR list goes out beside the check, only when this refresh reads the epic: a known epic GitHub's gate lets through, or a link whose check is due.
             const known = linkCheck.get(j.key)
-            if (repo && (!known || known.epic) && ghDue(j.key, false, force)) void headsOf(reads, env, repo)
+            if (repo && visible(j.key) && (known?.epic ? ghDue(j.key, false, force) : due(j.key))) void headsOf(reads, env, repo)
             await check(j.key, async () => !!(await jiraOf(reads, env, j.key)))
           }
           if (!repo) continue

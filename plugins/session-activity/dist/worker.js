@@ -1201,7 +1201,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
             if (j.url) jiraUrls.set(j.key, j.url);
             if (repo) jiraRepos.set(j.key, /* @__PURE__ */ new Set([...jiraRepos.get(j.key) ?? [], repo]));
             const known = linkCheck.get(j.key);
-            if (repo && (!known || known.epic) && ghDue(j.key, false, force)) void headsOf(reads, env, repo);
+            if (repo && visible(j.key) && (known?.epic ? ghDue(j.key, false, force) : due(j.key))) void headsOf(reads, env, repo);
             await check(j.key, async () => !!await jiraOf(reads, env, j.key));
           }
           if (!repo) continue;
