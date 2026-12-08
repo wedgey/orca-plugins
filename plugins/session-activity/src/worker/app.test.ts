@@ -1204,10 +1204,7 @@ test('the sweep finds a new link on an untracked environment within 5 min, witho
   const readOther = () => cli.calls.slice(before).some((c) => envOf(c) === 'env_other' && c[1] === 'terminal')
   for (let i = 0; i < 200 && !readOther(); i++) await new Promise((r) => setTimeout(r, 10))
   assert.ok(readOther(), 'the find is read by a refresh at once')
-  // Its epic check waits for the GitHub back-off, as any new link does.
-  t += GITHUB_MS
-  await statusEvent(w)
-  assert.ok(((await w.request('epics.get', {})) as Model).epics.some((e) => e.id === 'SHOP-50'))
+  await postedWhen(w, (m) => m.epics.some((e) => e.id === 'SHOP-50'))
   assert.deepEqual(w.refusals, [])
   await w.deactivate()
 })
@@ -1222,6 +1219,24 @@ test('the first screen never waits on an untracked environment that does not ans
   assert.equal(model.epics.find((e) => e.id === EPIC)!.tickets.length, 4)
   // Only the sweep asks it: the worktree, run and terminal lists.
   assert.deepEqual(cli.calls.filter((c) => envOf(c) === 'env_dead').map((c) => c[1]).sort(), ['orchestration', 'terminal', 'worktree'])
+  await w.deactivate()
+})
+
+test('a find shows while another untracked environment hangs, and a forced Refresh never waits on that one', async () => {
+  const link50 = { ...jiraLink, identifier: 'SHOP-50', jiraIdentifier: 'SHOP-50', url: 'https://example.atlassian.net/browse/SHOP-50' }
+  const hangs = (value: (args: string[]) => unknown) => (args: string[]) => (envOf(args) === 'env_dead' ? new Promise(() => {}) : value(args))
+  const answers = jiraLinked({}, {
+    'orca worktree list': hangs((args) => ({ ok: true, result: { worktrees: envOf(args) === 'env_other' ? [{ path: '/w/shop2', projectId: 'github:acme/shop', linkedItems: [link50] }] : [] } })),
+    'orca orchestration run-list': hangs(() => noRuns),
+    'orca terminal list': hangs(() => fixture('orca-terminal-list.json'))
+  })
+  const { w, cli } = await mount(answers, { storage: { environments: ['env_dead', 'env_other'] } })
+  await postedWhen(w, (m) => m.epics.some((e) => e.id === 'SHOP-50'))
+  const dead = () => cli.calls.filter((c) => envOf(c) === 'env_dead').length
+  const before = dead()
+  const model = (await w.request('epics.refresh', {})) as Model
+  assert.ok(model.epics.some((e) => e.id === 'SHOP-50'))
+  assert.equal(dead(), before, 'the sweep still asking it starts no second ask')
   await w.deactivate()
 })
 

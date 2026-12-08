@@ -1240,7 +1240,12 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
         });
         if (holds && !stopped) {
           if (answered.has("worktrees")) sweptLinks.set(env, links);
-          if (answered.has("runs") && terminals) sweptRuns.set(env, terminals.then((t) => [all, t]));
+          if (answered.has("runs") && terminals) {
+            const both = terminals.then((t) => [all, t]);
+            both.catch(() => {
+            });
+            sweptRuns.set(env, both);
+          }
           discovered.add(env);
           void refresh();
         }

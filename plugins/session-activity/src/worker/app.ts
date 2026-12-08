@@ -328,7 +328,12 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
           // Each find is read at once, so a host that never answers does not hold up the others.
           if (holds && !stopped) {
             if (answered.has('worktrees')) sweptLinks.set(env, links)
-            if (answered.has('runs') && terminals) sweptRuns.set(env, terminals.then((t) => [all, t] as [typeof all, typeof t]))
+            if (answered.has('runs') && terminals) {
+              const both = terminals.then((t) => [all, t] as [typeof all, typeof t])
+              // Parked until a refresh takes it; a failure is that refresh's to report.
+              both.catch(() => {})
+              sweptRuns.set(env, both)
+            }
             discovered.add(env)
             void refresh()
           }
