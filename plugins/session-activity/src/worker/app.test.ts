@@ -976,6 +976,14 @@ test('a quick refresh logs no time', async () => {
   await w.deactivate()
 })
 
+test('first sight of a linked Jira epic reads it from Jira once: the link check\'s read is the epic\'s read', async () => {
+  const { w, cli, model } = await mount(jiraLinked())
+  assert.equal(model.epics.find((e) => e.id === SHOP)!.tickets.length, 3)
+  assert.equal(cli.calls.filter((c) => c[1] === 'jira' && c[2] === 'issue').length, 1)
+  assert.equal(cli.calls.filter((c) => c[1] === 'jira' && c[2] === 'search').length, 1)
+  await w.deactivate()
+})
+
 test('a status event inside the GitHub wait makes no gh or Jira call', async () => {
   const { w, cli } = await mount(jiraLinked())
   const before = cli.calls.filter((c) => c[0] === 'gh' || c[1] === 'jira').length

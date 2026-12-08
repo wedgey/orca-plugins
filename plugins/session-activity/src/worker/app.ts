@@ -7,7 +7,7 @@ import { appendActivity, diffActivity, type Snapshot } from './activity'
 import { buildEpic, currentAsks, laneOf, questionOf, type StoredEpic } from './build'
 import { CliError, type Cli } from './cli'
 import { CONTRACT } from './contract-copy'
-import { gitHub, listPrHeads, readPrs, type PrHead, type TaskManager, type TrackerEpic, type TrackerIssue } from './github'
+import { gitHub, listPrHeads, readPrs, type PrHead, type TaskManager, type TitledPr, type TrackerEpic, type TrackerIssue } from './github'
 import { isJiraKey, jiraEpic, parseJiraUrl, prMatches, withPrs } from './jira'
 import { notifier } from './notifications'
 import { locate, within, orca as orcaCli, readAgents, readLinks, readRun, readRuns, readTerminalList, type Location, type OrcaDispatch, type OrcaRunState, type OrcaWorker } from './orca'
@@ -44,6 +44,20 @@ type Session = { sessionId: string; workspaceId: string | null }
 type Deps = { cli: Cli; now: () => number; tm?: TaskManager; isHere?: (path: string) => boolean }
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
+
+/** One refresh's tracker reads by environment and target, so the steps that need the same answer share one read. */
+type Reads = { jira: Map<string, Promise<TrackerEpic | null>>; heads: Map<string, Promise<PrHead[]>>; prs: Map<string, Promise<TitledPr[]>> }
+const newReads = (): Reads => ({ jira: new Map(), heads: new Map(), prs: new Map() })
+/** Starts a read once per key; the catch where it starts keeps a read that nothing ends up awaiting from rejecting unhandled. */
+function shared<T>(m: Map<string, Promise<T>>, key: string, read: () => Promise<T>): Promise<T> {
+  let p = m.get(key)
+  if (!p) {
+    p = read()
+    p.catch(() => {})
+    m.set(key, p)
+  }
+  return p
+}
 
 export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere = existsSync }: Deps): { stop(): void } {
   const iso = () => new Date(now()).toISOString()
@@ -82,6 +96,9 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
   const cliFor = (environment: string | null | undefined): Cli =>
     environment ? (tool, args, options) => (tool === 'orca' ? cli(tool, [...args, '--environment', environment], options) : cli(tool, args, { ...options, environment })) : cli
   const tmFor = (environment: string | null | undefined): TaskManager => (environment ? gitHub(cliFor(environment)) : tm)
+  const viaEnv = <T>(env: string | null, p: Promise<T>) => (env ? within(READ_MS, p) : p)
+  const jiraOf = (reads: Reads, env: string | null, id: string) => shared(reads.jira, `${env}|${id}`, () => viaEnv(env, jiraEpic(cliFor(env), id)))
+  const headsOf = (reads: Reads, env: string | null, repo: string) => shared(reads.heads, `${env}|${repo}`, () => viaEnv(env, listPrHeads(cliFor(env), repo)))
   let model: Model = { epics: [], runs: [], lanes: { inUse: 0, cap: DEFAULT_CAP }, activity: [] }
   let posted = ''
   let stopped = false
@@ -195,13 +212,12 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
   }
 
   /** Every epic that a live worktree on any runtime links; a linked plain issue is not tracked. */
-  async function readLinked(force: boolean) {
+  async function readLinked(force: boolean, reads: Reads) {
     // The check shares the GitHub back-off, so a rate limit stops it too.
     const due = (id: string) => {
       const c = linkCheck.get(id)
       return !c?.epic && (force || (now() >= ghNext && now() >= (c?.next ?? 0)))
     }
-    const viaEnv = <T>(env: string | null, p: Promise<T>) => (env ? within(READ_MS, p) : p)
     const found = new Map<string, string | null>()
     await Promise.all(
       [null, ...environments].map(async (env) => {
@@ -240,7 +256,10 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
           for (const j of l.jira) {
             if (j.url) jiraUrls.set(j.key, j.url)
             if (repo) jiraRepos.set(j.key, new Set([...(jiraRepos.get(j.key) ?? []), repo]))
-            await check(j.key, async () => !!(await viaEnv(env, jiraEpic(cliFor(env), j.key))))
+            // The PR list goes out beside the check, under GitHub's gate; a link known not to be an epic gets none.
+            const known = linkCheck.get(j.key)
+            if (repo && (!known || known.epic) && ghDue(j.key, false, force)) void headsOf(reads, env, repo)
+            await check(j.key, async () => !!(await jiraOf(reads, env, j.key)))
           }
           if (!repo) continue
           for (const n of l.issues) {
@@ -259,27 +278,21 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
   }
 
   const ghKey = (id: string, issue: boolean) => (issue ? `issue:${id}` : id)
+  /** Whether this refresh reads an epic or issue from GitHub or Jira. An epic with a read error waits for the back-off too, or a rate limit on the first read is retried on every event. */
+  const ghDue = (id: string, issue: boolean, all: boolean) => all || now() >= ghNext || (!(issue ? issues : trackers).has(id) && !ghErrors.has(ghKey(id, issue)))
 
-  async function readGitHub(items: { id: string; issue: boolean }[], all: boolean) {
+  async function readGitHub(items: { id: string; issue: boolean }[], all: boolean, reads: Reads) {
     const t = now()
-    // An epic with a read error waits for the back-off too, or a rate limit on the first read is retried on every event.
-    if (!all && t < ghNext) items = items.filter(({ id, issue }) => !(issue ? issues : trackers).has(id) && !ghErrors.has(ghKey(id, issue)))
+    items = items.filter(({ id, issue }) => ghDue(id, issue, all))
     if (!items.length) return
     let rateLimited = false
-    /** One `gh pr list` per environment and repo per read, shared by the Jira epics there. */
-    const prLists = new Map<string, Promise<PrHead[]>>()
-    const headsOf = (env: string | null, repo: string) => {
-      const k = `${env}|${repo}`
-      if (!prLists.has(k)) prLists.set(k, env ? within(READ_MS, listPrHeads(cliFor(env), repo)) : listPrHeads(cli, repo))
-      return prLists.get(k)!
-    }
     await Promise.all(
       items.map(async ({ id, issue }) => {
         try {
           const env = runs.get(id)?.environment ?? (issue ? storedRuns : stored)[id]?.environment ?? (issue || runs.has(id) ? null : linked.get(id))
           const read = <T>(p: (t: TaskManager) => Promise<T>) => (env ? within(READ_MS, p(tmFor(env))) : p(tm))
           if (issue) issues.set(id, { issue: await read((t) => t.issue(id)), at: iso() })
-          else if (isJiraKey(id)) trackers.set(id, { epic: await readJira(id, env ?? null, headsOf), at: iso() })
+          else if (isJiraKey(id)) trackers.set(id, { epic: await readJira(id, env ?? null, reads), at: iso() })
           else trackers.set(id, { epic: await read((t) => t.epic(id)), at: iso() })
           ghErrors.delete(ghKey(id, issue))
         } catch (e) {
@@ -300,17 +313,20 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
    * A Jira epic with its tickets' PRs, all or nothing: a read without its PRs would log them as new once they came back.
    * shortcut: the repos come from the worktrees that link the epic, so an epic known only from a run objective shows no PRs; read the run's worktree repo when that shows.
    */
-  async function readJira(id: string, env: string | null, headsOf: (env: string | null, repo: string) => Promise<PrHead[]>): Promise<TrackerEpic> {
-    const epic = await (env ? within(READ_MS, jiraEpic(cliFor(env), id)) : jiraEpic(cli, id)).catch((e: unknown) => {
+  async function readJira(id: string, env: string | null, reads: Reads): Promise<TrackerEpic> {
+    const repos = [...(jiraRepos.get(id) ?? [])]
+    // The PR lists do not need the epic, so they go out beside it.
+    for (const repo of repos) void headsOf(reads, env, repo)
+    const epic = await jiraOf(reads, env, id).catch((e: unknown) => {
       throw Object.assign(e instanceof Error ? e : new Error(String(e)), { source: 'jira' })
     })
     if (!epic) throw Object.assign(new Error(`${id} is not a Jira epic`), { source: 'jira' })
     const prs = await Promise.all(
-      [...(jiraRepos.get(id) ?? [])].map(async (repo) => {
+      repos.map(async (repo) => {
         // Only the PRs that name a ticket get their checks and reviews read.
-        const mine = (await headsOf(env, repo)).filter((h) => epic.tickets.some((t) => prMatches(t.id, h)))
+        const mine = (await headsOf(reads, env, repo)).filter((h) => epic.tickets.some((t) => prMatches(t.id, h)))
         if (!mine.length) return []
-        return env ? within(READ_MS, readPrs(cliFor(env), repo, mine)) : readPrs(cli, repo, mine)
+        return viaEnv(env, readPrs(cliFor(env), repo, mine))
       })
     )
     return withPrs(epic, prs.flat())
@@ -319,6 +335,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
   async function tick(forceGh: boolean) {
     try {
       await loaded
+      const reads = newReads()
       const began = now()
       const timed = async (go: () => Promise<void>) => {
         const t = now()
@@ -333,13 +350,13 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
           await readOrca()
           await adoptTasks()
         }),
-        timed(() => readLinked(forceGh))
+        timed(() => readLinked(forceGh, reads))
       ])
       const kinds = [...runs].map(([id, s]) => [id, s.kind] as const)
       const ids = [...new Set([...kinds.filter(([, k]) => !k).map(([id]) => id), ...Object.keys(stored), ...linked.keys()])].filter(visible)
       const runIds = [...new Set([...kinds.filter(([, k]) => k).map(([id]) => id), ...Object.keys(storedRuns)])].filter(visibleRun)
       const isIssue = (id: string) => (runs.get(id)?.kind ?? (id.startsWith('task:') ? 'task' : 'issue')) === 'issue'
-      const ghMs = await timed(() => readGitHub([...ids.map((id) => ({ id, issue: false })), ...runIds.filter(isIssue).map((id) => ({ id, issue: true }))], forceGh))
+      const ghMs = await timed(() => readGitHub([...ids.map((id) => ({ id, issue: false })), ...runIds.filter(isIssue).map((id) => ({ id, issue: true }))], forceGh, reads))
       const total = now() - began
       if (total > SLOW_TICK_MS) orca.log(`slow refresh ${total} ms: orca ${locateMs + orcaMs} ms, links ${linksMs} ms, github/jira ${ghMs} ms`)
       const cap = await laneCap()
