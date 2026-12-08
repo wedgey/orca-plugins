@@ -996,6 +996,7 @@ var MAX_POLL_MS = 48e4;
 var READ_MS = 15e3;
 var LINK_RECHECK_MS = 5 * 6e4;
 var PROBE_MS2 = 5e3;
+var SLOW_TICK_MS = 5e3;
 var DEFAULT_CAP = 3;
 var MAX_SESSIONS = 100;
 var START_GRACE_MS = 10 * 6e4;
@@ -1243,14 +1244,24 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
   async function tick(forceGh) {
     try {
       await loaded;
-      await readOrca();
-      await adoptTasks();
-      await readLinked(forceGh);
+      const began = now();
+      const timed = async (go) => {
+        const t = now();
+        await go();
+        return now() - t;
+      };
+      const orcaMs = await timed(async () => {
+        await readOrca();
+        await adoptTasks();
+      });
+      const linksMs = await timed(() => readLinked(forceGh));
       const kinds = [...runs].map(([id, s]) => [id, s.kind]);
       const ids = [.../* @__PURE__ */ new Set([...kinds.filter(([, k]) => !k).map(([id]) => id), ...Object.keys(stored), ...linked.keys()])].filter(visible);
       const runIds = [.../* @__PURE__ */ new Set([...kinds.filter(([, k]) => k).map(([id]) => id), ...Object.keys(storedRuns)])].filter(visibleRun);
       const isIssue = (id) => (runs.get(id)?.kind ?? (id.startsWith("task:") ? "task" : "issue")) === "issue";
-      await readGitHub([...ids.map((id) => ({ id, issue: false })), ...runIds.filter(isIssue).map((id) => ({ id, issue: true }))], forceGh);
+      const ghMs = await timed(() => readGitHub([...ids.map((id) => ({ id, issue: false })), ...runIds.filter(isIssue).map((id) => ({ id, issue: true }))], forceGh));
+      const total = now() - began;
+      if (total > SLOW_TICK_MS) orca2.log(`slow refresh ${total} ms: orca ${orcaMs} ms, links ${linksMs} ms, github/jira ${ghMs} ms`);
       const cap = await laneCap();
       const sessionKeys = new Set(Object.keys(sessions));
       const epicRun = (id) => runs.get(id)?.kind ? null : runs.get(id) ?? null;

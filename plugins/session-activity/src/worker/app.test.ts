@@ -43,12 +43,12 @@ const throws = (e: Error) => () => {
   throw e
 }
 
-async function mount(answers: Record<string, unknown> = recorded(), host: Parameters<typeof mockHost>[0] = {}) {
+async function mount(answers: Record<string, unknown> = recorded(), host: Parameters<typeof mockHost>[0] = {}, now = () => NOW) {
   const cli = fakeCli(answers)
   let app: { stop(): void } | undefined
   const module = {
     default: (orca: Parameters<typeof start>[0]) => {
-      app = start(orca, { cli, now: () => NOW, isHere: (path) => path.startsWith('/repo/') })
+      app = start(orca, { cli, now, isHere: (path) => path.startsWith('/repo/') })
     },
     deactivate: () => app?.stop()
   }
@@ -960,5 +960,65 @@ test('a Jira link in a run objective that is not an epic shows its key and link,
   assert.equal(epic.source.kind, 'jira')
   assert.equal(epic.url, SHOP_URL)
   assert.deepEqual(epic.readError, { source: 'jira', message: 'SHOP-40 is not a Jira epic' })
+  await w.deactivate()
+})
+
+test('a refresh slower than 5 s logs the time of each phase', async () => {
+  let t = NOW
+  const { w } = await mount(jiraLinked(), {}, () => (t += 1_000))
+  assert.ok(w.logs.some((l) => /^slow refresh \d+ ms: orca \d+ ms, links \d+ ms, github\/jira \d+ ms$/.test(l)), w.logs.join('\n'))
+  await w.deactivate()
+})
+
+test('a quick refresh logs no time', async () => {
+  const { w } = await mount(jiraLinked())
+  assert.ok(!w.logs.some((l) => l.startsWith('slow refresh')))
+  await w.deactivate()
+})
+
+test('a status event inside the GitHub wait makes no gh or Jira call', async () => {
+  const { w, cli } = await mount(jiraLinked())
+  const before = cli.calls.filter((c) => c[0] === 'gh' || c[1] === 'jira').length
+  await w.emit('agent.status.changed', { workspaceId: 'ws::/repo', paneKey: PANE, state: 'working', receivedAt: NOW })
+  await w.emit('agent.status.changed', { workspaceId: 'ws::/repo', paneKey: PANE, state: 'waiting', receivedAt: NOW })
+  assert.equal(cli.calls.filter((c) => c[0] === 'gh' || c[1] === 'jira').length, before)
+  await w.deactivate()
+})
+
+test('a poll gives a PR to the ticket its current title names, when the matched PRs stay the same', async () => {
+  const answers: Record<string, unknown> = jiraLinked()
+  const { w } = await mount(answers)
+  answers['gh pr list'] = fixture('gh-pr-list.json').map((p: { number: number; title: string }) => (p.number === 70 ? { ...p, title: 'SHOP-42: tax model' } : p))
+  const model = (await w.request('epics.refresh', {})) as Model
+  const prsOf = (id: string) => model.epics.find((e) => e.id === SHOP)!.tickets.find((t) => t.id === id)!.prs.map((p) => p.number)
+  assert.deepEqual(prsOf('SHOP-41'), [71])
+  assert.deepEqual(prsOf('SHOP-42'), [70])
+  await w.deactivate()
+})
+
+test('a poll reads the checks of a PR that newly names a ticket', async () => {
+  const answers: Record<string, unknown> = jiraLinked()
+  const { w, cli } = await mount(answers)
+  const p72 = { ...fixture('gh-prs-by-number.json').data.repository.p70, number: 72, url: 'https://github.com/acme/shop/pull/72', headRefName: 'feat/shop-42-tax' }
+  answers['gh pr list'] = [{ number: 72, title: 'Tax line', headRefName: 'feat/shop-42-tax', createdAt: '2026-12-08T11:00:00Z' }, ...fixture('gh-pr-list.json')]
+  answers[PRS] = (args: string[]) => {
+    const all = { ...fixture('gh-prs-by-number.json').data.repository, p72 }
+    return { data: { repository: Object.fromEntries((args[3].match(/p\d+(?=: pullRequest)/g) ?? []).map((k) => [k, all[k]])) } }
+  }
+  const model = (await w.request('epics.refresh', {})) as Model
+  assert.deepEqual(model.epics.find((e) => e.id === SHOP)!.tickets.find((t) => t.id === 'SHOP-42')!.prs.map((p) => p.number), [72])
+  assert.ok(cli.calls.some((c) => c[2] === 'graphql' && c[4].includes('p72: pullRequest')))
+  await w.deactivate()
+})
+
+test('a poll after an epic\'s run is replaced shows the new run\'s lanes', async () => {
+  const answers: Record<string, unknown> = recorded()
+  const { w } = await mount(answers)
+  const runs = fixture('orca-run-list-full.json')
+  runs.result.runs = [{ ...runs.result.runs[0], id: 'run_new', objective: `${EPIC_URL} Handwritten epic`, created_at: '2026-12-07T01:00:00Z' }]
+  answers['orca orchestration run-list'] = runs
+  answers['orca orchestration task-list'] = (args: string[]) => (args.includes('run_new') ? { ok: true, result: { tasks: [] } } : recorded()['orca orchestration task-list'])
+  const model = (await w.request('epics.refresh', {})) as Model
+  assert.notEqual(ticketOf(model).state, 'Needs you')
   await w.deactivate()
 })

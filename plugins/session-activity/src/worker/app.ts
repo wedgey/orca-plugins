@@ -22,6 +22,8 @@ const READ_MS = 15_000
 /** How often a linked issue that is not an epic is asked again, in case it gains sub-issues. */
 const LINK_RECHECK_MS = 5 * 60_000
 const PROBE_MS = 5_000
+/** A refresh slower than this logs each phase's time, which `orca plugin logs` shows. */
+const SLOW_TICK_MS = 5_000
 export const DEFAULT_CAP = 3
 const MAX_SESSIONS = 100
 /** How long a start without a run yet counts as running, so a second press does not launch twice. */
@@ -318,14 +320,24 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
   async function tick(forceGh: boolean) {
     try {
       await loaded
-      await readOrca()
-      await adoptTasks()
-      await readLinked(forceGh)
+      const began = now()
+      const timed = async (go: () => Promise<void>) => {
+        const t = now()
+        await go()
+        return now() - t
+      }
+      const orcaMs = await timed(async () => {
+        await readOrca()
+        await adoptTasks()
+      })
+      const linksMs = await timed(() => readLinked(forceGh))
       const kinds = [...runs].map(([id, s]) => [id, s.kind] as const)
       const ids = [...new Set([...kinds.filter(([, k]) => !k).map(([id]) => id), ...Object.keys(stored), ...linked.keys()])].filter(visible)
       const runIds = [...new Set([...kinds.filter(([, k]) => k).map(([id]) => id), ...Object.keys(storedRuns)])].filter(visibleRun)
       const isIssue = (id: string) => (runs.get(id)?.kind ?? (id.startsWith('task:') ? 'task' : 'issue')) === 'issue'
-      await readGitHub([...ids.map((id) => ({ id, issue: false })), ...runIds.filter(isIssue).map((id) => ({ id, issue: true }))], forceGh)
+      const ghMs = await timed(() => readGitHub([...ids.map((id) => ({ id, issue: false })), ...runIds.filter(isIssue).map((id) => ({ id, issue: true }))], forceGh))
+      const total = now() - began
+      if (total > SLOW_TICK_MS) orca.log(`slow refresh ${total} ms: orca ${orcaMs} ms, links ${linksMs} ms, github/jira ${ghMs} ms`)
       const cap = await laneCap()
       const sessionKeys = new Set(Object.keys(sessions))
       const epicRun = (id: string) => (runs.get(id)?.kind ? null : (runs.get(id) ?? null))
