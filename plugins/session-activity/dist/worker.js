@@ -269,17 +269,19 @@ async function readRun(cli, run2, terminals, cache) {
     terminal: x.terminal ?? null
   }));
   const keyOf = (x) => x.dispatchId + (x.live ? "" : ":final");
-  const dispatches = {};
-  for (const x of workers) {
-    let d = cache.get(keyOf(x));
-    if (!d) {
-      const show = await orca(cli, ["orchestration", "worker-show", "--dispatch", x.dispatchId, "--full"]);
-      d = dispatchOf(show);
-      const status = show?.dispatch?.status;
-      if (x.live || status !== "dispatched" && (status !== "failed" || d.failure)) cache.set(keyOf(x), d);
-    }
-    dispatches[x.dispatchId] = d;
-  }
+  const read = await Promise.all(
+    workers.map(async (x) => {
+      let d = cache.get(keyOf(x));
+      if (!d) {
+        const show = await orca(cli, ["orchestration", "worker-show", "--dispatch", x.dispatchId, "--full"]);
+        d = dispatchOf(show);
+        const status = show?.dispatch?.status;
+        if (x.live || status !== "dispatched" && (status !== "failed" || d.failure)) cache.set(keyOf(x), d);
+      }
+      return [x.dispatchId, d];
+    })
+  );
+  const dispatches = Object.fromEntries(read);
   return {
     run: run2,
     tasks: t.tasks.map((x) => ({
@@ -1088,8 +1090,6 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
   const visibleRun = visibleIn(() => storedRuns);
   async function readOrca() {
     try {
-      await within(2 * PROBE_MS2, locateFocus()).catch(() => {
-      });
       const runtimes = [null, ...environments];
       const read = await Promise.all(
         runtimes.map((env) => (env ? within(READ_MS, readRuntime(env)) : readRuntime(env)).then((states) => ({ env, states }), (e) => ({ env, error: e })))
@@ -1250,18 +1250,22 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
         await go();
         return now() - t;
       };
-      const orcaMs = await timed(async () => {
-        await readOrca();
-        await adoptTasks();
-      });
-      const linksMs = await timed(() => readLinked(forceGh));
+      const locateMs = await timed(() => within(2 * PROBE_MS2, locateFocus()).catch(() => {
+      }));
+      const [orcaMs, linksMs] = await Promise.all([
+        timed(async () => {
+          await readOrca();
+          await adoptTasks();
+        }),
+        timed(() => readLinked(forceGh))
+      ]);
       const kinds = [...runs].map(([id, s]) => [id, s.kind]);
       const ids = [.../* @__PURE__ */ new Set([...kinds.filter(([, k]) => !k).map(([id]) => id), ...Object.keys(stored), ...linked.keys()])].filter(visible);
       const runIds = [.../* @__PURE__ */ new Set([...kinds.filter(([, k]) => k).map(([id]) => id), ...Object.keys(storedRuns)])].filter(visibleRun);
       const isIssue = (id) => (runs.get(id)?.kind ?? (id.startsWith("task:") ? "task" : "issue")) === "issue";
       const ghMs = await timed(() => readGitHub([...ids.map((id) => ({ id, issue: false })), ...runIds.filter(isIssue).map((id) => ({ id, issue: true }))], forceGh));
       const total = now() - began;
-      if (total > SLOW_TICK_MS) orca2.log(`slow refresh ${total} ms: orca ${orcaMs} ms, links ${linksMs} ms, github/jira ${ghMs} ms`);
+      if (total > SLOW_TICK_MS) orca2.log(`slow refresh ${total} ms: orca ${locateMs + orcaMs} ms, links ${linksMs} ms, github/jira ${ghMs} ms`);
       const cap = await laneCap();
       const sessionKeys = new Set(Object.keys(sessions));
       const epicRun = (id) => runs.get(id)?.kind ? null : runs.get(id) ?? null;

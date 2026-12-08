@@ -163,18 +163,20 @@ export async function readRun(cli: Cli, run: OrcaRun, terminals: Record<string, 
     terminal: x.terminal ?? null
   }))
   const keyOf = (x: OrcaWorker) => x.dispatchId + (x.live ? '' : ':final')
-  const dispatches: Record<string, OrcaDispatch> = {}
-  for (const x of workers) {
-    let d = cache.get(keyOf(x))
-    if (!d) {
-      const show = await orca(cli, ['orchestration', 'worker-show', '--dispatch', x.dispatchId, '--full'])
-      d = dispatchOf(show)
-      const status = show?.dispatch?.status
-      // A stopped lane's dispatch can lag its worker; keep its read only once it has settled with its failure.
-      if (x.live || (status !== 'dispatched' && (status !== 'failed' || d.failure))) cache.set(keyOf(x), d)
-    }
-    dispatches[x.dispatchId] = d
-  }
+  const read = await Promise.all(
+    workers.map(async (x) => {
+      let d = cache.get(keyOf(x))
+      if (!d) {
+        const show = await orca(cli, ['orchestration', 'worker-show', '--dispatch', x.dispatchId, '--full'])
+        d = dispatchOf(show)
+        const status = show?.dispatch?.status
+        // A stopped lane's dispatch can lag its worker; keep its read only once it has settled with its failure.
+        if (x.live || (status !== 'dispatched' && (status !== 'failed' || d.failure))) cache.set(keyOf(x), d)
+      }
+      return [x.dispatchId, d] as const
+    })
+  )
+  const dispatches: Record<string, OrcaDispatch> = Object.fromEntries(read)
   return {
     run,
     tasks: (t.tasks as any[]).map((x) => ({

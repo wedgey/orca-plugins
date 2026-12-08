@@ -143,7 +143,6 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
 
   async function readOrca() {
     try {
-      await within(2 * PROBE_MS, locateFocus()).catch(() => {})
       const runtimes = [null, ...environments]
       const read = await Promise.all(
         runtimes.map((env) => (env ? within(READ_MS, readRuntime(env)) : readRuntime(env)).then((states) => ({ env, states }), (e: unknown) => ({ env, error: e })))
@@ -326,18 +325,23 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
         await go()
         return now() - t
       }
-      const orcaMs = await timed(async () => {
-        await readOrca()
-        await adoptTasks()
-      })
-      const linksMs = await timed(() => readLinked(forceGh))
+      // First: it can add the environment both reads below go through.
+      const locateMs = await timed(() => within(2 * PROBE_MS, locateFocus()).catch(() => {}))
+      // Independent: the links never read the runs.
+      const [orcaMs, linksMs] = await Promise.all([
+        timed(async () => {
+          await readOrca()
+          await adoptTasks()
+        }),
+        timed(() => readLinked(forceGh))
+      ])
       const kinds = [...runs].map(([id, s]) => [id, s.kind] as const)
       const ids = [...new Set([...kinds.filter(([, k]) => !k).map(([id]) => id), ...Object.keys(stored), ...linked.keys()])].filter(visible)
       const runIds = [...new Set([...kinds.filter(([, k]) => k).map(([id]) => id), ...Object.keys(storedRuns)])].filter(visibleRun)
       const isIssue = (id: string) => (runs.get(id)?.kind ?? (id.startsWith('task:') ? 'task' : 'issue')) === 'issue'
       const ghMs = await timed(() => readGitHub([...ids.map((id) => ({ id, issue: false })), ...runIds.filter(isIssue).map((id) => ({ id, issue: true }))], forceGh))
       const total = now() - began
-      if (total > SLOW_TICK_MS) orca.log(`slow refresh ${total} ms: orca ${orcaMs} ms, links ${linksMs} ms, github/jira ${ghMs} ms`)
+      if (total > SLOW_TICK_MS) orca.log(`slow refresh ${total} ms: orca ${locateMs + orcaMs} ms, links ${linksMs} ms, github/jira ${ghMs} ms`)
       const cap = await laneCap()
       const sessionKeys = new Set(Object.keys(sessions))
       const epicRun = (id: string) => (runs.get(id)?.kind ? null : (runs.get(id) ?? null))
