@@ -1172,8 +1172,9 @@ test('the sweep finds a new link on an untracked environment within 5 min, witho
   assert.ok(!cli.calls.slice(before).some((c) => envOf(c) === 'env_other'), 'no sweep before 5 min')
   t += SWEEP_MS
   await statusEvent(w)
-  await new Promise((r) => setTimeout(r, 50))
-  assert.ok(cli.calls.slice(before).some((c) => envOf(c) === 'env_other' && c[1] === 'terminal'), 'the find is read by a refresh at once')
+  const readOther = () => cli.calls.slice(before).some((c) => envOf(c) === 'env_other' && c[1] === 'terminal')
+  for (let i = 0; i < 200 && !readOther(); i++) await new Promise((r) => setTimeout(r, 10))
+  assert.ok(readOther(), 'the find is read by a refresh at once')
   // Its epic check waits for the GitHub back-off, as any new link does.
   t += GITHUB_MS
   await statusEvent(w)
@@ -1194,5 +1195,43 @@ test('focusing a workspace on an untracked environment reads that environment at
   await statusEvent(w)
   assert.ok(cli.calls.slice(before).some((c) => envOf(c) === 'env_dev' && c[2] === 'run-list'))
   assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+test('an environment whose only link is a plain GitHub issue is not read on a refresh', async () => {
+  const plain = { data: { repository: { issue: { ...fixture('gh-epic-handwritten.json').data.repository.issue, subIssues: { nodes: [] } } } } }
+  const answers = jiraLinked({}, {
+    ...shopIn('env_dev'),
+    'orca worktree list': (args: string[]) => ({ ok: true, result: { worktrees: envOf(args) === 'env_dev' ? [{ path: '/w/shop', projectId: 'github:acme/shop', linkedItems: [jiraLink] }] : envOf(args) === 'env_other' ? [{ path: '/w/app', projectId: 'github:acme/app', linkedIssue: 5 }] : [] } }),
+    'gh api graphql': plain
+  })
+  const { w, cli } = await mount(answers, { storage: { environments: ['env_dev', 'env_other'] } })
+  const before = cli.calls.length
+  await statusEvent(w)
+  assert.ok(!cli.calls.slice(before).some((c) => envOf(c) === 'env_other'))
+  await w.deactivate()
+})
+
+test('an epic whose environment cannot be reached keeps its tickets and gets no Jira or gh read through it', async () => {
+  let t = NOW
+  let up = true
+  const answers = jiraLinked({}, shopIn('env_x'))
+  const dead = { ok: false, error: { message: 'Could not connect to the remote Orca runtime at ws://127.0.0.1:4000: the host did not answer' } }
+  const list = answers['orca worktree list'] as unknown as (args: string[]) => unknown
+  const { w, cli } = await mount(
+    { ...answers, 'orca worktree list': (args: string[]) => (!up && envOf(args) === 'env_x' ? dead : list(args)), 'orca orchestration run-list': (args: string[]) => (!up && envOf(args) === 'env_x' ? dead : noRuns) },
+    { storage: { environments: ['env_x'] } },
+    () => t
+  )
+  up = false
+  t += GITHUB_MS
+  // This refresh's early reads go out before it learns the runtime is down.
+  await w.request('epics.refresh', {})
+  const before = cli.calls.length
+  t += GITHUB_MS
+  await w.request('epics.refresh', {})
+  const tracker = cli.calls.map((c, i) => [c, cli.via[i]] as const).slice(before).filter(([c, via]) => (c[1] === 'jira' && envOf(c) === 'env_x') || (c[0] === 'gh' && via === 'env_x'))
+  assert.deepEqual(tracker, [])
+  assert.equal(((await w.request('epics.get', {})) as Model).epics.find((e) => e.id === SHOP)!.tickets.length, 3)
   await w.deactivate()
 })

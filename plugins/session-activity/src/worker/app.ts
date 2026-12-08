@@ -122,8 +122,17 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
   let focusEnv: string | null = null
   /** Environments a sweep found holding a link or run; read by the next refresh, which then tracks what they hold. */
   const discovered = new Set<string>()
-  /** Environments whose last worktree list had a linked worktree, epic or not yet checked. */
+  /** Environments whose last worktree list linked an epic, or a link not yet known to be a plain issue. */
   const linking = new Set<string>()
+  const mayBeEpic = (id: string) => {
+    const c = linkCheck.get(id)
+    return !c || c.epic || !!c.error
+  }
+  /** A worktree's links that may be epics: its Jira keys, and its GitHub issues once its repo is known. */
+  const linkIds = (l: { jira: { key: string }[]; issues: number[] }, repo: string | null | undefined) => [
+    ...l.jira.map((j) => j.key),
+    ...(repo ? l.issues.map((n) => tm.parse(`${repo}#${n}`)?.id).filter((id): id is string => !!id) : [])
+  ]
   let sweepNext = 0
   /** The saved environments a normal refresh reads: those holding a shown epic, run or link, the focused one, and the sweep's finds. */
   const tracked = (): string[] => {
@@ -255,7 +264,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     for (const r of all) {
       const named = runOfObjective(r.objective, r.id, tm.parse)
       // An objective that names no epic may still be one by its lanes' worktrees.
-      const id = idOf(r) ?? lineage.get(`${environment}|${r.id}`)
+      const id = named ? named.id : (idOf(r) ?? lineage.get(`${environment}|${r.id}`))
       if (id && (!newest.has(id) || newest.get(id)!.run.createdAt < r.createdAt)) newest.set(id, { run: r, kind: named?.kind })
     }
     for (const [id, n] of newest) if (removedBefore(id, n)) newest.delete(id)
@@ -286,11 +295,16 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
         .filter((env) => !known.has(env))
         .map(async (env) => {
           const c = cliFor(env)
-          const [links, all] = await Promise.all([
-            skipped('worktrees', env) ? [] : within(READ_MS, readLinks(c)).catch((e: unknown) => (failed('worktrees', env, e), [])),
-            skipped('runs', env) ? [] : within(READ_MS, readRuns(c)).catch((e: unknown) => (failed('runs', env, e), []))
-          ])
-          return links.length || all.some((r) => idOf(r)) ? env : null
+          const read = <T>(what: 'runs' | 'worktrees', p: () => Promise<T[]>): Promise<T[]> =>
+            skipped(what, env)
+              ? Promise.resolve([])
+              : within(READ_MS, p()).then(
+                  (x) => (backoff.delete(`${what}|${env}`), x),
+                  (e: unknown) => (failed(what, env, e), [])
+                )
+          const [links, all] = await Promise.all([read('worktrees', () => readLinks(c)), read('runs', () => readRuns(c))])
+          // A worktree that links a known plain issue holds nothing to show, or the host would be read on every refresh.
+          return links.some((l) => linkIds(l, l.projectId && tm.repoOfProject(l.projectId)).some(mayBeEpic)) || all.some((r) => idOf(r)) ? env : null
         })
     )
     for (const env of finds) if (env) discovered.add(env)
@@ -312,6 +326,8 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
       return !c?.epic && (force || (now() >= ghNext && now() >= (c?.next ?? 0)))
     }
     const found = new Map<string, string | null>()
+    /** Per runtime read, whether it holds a link that may be an epic. */
+    const held = new Map<string | null, boolean>()
     for (const [id, e] of linked) if (e && !envs.includes(e)) found.set(id, e)
     await Promise.all(
       [null, ...envs].map(async (env) => {
@@ -329,7 +345,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
         }
         linkErrors.delete(env)
         backoff.delete(`worktrees|${env}`)
-        if (env) links.length ? linking.add(env) : linking.delete(env)
+        held.set(env, false)
         /** Asks once per due check whether a link is an epic. */
         const check = async (id: string, isEpic: () => Promise<boolean>) => {
           if (due(id)) {
@@ -359,7 +375,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
             if (repo && visible(j.key) && (known?.epic ? ghDue(j.key, false, force) : due(j.key))) void headsOf(reads, env, repo)
             await check(j.key, async () => !!(await jiraOf(reads, env, j.key)))
           }
-          const ids = repo ? l.issues.map((n) => tm.parse(`${repo}#${n}`)?.id).filter((id): id is string => !!id) : []
+          const ids = linkIds({ jira: [], issues: l.issues }, repo)
           for (const id of ids) {
             await check(id, async () => {
               const epic = await viaEnv(env, tmFor(env).epic(id))
@@ -367,6 +383,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
               return epic.tickets.length > 0
             })
           }
+          if (linkIds(l, repo).some(mayBeEpic)) held.set(env, true)
           const epic = [...l.jira.map((j) => j.key), ...ids].find((id) => linkCheck.get(id)?.epic)
           for (const run of epic ? l.runs : []) {
             tied ||= lineage.get(`${env}|${run}`) !== epic
@@ -375,6 +392,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
         }
       })
     )
+    for (const [env, holds] of held) if (env) holds ? linking.add(env) : linking.delete(env)
     linked = found
     return tied
   }

@@ -1071,6 +1071,14 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
   let focusEnv = null;
   const discovered = /* @__PURE__ */ new Set();
   const linking = /* @__PURE__ */ new Set();
+  const mayBeEpic = (id) => {
+    const c = linkCheck.get(id);
+    return !c || c.epic || !!c.error;
+  };
+  const linkIds = (l, repo) => [
+    ...l.jira.map((j) => j.key),
+    ...repo ? l.issues.map((n) => tm.parse(`${repo}#${n}`)?.id).filter((id) => !!id) : []
+  ];
   let sweepNext = 0;
   const tracked = () => {
     const held = /* @__PURE__ */ new Set([focusEnv, ...discovered, ...linking, ...linked.values(), ...[...runs.values()].map((s) => s.environment)]);
@@ -1183,7 +1191,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
     const newest = /* @__PURE__ */ new Map();
     for (const r of all) {
       const named = runOfObjective(r.objective, r.id, tm.parse);
-      const id = idOf(r) ?? lineage.get(`${environment}|${r.id}`);
+      const id = named ? named.id : idOf(r) ?? lineage.get(`${environment}|${r.id}`);
       if (id && (!newest.has(id) || newest.get(id).run.createdAt < r.createdAt)) newest.set(id, { run: r, kind: named?.kind });
     }
     for (const [id, n] of newest) if (removedBefore(id, n)) newest.delete(id);
@@ -1207,11 +1215,12 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
     const finds = await Promise.all(
       environments.filter((env) => !known.has(env)).map(async (env) => {
         const c = cliFor(env);
-        const [links, all] = await Promise.all([
-          skipped("worktrees", env) ? [] : within(READ_MS, readLinks(c)).catch((e) => (failed("worktrees", env, e), [])),
-          skipped("runs", env) ? [] : within(READ_MS, readRuns(c)).catch((e) => (failed("runs", env, e), []))
-        ]);
-        return links.length || all.some((r) => idOf(r)) ? env : null;
+        const read = (what, p) => skipped(what, env) ? Promise.resolve([]) : within(READ_MS, p()).then(
+          (x) => (backoff.delete(`${what}|${env}`), x),
+          (e) => (failed(what, env, e), [])
+        );
+        const [links, all] = await Promise.all([read("worktrees", () => readLinks(c)), read("runs", () => readRuns(c))]);
+        return links.some((l) => linkIds(l, l.projectId && tm.repoOfProject(l.projectId)).some(mayBeEpic)) || all.some((r) => idOf(r)) ? env : null;
       })
     );
     for (const env of finds) if (env) discovered.add(env);
@@ -1229,6 +1238,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
       return !c?.epic && (force || now() >= ghNext && now() >= (c?.next ?? 0));
     };
     const found = /* @__PURE__ */ new Map();
+    const held = /* @__PURE__ */ new Map();
     for (const [id, e] of linked) if (e && !envs.includes(e)) found.set(id, e);
     await Promise.all(
       [null, ...envs].map(async (env) => {
@@ -1243,7 +1253,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
         }
         linkErrors.delete(env);
         backoff.delete(`worktrees|${env}`);
-        if (env) links.length ? linking.add(env) : linking.delete(env);
+        held.set(env, false);
         const check = async (id, isEpic) => {
           if (due(id)) {
             try {
@@ -1270,7 +1280,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
             if (repo && visible(j.key) && (known?.epic ? ghDue(j.key, false, force) : due(j.key))) void headsOf(reads, env, repo);
             await check(j.key, async () => !!await jiraOf(reads, env, j.key));
           }
-          const ids = repo ? l.issues.map((n) => tm.parse(`${repo}#${n}`)?.id).filter((id) => !!id) : [];
+          const ids = linkIds({ jira: [], issues: l.issues }, repo);
           for (const id of ids) {
             await check(id, async () => {
               const epic2 = await viaEnv(env, tmFor(env).epic(id));
@@ -1278,6 +1288,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
               return epic2.tickets.length > 0;
             });
           }
+          if (linkIds(l, repo).some(mayBeEpic)) held.set(env, true);
           const epic = [...l.jira.map((j) => j.key), ...ids].find((id) => linkCheck.get(id)?.epic);
           for (const run2 of epic ? l.runs : []) {
             tied ||= lineage.get(`${env}|${run2}`) !== epic;
@@ -1286,6 +1297,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
         }
       })
     );
+    for (const [env, holds] of held) if (env) holds ? linking.add(env) : linking.delete(env);
     linked = found;
     return tied;
   }
