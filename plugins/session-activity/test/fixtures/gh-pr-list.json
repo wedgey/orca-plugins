@@ -1,5 +1,5 @@
 [
-{"comments":[{"body":"Reviewer: changes requested · 2 findings","createdAt":"2026-12-08T10:30:00Z"}],"createdAt":"2026-12-08T10:00:00Z","headRefName":"feat/shop-41-coupon-field","isDraft":false,"number":71,"reviewDecision":"","reviews":[],"state":"OPEN","statusCheckRollup":[{"__typename":"CheckRun","status":"COMPLETED","conclusion":"SUCCESS","name":"test"},{"__typename":"CheckRun","status":"IN_PROGRESS","conclusion":"","name":"lint"},{"__typename":"StatusContext","state":"SUCCESS","context":"deploy"}],"title":"Coupon field","url":"https://github.com/acme/shop/pull/71"},
-{"comments":[],"createdAt":"2026-12-07T09:00:00Z","headRefName":"wip","isDraft":false,"number":70,"reviewDecision":"APPROVED","reviews":[{"body":"","submittedAt":"2026-12-07T09:30:00Z","state":"APPROVED"}],"state":"MERGED","statusCheckRollup":[],"title":"SHOP-41: coupon model","url":"https://github.com/acme/shop/pull/70"},
-{"comments":[],"createdAt":"2026-12-06T09:00:00Z","headRefName":"feat/shop-410-unrelated","isDraft":true,"number":69,"reviewDecision":"","reviews":[],"state":"OPEN","statusCheckRollup":[],"title":"Unrelated SHOP-4100 work","url":"https://github.com/acme/shop/pull/69"}
+{"createdAt":"2026-12-08T10:00:00Z","headRefName":"feat/shop-41-coupon-field","number":71,"title":"Coupon field"},
+{"createdAt":"2026-12-07T09:00:00Z","headRefName":"wip","number":70,"title":"SHOP-41: coupon model"},
+{"createdAt":"2026-12-06T09:00:00Z","headRefName":"feat/shop-410-unrelated","number":69,"title":"Unrelated SHOP-4100 work"}
 ]

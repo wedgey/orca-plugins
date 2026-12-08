@@ -240,30 +240,45 @@ export function gitHub(cli: Cli): TaskManager {
 
 /** A PR with its title, for matching a Jira key in the branch or title. */
 export type TitledPr = TrackerPr & { title: string }
-type ListedPr = Omit<GhPr, 'reviewDecision' | 'reviews' | 'comments' | 'commits'> & {
-  title: string
-  /** `gh pr list` gives "" where GraphQL gives null. */
-  reviewDecision: GhPr['reviewDecision'] | ''
-  reviews: { body: string; submittedAt: string | null }[]
-  comments: { body: string; createdAt: string }[]
-  statusCheckRollup: GhContext[] | null
+/** A PR's cheap fields from `gh pr list`: enough to match a Jira key. */
+export type PrHead = { number: number; title: string; branch: string; createdAt: string }
+
+/** Cheap fields only: GitHub refuses checks and comments for 100 PRs of a busy repo; 200 of these read in ~2.5 s on cli/cli. */
+const HEAD_LIMIT = '200'
+/** 50 PRs with checks and comments took ~6.6 s on cli/cli; 25 keeps a batch well inside the 15 s an environment read gets. */
+const PR_BATCH = 25
+
+/** shortcut: the newest 200 PRs of the repo; an older ticket's PR is missed, page when a repo shows that. */
+export async function listPrHeads(cli: Cli, repo: string): Promise<PrHead[]> {
+  const list = (await cli('gh', ['pr', 'list', '--repo', repo, '--state', 'all', '--limit', HEAD_LIMIT, '--json', 'number,title,headRefName,createdAt'])) as {
+    number: number
+    title: string
+    headRefName: string
+    createdAt: string
+  }[]
+  return list.map((p) => ({ number: p.number, title: p.title, branch: p.headRefName, createdAt: p.createdAt }))
 }
-const LIST_FIELDS = 'number,url,title,state,isDraft,createdAt,headRefName,reviewDecision,statusCheckRollup,reviews,comments'
 
-/** GitHub refuses 100 with checks and comments on a busy repo (resource limits), and 50 takes ~7 s of the 15 s an environment read gets. */
-const PR_LIMIT = '30'
+export const prsQuery = (numbers: number[]): string =>
+  `query PullRequests($owner: String!, $repo: String!) {
+  repository(owner: $owner, name: $repo) {
+${numbers.map((n) => `    p${n}: pullRequest(number: ${n}) { ${PR_FIELDS} }`).join('\n')}
+  }
+}`
 
-/** shortcut: the newest 30 PRs of the repo only; an older ticket's PR is missed. List cheap fields wider and read the matched PRs when a repo shows that. */
-export async function listPrs(cli: Cli, repo: string): Promise<TitledPr[]> {
-  const list = (await cli('gh', ['pr', 'list', '--repo', repo, '--state', 'all', '--limit', PR_LIMIT, '--json', LIST_FIELDS])) as ListedPr[]
-  return list.map((p) => ({
-    ...toPr({
-      ...p,
-      reviewDecision: p.reviewDecision || null,
-      reviews: { nodes: p.reviews ?? [] },
-      comments: { nodes: p.comments ?? [] },
-      commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: p.statusCheckRollup ?? [] } } } }] }
-    }),
-    title: p.title
-  }))
+/** State, checks, review and the Reviewer line of the given PRs: one aliased GraphQL query per batch. */
+export async function readPrs(cli: Cli, repo: string, heads: PrHead[]): Promise<TitledPr[]> {
+  const [owner, name] = repo.split('/')
+  const batches = Array.from({ length: Math.ceil(heads.length / PR_BATCH) }, (_, i) => heads.slice(i * PR_BATCH, (i + 1) * PR_BATCH))
+  const read = await Promise.all(
+    batches.map(async (batch) => {
+      const res = (await cli('gh', ['api', 'graphql', '-f', `query=${prsQuery(batch.map((h) => h.number))}`, '-f', `owner=${owner}`, '-f', `repo=${name}`])) as Gql<{ repository: Record<string, GhPr | null> | null }>
+      if (res.errors?.length) throw new Error(res.errors[0].message)
+      return batch.flatMap((h) => {
+        const pr = res.data?.repository?.[`p${h.number}`]
+        return pr ? [{ ...toPr(pr), title: h.title }] : []
+      })
+    })
+  )
+  return read.flat()
 }

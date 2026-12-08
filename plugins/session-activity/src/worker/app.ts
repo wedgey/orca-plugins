@@ -7,8 +7,8 @@ import { appendActivity, diffActivity, type Snapshot } from './activity'
 import { buildEpic, currentAsks, laneOf, questionOf, type StoredEpic } from './build'
 import { CliError, type Cli } from './cli'
 import { CONTRACT } from './contract-copy'
-import { gitHub, listPrs, type TaskManager, type TitledPr, type TrackerEpic, type TrackerIssue } from './github'
-import { isJiraKey, jiraEpic, parseJiraUrl, withPrs } from './jira'
+import { gitHub, listPrHeads, readPrs, type PrHead, type TaskManager, type TrackerEpic, type TrackerIssue } from './github'
+import { isJiraKey, jiraEpic, parseJiraUrl, prMatches, withPrs } from './jira'
 import { notifier } from './notifications'
 import { locate, within, orca as orcaCli, readAgents, readLinks, readRun, readRuns, readTerminalList, type Location, type OrcaDispatch, type OrcaRunState, type OrcaWorker } from './orca'
 import { buildRun, diffRuns, runOfObjective, runPromptFor, withStepStarts, type RunSnapshot, type StoredRun } from './runs'
@@ -175,7 +175,8 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     for (const r of all) {
       // The run prefix comes first: a task's text can hold an issue link that the epic parse would take.
       const named = runOfObjective(r.objective, r.id, tm.parse)
-      const id = named ? named.id : r.objective.split(/\s+/).map((w) => tm.parse(w)?.id ?? jiraLink(w)).find(Boolean)
+      const words = r.objective.split(/\s+/)
+      const id = named ? named.id : (words.map((w) => tm.parse(w)?.id).find(Boolean) ?? words.map(jiraLink).find(Boolean))
       if (id && (!newest.has(id) || newest.get(id)!.run.createdAt < r.createdAt)) newest.set(id, { run: r, kind: named?.kind })
     }
     for (const [id, n] of newest) if (removedBefore(id, n)) newest.delete(id)
@@ -265,10 +266,10 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     if (!items.length) return
     let rateLimited = false
     /** One `gh pr list` per environment and repo per read, shared by the Jira epics there. */
-    const prLists = new Map<string, Promise<TitledPr[]>>()
-    const prsOf = (env: string | null, repo: string) => {
+    const prLists = new Map<string, Promise<PrHead[]>>()
+    const headsOf = (env: string | null, repo: string) => {
       const k = `${env}|${repo}`
-      if (!prLists.has(k)) prLists.set(k, env ? within(READ_MS, listPrs(cliFor(env), repo)) : listPrs(cli, repo))
+      if (!prLists.has(k)) prLists.set(k, env ? within(READ_MS, listPrHeads(cliFor(env), repo)) : listPrHeads(cli, repo))
       return prLists.get(k)!
     }
     await Promise.all(
@@ -277,7 +278,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
           const env = runs.get(id)?.environment ?? (issue ? storedRuns : stored)[id]?.environment ?? (issue || runs.has(id) ? null : linked.get(id))
           const read = <T>(p: (t: TaskManager) => Promise<T>) => (env ? within(READ_MS, p(tmFor(env))) : p(tm))
           if (issue) issues.set(id, { issue: await read((t) => t.issue(id)), at: iso() })
-          else if (isJiraKey(id)) trackers.set(id, { epic: await readJira(id, env ?? null, prsOf), at: iso() })
+          else if (isJiraKey(id)) trackers.set(id, { epic: await readJira(id, env ?? null, headsOf), at: iso() })
           else trackers.set(id, { epic: await read((t) => t.epic(id)), at: iso() })
           ghErrors.delete(ghKey(id, issue))
         } catch (e) {
@@ -298,12 +299,19 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
    * A Jira epic with its tickets' PRs, all or nothing: a read without its PRs would log them as new once they came back.
    * shortcut: the repos come from the worktrees that link the epic, so an epic known only from a run objective shows no PRs; read the run's worktree repo when that shows.
    */
-  async function readJira(id: string, env: string | null, prsOf: (env: string | null, repo: string) => Promise<TitledPr[]>): Promise<TrackerEpic> {
+  async function readJira(id: string, env: string | null, headsOf: (env: string | null, repo: string) => Promise<PrHead[]>): Promise<TrackerEpic> {
     const epic = await (env ? within(READ_MS, jiraEpic(cliFor(env), id)) : jiraEpic(cli, id)).catch((e: unknown) => {
       throw Object.assign(e instanceof Error ? e : new Error(String(e)), { source: 'jira' })
     })
     if (!epic) throw Object.assign(new Error(`${id} is not a Jira epic`), { source: 'jira' })
-    const prs = await Promise.all([...(jiraRepos.get(id) ?? [])].map((repo) => prsOf(env, repo)))
+    const prs = await Promise.all(
+      [...(jiraRepos.get(id) ?? [])].map(async (repo) => {
+        // Only the PRs that name a ticket get their checks and reviews read.
+        const mine = (await headsOf(env, repo)).filter((h) => epic.tickets.some((t) => prMatches(t.id, h)))
+        if (!mine.length) return []
+        return env ? within(READ_MS, readPrs(cliFor(env), repo, mine)) : readPrs(cli, repo, mine)
+      })
+    )
     return withPrs(epic, prs.flat())
   }
 

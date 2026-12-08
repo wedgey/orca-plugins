@@ -1,5 +1,5 @@
 import type { Cli } from './cli'
-import type { TitledPr, TrackerEpic } from './github'
+import type { PrHead, TitledPr, TrackerEpic } from './github'
 import { orca } from './orca'
 
 const KEY = /^[A-Z][A-Z0-9_]*-\d+$/
@@ -20,7 +20,7 @@ export function parseJiraUrl(s: string): { id: string; url: string } | null {
 export const keyIn = (key: string, text: string): boolean => new RegExp(`(?<![A-Za-z0-9])${key}(?![A-Za-z0-9])`, 'i').test(text)
 
 /** A ticket's bare number in a branch (`feat/7363-seed-demo`), between `/`, `-`, `_` or the ends: not `feat/17363-x`, `fix/73630`, or another key such as `feat/OPS-7363`. */
-export const numberIn = (n: string, branch: string): boolean => new RegExp(`(?<=^|[/_-])(?<![A-Z][A-Z0-9]*-)${n}(?=$|[/_-])`).test(branch)
+export const numberIn = (n: string, branch: string): boolean => new RegExp(`(?<=^|[/_-])(?<![A-Za-z][A-Za-z0-9_]*-)${n}(?=$|[/_-])`).test(branch)
 
 type JiraIssue = { key: string; title: string; url: string; issueType?: { name?: string }; status?: { name?: string; categoryKey?: string } }
 
@@ -54,6 +54,10 @@ export async function jiraEpic(cli: Cli, key: string): Promise<TrackerEpic | nul
   }
 }
 
+/** A PR is a ticket's when its branch or title names the key, or its branch holds the bare number. */
+export const prMatches = (key: string, pr: Pick<PrHead, 'branch' | 'title'>): boolean =>
+  keyIn(key, pr.branch) || keyIn(key, pr.title) || numberIn(key.slice(key.lastIndexOf('-') + 1), pr.branch)
+
 /** Pure: each ticket gets the PRs whose branch or title names its key, or whose branch holds its bare number, newest first. */
 export function withPrs(epic: TrackerEpic, prs: TitledPr[]): TrackerEpic {
   return {
@@ -61,7 +65,7 @@ export function withPrs(epic: TrackerEpic, prs: TitledPr[]): TrackerEpic {
     tickets: epic.tickets.map((t) => ({
       ...t,
       prs: prs
-        .filter((p) => keyIn(t.id, p.branch) || keyIn(t.id, p.title) || numberIn(t.id.slice(t.id.lastIndexOf('-') + 1), p.branch))
+        .filter((p) => prMatches(t.id, p))
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
         .map(({ title: _, ...p }) => p)
     }))

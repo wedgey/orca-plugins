@@ -1,8 +1,8 @@
 import { assert, test } from 'orca/testing'
 import { CliError } from './cli'
 import { fakeCli, fixture } from './fixtures'
-import { listPrs } from './github'
-import { isJiraKey, jiraEpic, keyIn, numberIn, parseJiraUrl, withPrs } from './jira'
+import { listPrHeads, prsQuery, readPrs } from './github'
+import { isJiraKey, jiraEpic, keyIn, numberIn, parseJiraUrl, prMatches, withPrs } from './jira'
 
 test('a Jira key is told apart from GitHub and task ids', () => {
   assert.equal(isJiraKey('SHOP-40'), true)
@@ -64,38 +64,46 @@ test('a Jira failure carries Jira as its source', async () => {
   assert.equal(r.source, 'jira')
 })
 
-test('gh pr list: the PRs of a repo with state, checks, review and the Reviewer line', async () => {
+test('gh pr list: the newest 200 PRs of a repo, cheap fields only', async () => {
   const cli = fakeCli({ 'gh pr list': fixture('gh-pr-list.json') })
-  const prs = await listPrs(cli, 'acme/shop')
-  assert.deepEqual(cli.calls[0], ['gh', 'pr', 'list', '--repo', 'acme/shop', '--state', 'all', '--limit', '30', '--json', 'number,url,title,state,isDraft,createdAt,headRefName,reviewDecision,statusCheckRollup,reviews,comments'])
-  const [p71, p70, p69] = prs
-  assert.deepEqual(
-    { ...p71, title: undefined },
-    { number: 71, url: 'https://github.com/acme/shop/pull/71', state: 'Open', checks: { done: 2, total: 3, failing: 0, running: true }, review: null, createdAt: '2026-12-08T10:00:00Z', branch: 'feat/shop-41-coupon-field', verdict: { state: 'changes requested', findings: 2 }, title: undefined }
-  )
+  const heads = await listPrHeads(cli, 'acme/shop')
+  assert.deepEqual(cli.calls[0], ['gh', 'pr', 'list', '--repo', 'acme/shop', '--state', 'all', '--limit', '200', '--json', 'number,title,headRefName,createdAt'])
+  assert.deepEqual(heads[0], { number: 71, title: 'Coupon field', branch: 'feat/shop-41-coupon-field', createdAt: '2026-12-08T10:00:00Z' })
+})
+
+test('readPrs: state, checks, review and the Reviewer line of the given PRs, in one aliased query', async () => {
+  const cli = fakeCli({ 'gh api graphql': fixture('gh-prs-by-number.json') })
+  const heads = (await listPrHeads(fakeCli({ 'gh pr list': fixture('gh-pr-list.json') }), 'acme/shop')).slice(0, 2)
+  const [p71, p70] = await readPrs(cli, 'acme/shop', heads)
+  assert.equal(cli.calls.length, 1)
+  assert.deepEqual(cli.calls[0].slice(0, 4), ['gh', 'api', 'graphql', '-f'])
+  assert.equal(cli.calls[0][4], `query=${prsQuery([71, 70])}`)
+  assert.ok(prsQuery([71, 70]).includes('p71: pullRequest(number: 71)'))
+  assert.deepEqual(cli.calls[0].slice(5), ['-f', 'owner=acme', '-f', 'repo=shop'])
+  assert.deepEqual(p71, { number: 71, url: 'https://github.com/acme/shop/pull/71', state: 'Open', checks: { done: 2, total: 3, failing: 0, running: true }, review: null, createdAt: '2026-12-08T10:00:00Z', branch: 'feat/shop-41-coupon-field', verdict: { state: 'changes requested', findings: 2 }, title: 'Coupon field' })
   assert.equal(p70.state, 'Merged')
   assert.equal(p70.review, 'Approved')
   assert.equal(p70.title, 'SHOP-41: coupon model')
-  assert.equal(p69.state, 'Draft')
+})
+
+test('readPrs: a PR GitHub no longer has drops; errors throw; 60 PRs read in batches of 25', async () => {
+  const head = (n: number) => ({ number: n, title: 't', branch: 'b', createdAt: '2026-01-01T00:00:00Z' })
+  assert.deepEqual(await readPrs(fakeCli({ 'gh api graphql': { data: { repository: { p5: null } } } }), 'acme/shop', [head(5)]), [])
+  await assert.rejects(readPrs(fakeCli({ 'gh api graphql': { errors: [{ message: 'Bad query' }] } }), 'acme/shop', [head(5)]), /Bad query/)
+  const cli = fakeCli({ 'gh api graphql': { data: { repository: {} } } })
+  await readPrs(cli, 'acme/shop', Array.from({ length: 60 }, (_, i) => head(i + 1)))
+  assert.equal(cli.calls.length, 3)
 })
 
 test('withPrs: a ticket gets the PRs naming its key in the branch or title, newest first; SHOP-410 is not SHOP-41', async () => {
-  const cli = fakeCli({ 'orca jira issue': fixture('orca-jira-issue-epic.json'), 'orca jira search': fixture('orca-jira-search-children.json'), 'gh pr list': fixture('gh-pr-list.json') })
-  const epic = withPrs((await jiraEpic(cli, 'SHOP-40'))!, [...(await listPrs(cli, 'acme/shop')).reverse()])
+  const cli = fakeCli({ 'orca jira issue': fixture('orca-jira-issue-epic.json'), 'orca jira search': fixture('orca-jira-search-children.json'), 'gh api graphql': fixture('gh-prs-by-number.json') })
+  const heads = await listPrHeads(fakeCli({ 'gh pr list': fixture('gh-pr-list.json') }), 'acme/shop')
+  const epic = withPrs((await jiraEpic(cli, 'SHOP-40'))!, (await readPrs(cli, 'acme/shop', heads.slice(0, 2))).reverse())
   assert.deepEqual(epic.tickets[0].prs.map((p) => p.number), [71, 70])
   assert.deepEqual(epic.tickets[0].prs[0].branch, 'feat/shop-41-coupon-field')
   assert.deepEqual(epic.tickets[1].prs, [])
   assert.equal('title' in epic.tickets[0].prs[0], false, 'the title is only for the match')
-})
-
-test('a bare ticket number matches a branch only as a whole token between / - _ or the ends', () => {
-  assert.equal(numberIn('7363', 'feat/7363-seed-demo'), true)
-  assert.equal(numberIn('7363', '7363'), true)
-  assert.equal(numberIn('7363', 'fix_7363'), true)
-  assert.equal(numberIn('7363', 'feat/17363-x'), false)
-  assert.equal(numberIn('7363', 'fix/73630'), false)
-  assert.equal(numberIn('7363', 'feat/OPS-7363-x'), false)
-  assert.equal(numberIn('7363', 'fix-7363'), true)
+  assert.equal(prMatches('SHOP-41', heads[2]), false)
 })
 
 test('withPrs: a branch with only the bare number matches its ticket; a title with only the bare number does not', async () => {

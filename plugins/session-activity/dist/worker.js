@@ -313,7 +313,7 @@ function parseJiraUrl(s) {
   return { id, url: `${m[1]}/browse/${id}` };
 }
 var keyIn = (key, text) => new RegExp(`(?<![A-Za-z0-9])${key}(?![A-Za-z0-9])`, "i").test(text);
-var numberIn = (n, branch) => new RegExp(`(?<=^|[/_-])(?<![A-Z][A-Z0-9]*-)${n}(?=$|[/_-])`).test(branch);
+var numberIn = (n, branch) => new RegExp(`(?<=^|[/_-])(?<![A-Za-z][A-Za-z0-9_]*-)${n}(?=$|[/_-])`).test(branch);
 var fromJira = (e) => Object.assign(e instanceof Error ? e : new Error(String(e)), { source: "jira" });
 async function jiraEpic(cli, key) {
   const [issue, children] = await Promise.all([
@@ -341,12 +341,13 @@ async function jiraEpic(cli, key) {
     }))
   };
 }
+var prMatches = (key, pr) => keyIn(key, pr.branch) || keyIn(key, pr.title) || numberIn(key.slice(key.lastIndexOf("-") + 1), pr.branch);
 function withPrs(epic, prs) {
   return {
     ...epic,
     tickets: epic.tickets.map((t) => ({
       ...t,
-      prs: prs.filter((p) => keyIn(t.id, p.branch) || keyIn(t.id, p.title) || numberIn(t.id.slice(t.id.lastIndexOf("-") + 1), p.branch)).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map(({ title: _, ...p }) => p)
+      prs: prs.filter((p) => prMatches(t.id, p)).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map(({ title: _, ...p }) => p)
     }))
   };
 }
@@ -631,20 +632,31 @@ function gitHub(cli) {
     return res.data?.repository.issues.nodes ?? [];
   }
 }
-var LIST_FIELDS = "number,url,title,state,isDraft,createdAt,headRefName,reviewDecision,statusCheckRollup,reviews,comments";
-var PR_LIMIT = "30";
-async function listPrs(cli, repo) {
-  const list = await cli("gh", ["pr", "list", "--repo", repo, "--state", "all", "--limit", PR_LIMIT, "--json", LIST_FIELDS]);
-  return list.map((p) => ({
-    ...toPr({
-      ...p,
-      reviewDecision: p.reviewDecision || null,
-      reviews: { nodes: p.reviews ?? [] },
-      comments: { nodes: p.comments ?? [] },
-      commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: p.statusCheckRollup ?? [] } } } }] }
-    }),
-    title: p.title
-  }));
+var HEAD_LIMIT = "200";
+var PR_BATCH = 25;
+async function listPrHeads(cli, repo) {
+  const list = await cli("gh", ["pr", "list", "--repo", repo, "--state", "all", "--limit", HEAD_LIMIT, "--json", "number,title,headRefName,createdAt"]);
+  return list.map((p) => ({ number: p.number, title: p.title, branch: p.headRefName, createdAt: p.createdAt }));
+}
+var prsQuery = (numbers) => `query PullRequests($owner: String!, $repo: String!) {
+  repository(owner: $owner, name: $repo) {
+${numbers.map((n) => `    p${n}: pullRequest(number: ${n}) { ${PR_FIELDS} }`).join("\n")}
+  }
+}`;
+async function readPrs(cli, repo, heads) {
+  const [owner, name] = repo.split("/");
+  const batches = Array.from({ length: Math.ceil(heads.length / PR_BATCH) }, (_, i) => heads.slice(i * PR_BATCH, (i + 1) * PR_BATCH));
+  const read = await Promise.all(
+    batches.map(async (batch) => {
+      const res = await cli("gh", ["api", "graphql", "-f", `query=${prsQuery(batch.map((h) => h.number))}`, "-f", `owner=${owner}`, "-f", `repo=${name}`]);
+      if (res.errors?.length) throw new Error(res.errors[0].message);
+      return batch.flatMap((h) => {
+        const pr = res.data?.repository?.[`p${h.number}`];
+        return pr ? [{ ...toPr(pr), title: h.title }] : [];
+      });
+    })
+  );
+  return read.flat();
 }
 
 // src/model/label.ts
@@ -1106,7 +1118,8 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
     const newest = /* @__PURE__ */ new Map();
     for (const r of all) {
       const named = runOfObjective(r.objective, r.id, tm.parse);
-      const id = named ? named.id : r.objective.split(/\s+/).map((w) => tm.parse(w)?.id ?? jiraLink(w)).find(Boolean);
+      const words = r.objective.split(/\s+/);
+      const id = named ? named.id : words.map((w) => tm.parse(w)?.id).find(Boolean) ?? words.map(jiraLink).find(Boolean);
       if (id && (!newest.has(id) || newest.get(id).run.createdAt < r.createdAt)) newest.set(id, { run: r, kind: named?.kind });
     }
     for (const [id, n] of newest) if (removedBefore(id, n)) newest.delete(id);
@@ -1186,9 +1199,9 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
     if (!items.length) return;
     let rateLimited = false;
     const prLists = /* @__PURE__ */ new Map();
-    const prsOf = (env, repo) => {
+    const headsOf = (env, repo) => {
       const k = `${env}|${repo}`;
-      if (!prLists.has(k)) prLists.set(k, env ? within(READ_MS, listPrs(cliFor(env), repo)) : listPrs(cli, repo));
+      if (!prLists.has(k)) prLists.set(k, env ? within(READ_MS, listPrHeads(cliFor(env), repo)) : listPrHeads(cli, repo));
       return prLists.get(k);
     };
     await Promise.all(
@@ -1197,7 +1210,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
           const env = runs.get(id)?.environment ?? (issue ? storedRuns : stored)[id]?.environment ?? (issue || runs.has(id) ? null : linked.get(id));
           const read = (p) => env ? within(READ_MS, p(tmFor(env))) : p(tm);
           if (issue) issues.set(id, { issue: await read((t2) => t2.issue(id)), at: iso() });
-          else if (isJiraKey(id)) trackers.set(id, { epic: await readJira(id, env ?? null, prsOf), at: iso() });
+          else if (isJiraKey(id)) trackers.set(id, { epic: await readJira(id, env ?? null, headsOf), at: iso() });
           else trackers.set(id, { epic: await read((t2) => t2.epic(id)), at: iso() });
           ghErrors.delete(ghKey(id, issue));
         } catch (e) {
@@ -1213,12 +1226,18 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
       ghNext = t + ghDelay;
     }
   }
-  async function readJira(id, env, prsOf) {
+  async function readJira(id, env, headsOf) {
     const epic = await (env ? within(READ_MS, jiraEpic(cliFor(env), id)) : jiraEpic(cli, id)).catch((e) => {
       throw Object.assign(e instanceof Error ? e : new Error(String(e)), { source: "jira" });
     });
     if (!epic) throw Object.assign(new Error(`${id} is not a Jira epic`), { source: "jira" });
-    const prs = await Promise.all([...jiraRepos.get(id) ?? []].map((repo) => prsOf(env, repo)));
+    const prs = await Promise.all(
+      [...jiraRepos.get(id) ?? []].map(async (repo) => {
+        const mine = (await headsOf(env, repo)).filter((h) => epic.tickets.some((t) => prMatches(t.id, h)));
+        if (!mine.length) return [];
+        return env ? within(READ_MS, readPrs(cliFor(env), repo, mine)) : readPrs(cli, repo, mine);
+      })
+    );
     return withPrs(epic, prs.flat());
   }
   async function tick(forceGh) {
