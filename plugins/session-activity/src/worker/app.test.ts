@@ -230,7 +230,7 @@ test('epics.open reads the folder with gh for a workspace with no recorded host 
   const { w, cli } = await mount(recorded(), { results })
   assert.equal(((await w.request('epics.open', {})) as { repo: string }).repo, 'acme/app')
   assert.ok(cli.calls.some((c) => c[1] === 'repo'))
-  assert.ok(!cli.calls.some((c) => c[1] === 'worktree'))
+  assert.ok(!cli.calls.some((c) => c[1] === 'worktree' && c[2] === 'show'))
   assert.deepEqual(w.refusals, [])
   await w.deactivate()
 })
@@ -721,5 +721,64 @@ test('the Start palette command opens the right sidebar and toasts where to pick
     ['notifications.show', { title: 'Orca', body: 'Session Activity: press Start in the Session Activity tab.' }]
   ])
   assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+/** No Orca run at all: the epic shows only because a worktree links its issue. */
+const linkedOnly = (worktree: Record<string, unknown> = { path: '/w/epic', projectId: 'github:acme/app', linkedIssue: 99 }, extra: Record<string, unknown> = {}) => ({
+  ...recorded(),
+  'orca orchestration run-list': { ok: true, result: { runs: [] } },
+  'orca worktree list': { ok: true, result: { worktrees: [worktree] } },
+  ...extra
+})
+
+test('a worktree linked to an epic shows that epic with no run, read from GitHub', async () => {
+  const { w, model } = await mount(linkedOnly())
+  const epic = model.epics.find((e) => e.id === EPIC)!
+  assert.equal(epic.tickets.length, 4)
+  assert.equal(epic.hasOrchestrator, false)
+  assert.equal(epic.startedBy, null)
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+test('a worktree linked to a plain issue adds no epic', async () => {
+  const plain = { data: { repository: { issue: { ...fixture('gh-epic-handwritten.json').data.repository.issue, subIssues: { nodes: [] } } } } }
+  const { w, model } = await mount(linkedOnly(undefined, { 'gh api graphql': plain }))
+  assert.deepEqual(model.epics, [])
+  await w.deactivate()
+})
+
+test('Remove hides a linked epic for good', async () => {
+  const { w } = await mount(linkedOnly())
+  await w.request('epic.remove', { epicId: EPIC })
+  await w.request('epics.refresh', {})
+  assert.deepEqual(((await w.request('epics.get', {})) as Model).epics, [])
+  await w.deactivate()
+})
+
+test('a linked worktree with no Orca project gets its repo from gh in its folder', async () => {
+  const { w, cli, model } = await mount(linkedOnly({ path: '/w/main', projectId: null, linkedIssue: 99 }))
+  assert.ok(model.epics.some((e) => e.id === EPIC))
+  assert.equal(cli.cwds[cli.calls.findIndex((c) => c[1] === 'repo')], '/w/main')
+  await w.deactivate()
+})
+
+test('a link in a saved environment reads its repo and epic through that environment', async () => {
+  const answers = linkedOnly(undefined, {
+    'orca worktree list': (args: string[]) => ({ ok: true, result: { worktrees: envOf(args) === 'env_dev' ? [{ path: '/w/epic', projectId: null, linkedIssue: 99 }] : [] } })
+  })
+  const { w, cli, model } = await mount(answers, { storage: { environments: ['env_dev'] } })
+  assert.ok(model.epics.some((e) => e.id === EPIC))
+  const gh = cli.calls.map((c, i) => [c, cli.via[i]] as const).filter(([c]) => c[0] === 'gh')
+  assert.ok(gh.length > 0)
+  assert.ok(gh.every(([, env]) => env === 'env_dev'))
+  await w.deactivate()
+})
+
+test('a failed worktree list is logged and the panel still serves', async () => {
+  const { w, model } = await mount(linkedOnly(undefined, { 'orca worktree list': throws(new CliError('failed', 'list broke')) }))
+  assert.deepEqual(model.epics, [])
+  assert.ok(w.logs.some((l) => l.includes('list broke')))
   await w.deactivate()
 })

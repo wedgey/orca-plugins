@@ -707,6 +707,13 @@ async function locate(cli, workspaceId, probeMs = PROBE_MS) {
     });
   }
 }
+async function readLinks(cli) {
+  const { worktrees } = await orca(cli, ["worktree", "list"]);
+  return worktrees.filter((w) => !w.isArchived).map((w) => {
+    const items = (w.linkedItems ?? []).filter((i) => i?.provider === "github" && i.type === "issue").map((i) => i.number);
+    return { path: w.path, projectId: w.projectId ?? null, issues: [.../* @__PURE__ */ new Set([w.linkedIssue, ...items])].filter(Number.isInteger) };
+  }).filter((l) => l.issues.length);
+}
 async function readRuns(cli) {
   const { runs } = await orca(cli, ["orchestration", "run-list", "--full"]);
   return runs.map((r) => ({ id: r.id, objective: r.objective ?? "", coordinator: r.coordinator_handle ?? null, createdAt: isoOf(r.created_at) }));
@@ -922,6 +929,10 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
   const orcaErrors = /* @__PURE__ */ new Map();
   const trackers = /* @__PURE__ */ new Map();
   const ghErrors = /* @__PURE__ */ new Map();
+  let linked = /* @__PURE__ */ new Map();
+  const linkIsEpic = /* @__PURE__ */ new Map();
+  const repoAt = /* @__PURE__ */ new Map();
+  const linkErrors = /* @__PURE__ */ new Map();
   let ghDelay = GITHUB_MS;
   let ghNext = 0;
   const dispatchCache = /* @__PURE__ */ new Map();
@@ -1027,6 +1038,41 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
     );
     return new Map(states);
   }
+  async function readLinked() {
+    const found = /* @__PURE__ */ new Map();
+    await Promise.all(
+      [null, ...environments].map(async (env) => {
+        const links = await (env ? within(READ_MS, readLinks(cliFor(env))) : readLinks(cli)).catch((e) => {
+          if (linkErrors.get(env) !== message(e)) orca2.log(`worktree list${env ? ` (${env})` : ""}: ${message(e)}`);
+          linkErrors.set(env, message(e));
+          return null;
+        });
+        if (!links) {
+          for (const [id, e] of linked) if (e === env) found.set(id, env);
+          return;
+        }
+        linkErrors.delete(env);
+        for (const l of links) {
+          const key = `${env}|${l.path}`;
+          const repo = repoAt.get(key) ?? (l.projectId && tm.repoOfProject(l.projectId) || await tmFor(env).repoOf(l.path).catch(() => null));
+          if (!repo) continue;
+          repoAt.set(key, repo);
+          for (const n of l.issues) {
+            const id = tm.parse(`${repo}#${n}`)?.id;
+            if (!id) continue;
+            if (!linkIsEpic.has(id)) {
+              const epic = await tmFor(env).epic(id).catch(() => null);
+              if (!epic) continue;
+              linkIsEpic.set(id, epic.tickets.length > 0);
+              if (epic.tickets.length) trackers.set(id, { epic, at: iso() });
+            }
+            if (linkIsEpic.get(id)) found.set(id, env);
+          }
+        }
+      })
+    );
+    linked = found;
+  }
   const ghKey = (id, issue) => issue ? `issue:${id}` : id;
   async function readGitHub(items, all) {
     const t = now();
@@ -1036,7 +1082,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
     await Promise.all(
       items.map(async ({ id, issue }) => {
         try {
-          const env = runs.get(id)?.environment ?? (issue ? storedRuns : stored)[id]?.environment;
+          const env = runs.get(id)?.environment ?? (issue ? storedRuns : stored)[id]?.environment ?? (issue ? null : linked.get(id));
           const read = (p) => env ? within(READ_MS, p(tmFor(env))) : p(tm);
           if (issue) issues.set(id, { issue: await read((t2) => t2.issue(id)), at: iso() });
           else trackers.set(id, { epic: await read((t2) => t2.epic(id)), at: iso() });
@@ -1057,8 +1103,9 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
       await loaded;
       await readOrca();
       await adoptTasks();
+      await readLinked();
       const kinds = [...runs].map(([id, s]) => [id, s.kind]);
-      const ids = [.../* @__PURE__ */ new Set([...kinds.filter(([, k]) => !k).map(([id]) => id), ...Object.keys(stored)])].filter(visible);
+      const ids = [.../* @__PURE__ */ new Set([...kinds.filter(([, k]) => !k).map(([id]) => id), ...Object.keys(stored), ...linked.keys()])].filter(visible);
       const runIds = [.../* @__PURE__ */ new Set([...kinds.filter(([, k]) => k).map(([id]) => id), ...Object.keys(storedRuns)])].filter(visibleRun);
       const isIssue = (id) => (runs.get(id)?.kind ?? (id.startsWith("task:") ? "task" : "issue")) === "issue";
       await readGitHub([...ids.map((id) => ({ id, issue: false })), ...runIds.filter(isIssue).map((id) => ({ id, issue: true }))], forceGh);

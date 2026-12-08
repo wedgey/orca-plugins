@@ -1,7 +1,7 @@
 import type { CheckScenario } from 'orca/testing'
 import dump from '../../test/model-dump-epic-11.json'
 import type { Model } from '../model/types'
-import { loadingEpic, oneEpic, twoEpics } from './shell-fixtures'
+import { linkedEpic, loadingEpic, oneEpic, twoEpics } from './shell-fixtures'
 
 const id = (n: number) => `wedgey/orca-plugins#${n}`
 /** #1105 quiet for 34 min: its lane line turns warning. */
@@ -21,6 +21,9 @@ export const shell: Record<string, CheckScenario> = {
   'shell-focus-epic-row': { ...serve(twoEpics()), persisted: { plugin: { 'open-epics': { 'wedgey/orca-plugins#1103': false, 'wedgey/orca-plugins#1140': true } } } },
   'shell-first-load': serve({ epics: [loadingEpic()], runs: [], lanes: { inUse: 0, cap: 3 }, activity: [] }),
   'shell-one-epic': serve(oneEpic()),
+  // A workspace links the epic and no Orca run exists: GitHub states only, no session links.
+  'shell-linked-epic': serve(linkedEpic()),
+  'shell-linked-epic-narrow': serve(linkedEpic()),
   'shell-narrow': serve(twoEpics()),
   // After Reply: #1107 open, so the header drops its "1 needs you" chip.
   'shell-ask-open': { ...serve(oneEpic()), persisted: { plugin: { 'open-tickets': { [id(1107)]: true } } } },

@@ -88,3 +88,26 @@ export const activity = (): ActivityEvent[] => [
 const modelOf = (epics: Model['epics']): Model => ({ epics, runs: [], lanes: { inUse: epics.reduce((n, e) => n + e.counts.activeLanes, 0), cap: 3 }, activity: activity() })
 export const twoEpics = (): Model => modelOf([epicB(), epicA()])
 export const oneEpic = (): Model => modelOf([epicA()])
+
+/** An epic shown only because a worktree links it: no Orca run, so tickets carry GitHub's state alone. */
+export const linkedEpic = (): Model =>
+  modelOf([
+    epic(
+      1160,
+      'Saved carts',
+      [
+        ticket(1160, 1161, 'Cart storage', 'Merged'),
+        ticket(1160, 1162, 'Restore cart on sign-in', 'PR open', {
+          profile: null,
+          hasSession: false,
+          holdsLane: false,
+          startedAt: null,
+          lastActivityAt: null,
+          prs: [{ number: 44, url: 'https://github.com/wedgey/orca-plugins/pull/44', state: 'Open', checks: { done: 2, total: 3, failing: 0, running: true }, review: null }]
+        }),
+        ticket(1160, 1163, 'Cart badge count', 'Queued'),
+        ticket(1160, 1164, 'Expired cart notice', 'Queued')
+      ],
+      { startedAt: null, startedBy: null, hasOrchestrator: false }
+    )
+  ])

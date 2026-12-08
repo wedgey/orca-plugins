@@ -1,7 +1,7 @@
 import { assert, test } from 'orca/testing'
 import { CliError } from './cli'
 import { fakeCli, fixture } from './fixtures'
-import { isoOf, locate, orca, readAgents, readRun, readRuns, readTerminalList, readTerminals, type OrcaDispatch } from './orca'
+import { isoOf, locate, orca, readAgents, readLinks, readRun, readRuns, readTerminalList, readTerminals, type OrcaDispatch } from './orca'
 
 const DISPATCH = 'ctx_580a51d77160'
 const LANE = 'term_dde4f306-6374-44b0-b9cb-364188d9ae9d'
@@ -128,4 +128,19 @@ test('locate keeps the local error when every saved environment fails or stops a
     'orca environment list': { ok: true, result: { environments: [{ id: 'env_off' }, { id: 'env_other' }] } }
   })
   await assert.rejects(locate(cli, 'wt_1', 10), /selector_not_found/)
+})
+
+test('readLinks: the GitHub issues each live worktree links, from either link field; archived and unlinked rows drop', async () => {
+  const cli = fakeCli({
+    'orca worktree list': { ok: true, result: { worktrees: [
+      { path: '/w/a', projectId: 'github:acme/app', linkedIssue: 832, linkedItems: [{ provider: 'github', type: 'issue', number: 832 }, { provider: 'github', type: 'pr', number: 9 }], isArchived: false },
+      { path: '/w/b', projectId: null, linkedIssue: null, linkedItems: [{ provider: 'github', type: 'issue', number: 7 }] },
+      { path: '/w/c', projectId: 'github:acme/app', linkedIssue: 5, isArchived: true },
+      { path: '/w/d', projectId: 'github:acme/app', linkedIssue: null, linkedItems: [] }
+    ] } }
+  })
+  assert.deepEqual(await readLinks(cli), [
+    { path: '/w/a', projectId: 'github:acme/app', issues: [832] },
+    { path: '/w/b', projectId: null, issues: [7] }
+  ])
 })
