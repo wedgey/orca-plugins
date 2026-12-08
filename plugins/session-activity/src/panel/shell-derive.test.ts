@@ -1,6 +1,6 @@
 import { assert, test } from 'orca/testing'
 import type { ActivityEvent, Epic, RunActivityEvent, Ticket } from '../model/types'
-import { ago, askedLine, callouts, clamp, epicTitle, eventLine, foldedAsks, runEventLine, lanesInUse, lanesOf, laneLine, profileLine, totals } from './shell-derive'
+import { ago, askedLine, callouts, clamp, epicTitle, eventLine, foldedAsks, runEventLine, lanesInUse, lanesOf, laneLine, profileLine, sourceName, totals, trackerName } from './shell-derive'
 
 const NOW = Date.parse('2026-12-06T12:00:00Z')
 const min = (n: number) => new Date(NOW - n * 60_000).toISOString()
@@ -118,4 +118,17 @@ test('run event lines name the step, the split or the end', () => {
   assert.equal(runEventLine(ev('Stopped')), 'Stopped')
   assert.equal(runEventLine(ev('Done')), 'Done')
   assert.equal(runEventLine(ev('Done', { pr: { number: 9, url: 'p' } })), 'Done: PR #9 merged')
+})
+
+test('a Jira epic and its tickets are named by key, and its tracker and read errors say Jira', () => {
+  const jira: Epic = { ...epic(40, [ticket(41, { id: 'SHOP-41' })]), id: 'SHOP-40', title: 'Checkout', source: { kind: 'jira' } }
+  assert.equal(epicTitle(jira), 'SHOP-40 Checkout')
+  assert.equal(epicTitle({ ...jira, title: 'SHOP-40' }), 'SHOP-40')
+  assert.equal(trackerName(jira), 'Jira')
+  assert.equal(trackerName(epic(1, [])), 'GitHub')
+  assert.deepEqual([sourceName('jira'), sourceName('orca'), sourceName('github'), sourceName(undefined)], ['Jira', 'Orca', 'GitHub', 'GitHub'])
+  const ev = (type: ActivityEvent['type'], ticketId: string | null): ActivityEvent => ({ type, epicId: 'SHOP-40', ticketId, at: min(1) })
+  assert.equal(eventLine(ev('Needs you', 'SHOP-41')), 'SHOP-41 needs you')
+  assert.equal(eventLine(ev('Needs you', null)), 'Epic SHOP-40 needs you')
+  assert.equal(eventLine(ev('Epic started', null)), 'Epic SHOP-40 started')
 })

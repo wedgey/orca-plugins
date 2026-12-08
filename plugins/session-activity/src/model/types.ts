@@ -30,7 +30,7 @@ export type Verdict = { state: 'reviewing' | 'changes requested' | 'approved'; f
 export type Question = { text: string; askedAt: string; replySupported: boolean }
 
 export type Ticket = {
-  /** `owner/repo#12`: unique across epics. */
+  /** `owner/repo#12`, or a Jira key (`SHOP-41`): unique across epics. Name it with `labelOf`. */
   id: string
   number: number
   title: string
@@ -55,6 +55,8 @@ export type Ticket = {
   /** A live lane holds one of the epic's slots under the cap, whatever its state. */
   holdsLane: boolean
   question: Question | null
+  /** The Jira status name (`In Progress`); absent for GitHub. */
+  status?: string
 }
 
 /** From `countEpic`, the one place counts are made: the panel and the status bar both read these. */
@@ -71,14 +73,14 @@ export type Counts = {
 
 export type EndState = 'running' | 'done' | 'merge-ready' | 'failed' | 'stopped'
 
-export type ReadError = { source: 'github' | 'orca'; message: string }
+export type ReadError = { source: 'github' | 'orca' | 'jira'; message: string }
 
 export type Epic = {
-  /** `owner/repo#11` */
+  /** `owner/repo#11`, or a Jira key (`SHOP-40`) */
   id: string
   title: string
   url: string
-  source: { kind: 'github' }
+  source: { kind: 'github' | 'jira' }
   counts: Counts
   startedAt: string | null
   startedBy: 'start-epic' | 'prompt' | null

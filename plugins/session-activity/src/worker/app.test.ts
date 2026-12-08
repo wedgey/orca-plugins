@@ -803,3 +803,162 @@ test('a rate-limited epic check backs off: a status event does not ask GitHub ag
   assert.ok(w.logs.some((l) => l.includes('API rate limit exceeded')))
   await w.deactivate()
 })
+
+const SHOP = 'SHOP-40'
+const SHOP_URL = 'https://example.atlassian.net/browse/SHOP-40'
+const jiraLink = { provider: 'jira', type: 'issue', number: 0, identifier: SHOP, url: SHOP_URL, jiraIdentifier: SHOP }
+/** A worktree of acme/shop linked to the Jira epic SHOP-40, no Orca run. */
+const PRS = 'gh api graphql -f query=query PullRequests'
+const jiraLinked = (worktree: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) => ({
+  // First, or the epic query's `gh api graphql` answers it.
+  [PRS]: fixture('gh-prs-by-number.json'),
+  ...linkedOnly({ path: '/w/shop', projectId: 'github:acme/shop', linkedIssue: null, linkedItems: [jiraLink], ...worktree }, {
+    'orca jira issue': (args: string[]) => ({ ok: true, result: { ...fixture('orca-jira-issue-epic.json').result, key: args[2], url: `https://example.atlassian.net/browse/${args[2]}` } }),
+    'orca jira search': fixture('orca-jira-search-children.json'),
+    'gh pr list': fixture('gh-pr-list.json'),
+    ...extra
+  })
+})
+const jiraCalls = (cli: { calls: string[][] }) => cli.calls.filter((c) => c[1] === 'jira').length
+
+test('a worktree linked to a Jira epic shows its children with their Jira states and the PRs naming their keys', async () => {
+  const { w, cli, model } = await mount(jiraLinked())
+  const epic = model.epics.find((e) => e.id === SHOP)!
+  assert.equal(epic.source.kind, 'jira')
+  assert.equal(epic.title, 'Checkout rework')
+  assert.equal(epic.readError, null)
+  assert.deepEqual(epic.tickets.map((t) => [t.id, t.status, t.state]), [['SHOP-41', 'In Progress', 'In review'], ['SHOP-42', 'To Do', 'Queued'], ['SHOP-43', 'Done', 'Merged']])
+  assert.deepEqual(epic.tickets[0].prs.map((p) => p.number), [71, 70])
+  assert.equal(epic.tickets[0].branch, 'feat/shop-41-coupon-field')
+  assert.deepEqual(cli.calls.find((c) => c[1] === 'pr')!.slice(0, 5), ['gh', 'pr', 'list', '--repo', 'acme/shop'])
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+test('two Jira epics in one repo share one gh pr list per read', async () => {
+  const two = { path: '/w/shop', projectId: 'github:acme/shop', linkedIssue: null, linkedItems: [jiraLink, { ...jiraLink, identifier: 'SHOP-50', jiraIdentifier: 'SHOP-50', url: 'https://example.atlassian.net/browse/SHOP-50' }] }
+  const { w, cli, model } = await mount(jiraLinked(two))
+  assert.deepEqual(model.epics.map((e) => e.id).sort(), ['SHOP-40', 'SHOP-50'])
+  assert.equal(cli.calls.filter((c) => c[1] === 'pr').length, 1)
+  await w.deactivate()
+})
+
+test('a merged PR last of the 200 listed still reaches its ticket, and only matched PRs get their checks read', async () => {
+  const others = Array.from({ length: 199 }, (_, i) => ({ number: 1000 + i, title: `Other ${i}`, headRefName: `feat/other-${i}`, createdAt: '2026-12-08T00:00:00Z' }))
+  const old = { number: 5, title: 'Receipt email', headRefName: 'feat/43-receipt', createdAt: '2026-01-01T00:00:00Z' }
+  const merged = { ...fixture('gh-prs-by-number.json').data.repository.p70, number: 5, url: 'https://github.com/acme/shop/pull/5', headRefName: 'feat/43-receipt' }
+  const { w, cli, model } = await mount(jiraLinked({}, { 'gh pr list': [...others, old], [PRS]: { data: { repository: { p5: merged } } } }))
+  const t = model.epics.find((e) => e.id === SHOP)!.tickets.find((x) => x.id === 'SHOP-43')!
+  assert.deepEqual(t.prs.map((p) => [p.number, p.state]), [[5, 'Merged']])
+  const query = cli.calls.find((c) => c[2] === 'graphql' && c[4].includes('PullRequests'))![4]
+  assert.deepEqual(query.match(/p\d+: pullRequest/g), ['p5: pullRequest'])
+  await w.deactivate()
+})
+
+test('an objective with both a GitHub epic link and a Jira link is the GitHub epic', async () => {
+  const runs = fixture('orca-run-list-full.json')
+  runs.result.runs[0].objective = `${SHOP_URL} see ${EPIC_URL}`
+  const { w, model } = await mount(jiraLinked({}, { 'orca orchestration run-list': runs, 'orca worktree list': { ok: true, result: { worktrees: [] } } }))
+  assert.deepEqual(model.epics.map((e) => e.id), [EPIC])
+  await w.deactivate()
+})
+
+test('a Jira link that is neither an Epic nor has children adds no epic', async () => {
+  const story = { ok: true, result: { ...fixture('orca-jira-issue-epic.json').result, issueType: { name: 'Story' } } }
+  const { w, model } = await mount(jiraLinked({}, { 'orca jira issue': story, 'orca jira search': { ok: true, result: [] } }))
+  assert.deepEqual(model.epics, [])
+  await w.deactivate()
+})
+
+test('a Jira-linked worktree with no repo still shows the epic, with no PRs', async () => {
+  const { w, cli, model } = await mount(jiraLinked({ projectId: null }, { 'gh repo view': throws(new CliError('failed', 'not a git repository')) }))
+  const epic = model.epics.find((e) => e.id === SHOP)!
+  assert.equal(epic.tickets.length, 3)
+  assert.ok(epic.tickets.every((t) => t.prs.length === 0))
+  assert.equal(cli.calls.filter((c) => c[1] === 'pr').length, 0)
+  await w.deactivate()
+})
+
+test('a Jira link in a saved environment reads Jira and the PRs through that environment', async () => {
+  const answers = jiraLinked({}, {
+    'orca worktree list': (args: string[]) => ({ ok: true, result: { worktrees: envOf(args) === 'env_dev' ? [{ path: '/w/shop', projectId: 'github:acme/shop', linkedItems: [jiraLink] }] : [] } })
+  })
+  const { w, cli, model } = await mount(answers, { storage: { environments: ['env_dev'] } })
+  assert.ok(model.epics.some((e) => e.id === SHOP))
+  const jira = cli.calls.filter((c) => c[1] === 'jira')
+  assert.ok(jira.length > 0)
+  assert.ok(jira.every((c) => envOf(c) === 'env_dev'))
+  const prs = cli.calls.map((c, i) => [c, cli.via[i]] as const).filter(([c]) => c[1] === 'pr')
+  assert.ok(prs.length > 0)
+  assert.ok(prs.every(([, env]) => env === 'env_dev'))
+  await w.deactivate()
+})
+
+test('a Jira read error shows on the epic with Jira as its source, is logged once, and keeps the last read', async () => {
+  const answers: Record<string, unknown> = jiraLinked()
+  const { w } = await mount(answers)
+  answers['orca jira search'] = { ok: false, error: { message: 'Jira is not connected' } }
+  await w.request('epics.refresh', {})
+  await w.request('epics.refresh', {})
+  const epic = ((await w.request('epics.get', {})) as Model).epics.find((e) => e.id === SHOP)!
+  assert.deepEqual(epic.readError, { source: 'jira', message: 'Jira is not connected' })
+  assert.equal(epic.tickets.length, 3, 'the last read stays')
+  assert.equal(w.logs.filter((l) => l.includes('Jira is not connected')).length, 1)
+  await w.deactivate()
+})
+
+test('a rate-limited Jira read backs off with GitHub: a status event does not ask Jira again', async () => {
+  const answers: Record<string, unknown> = jiraLinked()
+  const { w, cli } = await mount(answers)
+  answers['orca jira search'] = throws(new CliError('rate_limited', 'rate limit exceeded'))
+  await w.request('epics.refresh', {})
+  const before = jiraCalls(cli)
+  await w.emit('agent.status.changed', { workspaceId: 'ws::/repo', paneKey: PANE, state: 'working', receivedAt: NOW })
+  await w.request('epics.get', {})
+  assert.equal(jiraCalls(cli), before)
+  await w.deactivate()
+})
+
+test('Remove hides a Jira epic for good', async () => {
+  const { w } = await mount(jiraLinked())
+  await w.request('epic.remove', { epicId: SHOP })
+  await w.request('epics.refresh', {})
+  assert.deepEqual(((await w.request('epics.get', {})) as Model).epics, [])
+  await w.deactivate()
+})
+
+test('a run whose objective holds a Jira browse link is that epic run, and a task titled by key is its lane', async () => {
+  const answers: Record<string, unknown> = jiraLinked()
+  const runs = fixture('orca-run-list-full.json')
+  runs.result.runs[0].objective = `${SHOP_URL} Checkout rework`
+  const tasks = fixture('orca-task-list-full.json')
+  tasks.result.tasks[0].task_title = 'SHOP-42 Tax line'
+  answers['orca orchestration run-list'] = runs
+  answers['orca orchestration task-list'] = tasks
+  const { w, model } = await mount(answers)
+  const epic = model.epics.find((e) => e.id === SHOP)!
+  assert.equal(epic.tickets.find((t) => t.id === 'SHOP-42')!.state, 'Needs you')
+  assert.equal(model.epics.length, 1)
+  await w.deactivate()
+})
+
+test('a bare Jira key in a run objective is not an epic', async () => {
+  const runs = fixture('orca-run-list-full.json')
+  runs.result.runs[0].objective = 'CPDI-7139 Antigravity review'
+  const { w, cli, model } = await mount(linkedOnly(undefined, { 'orca orchestration run-list': runs, 'orca worktree list': { ok: true, result: { worktrees: [] } } }))
+  assert.deepEqual(model.epics, [])
+  assert.equal(jiraCalls(cli), 0)
+  await w.deactivate()
+})
+
+test('a Jira link in a run objective that is not an epic shows its key and link, with a read error naming Jira', async () => {
+  const runs = fixture('orca-run-list-full.json')
+  runs.result.runs[0].objective = `${SHOP_URL} Checkout rework`
+  const story = { ok: true, result: { ...fixture('orca-jira-issue-epic.json').result, issueType: { name: 'Story' } } }
+  const { w, model } = await mount(jiraLinked({}, { 'orca orchestration run-list': runs, 'orca worktree list': { ok: true, result: { worktrees: [] } }, 'orca jira issue': story, 'orca jira search': { ok: true, result: [] } }))
+  const epic = model.epics.find((e) => e.id === SHOP)!
+  assert.equal(epic.source.kind, 'jira')
+  assert.equal(epic.url, SHOP_URL)
+  assert.deepEqual(epic.readError, { source: 'jira', message: 'SHOP-40 is not a Jira epic' })
+  await w.deactivate()
+})

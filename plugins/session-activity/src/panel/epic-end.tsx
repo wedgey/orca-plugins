@@ -1,7 +1,8 @@
 import { Button, Callout, Link, Row, Stack, Text, plugin, set } from 'orca'
+import { labelOf } from '../model/label'
 import type { Epic } from '../model/types'
 import { LaneLink } from './lane-link'
-import { ago, numberOf } from './shell-derive'
+import { ago, sourceName, trackerName } from './shell-derive'
 import { modelAtom } from './shell-state'
 
 /** A failed press leaves the button as it was, so pressing again is the retry; the worker's epics.changed does the rest. */
@@ -18,28 +19,28 @@ function Remove({ epic }: { epic: Epic }) {
   return (
     <Row gap="sm" align="center" wrap>
       <Button size="xs" variant="outline" onPress={() => void remove(epic)}>Remove from panel</Button>
-      <Text muted size="xs">This doesn't change the epic in GitHub.</Text>
+      <Text muted size="xs">{`This doesn't change the epic in ${trackerName(epic)}.`}</Text>
     </Row>
   )
 }
 
 /** The end Callout under the header: null while the epic runs. */
 export function EpicEnd({ epic }: { epic: Epic }) {
-  const n = numberOf(epic.id)
+  const n = labelOf(epic.id)
   const { merged, total } = epic.counts
   switch (epic.end) {
     case 'done':
       return (
-        <Callout tone="success" icon="check" title={`#${n} is done. All ${total} tickets are merged.`}>
+        <Callout tone="success" icon="check" title={`${n} is done. All ${total} tickets are merged.`}>
           <Remove epic={epic} />
         </Callout>
       )
     case 'merge-ready':
       return (
-        <Callout tone="neutral" icon="info" title={`#${n} is ready to merge. Merge the ${prs(epic.mergeReadyPrs.length)} and the orchestrator closes the epic.`}>
+        <Callout tone="neutral" icon="info" title={`${n} is ready to merge. Merge the ${prs(epic.mergeReadyPrs.length)} and the orchestrator closes the epic.`}>
           <Stack gap="xs">
             <Row gap="md" wrap>
-              {epic.mergeReadyPrs.map((pr) => <Link key={pr.number} href={pr.url}>{`PR #${pr.number} · #${numberOf(pr.ticketId)}`}</Link>)}
+              {epic.mergeReadyPrs.map((pr) => <Link key={pr.number} href={pr.url}>{`PR #${pr.number} · ${labelOf(pr.ticketId)}`}</Link>)}
             </Row>
             <Remove epic={epic} />
           </Stack>
@@ -49,7 +50,7 @@ export function EpicEnd({ epic }: { epic: Epic }) {
       const ticket = epic.tickets.find((t) => t.id === epic.failed?.ticketId)
       const pr = ticket?.prs[0]
       return (
-        <Callout tone="warning" icon="warning" title={`#${n} ended: ${merged} of ${total} merged${ticket ? `, #${ticket.number} failed` : ''}.`}>
+        <Callout tone="warning" icon="warning" title={`${n} ended: ${merged} of ${total} merged${ticket ? `, ${labelOf(ticket.id)} failed` : ''}.`}>
           <Stack gap="xs">
             {(ticket?.hasSession || pr) && (
               <Row gap="md" wrap>
@@ -64,7 +65,7 @@ export function EpicEnd({ epic }: { epic: Epic }) {
     }
     case 'stopped':
       return (
-        <Callout tone="warning" icon="warning" title={`#${n} stopped: ${merged} of ${total} merged. The orchestrator is no longer running.`}>
+        <Callout tone="warning" icon="warning" title={`${n} stopped: ${merged} of ${total} merged. The orchestrator is no longer running.`}>
           <Remove epic={epic} />
         </Callout>
       )
@@ -77,7 +78,7 @@ export function EpicEnd({ epic }: { epic: Epic }) {
 export function ReadError({ epics, now }: { epics: Epic[]; now: number }) {
   const failing = epics.filter((e) => e.readError)
   if (!failing.length) return null
-  const source = failing[0].readError?.source === 'orca' ? 'Orca' : 'GitHub'
+  const source = sourceName(failing[0].readError?.source)
   const reads = failing.map((e) => e.lastReadAt).filter((t): t is string => t !== null).sort()
   const age = reads.length ? ` Showing data from ${ago(reads[0], now)} ago.` : ''
   return (

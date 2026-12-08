@@ -1,0 +1,5 @@
+{"ok":true,"result":[
+{"id":"10041","key":"SHOP-41","title":"Coupon field","url":"https://example.atlassian.net/browse/SHOP-41","issueType":{"name":"Story"},"status":{"name":"In Progress","categoryKey":"indeterminate"},"parent":{"key":"SHOP-40","issueTypeName":"Epic"}},
+{"id":"10042","key":"SHOP-42","title":"Tax line","url":"https://example.atlassian.net/browse/SHOP-42","issueType":{"name":"Story"},"status":{"name":"To Do","categoryKey":"new"},"parent":{"key":"SHOP-40","issueTypeName":"Epic"}},
+{"id":"10043","key":"SHOP-43","title":"Receipt email","url":"https://example.atlassian.net/browse/SHOP-43","issueType":{"name":"Task"},"status":{"name":"Done","categoryKey":"done"},"parent":{"key":"SHOP-40","issueTypeName":"Epic"}}
+]}

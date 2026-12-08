@@ -48,8 +48,10 @@ export function hiddenWhenOpen(t: Ticket, line: string | null): boolean {
   return line.split(' · ').every((part) => facts.has(part))
 }
 
-/** One line of state under the title. Null draws no description. */
-export function foldedLine(t: Ticket, now: number): string | null {
+/** One line of state under the title, after the Jira status when there is one. Null draws no description. */
+export const foldedLine = (t: Ticket, now: number): string | null => [t.status, stateLine(t, now)].filter(Boolean).join(' · ') || null
+
+function stateLine(t: Ticket, now: number): string | null {
   const pr = reviewPr(t)
   switch (t.state) {
     case 'Queued':

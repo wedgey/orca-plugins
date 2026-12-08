@@ -1,10 +1,11 @@
 import type { OrcaWorkerApi } from 'orca/worker'
+import { labelOf } from '../model/label'
 import type { Epic, Run } from '../model/types'
 import { shortName } from './runs'
 
 export type Notice = { key: string; title: string; body?: string }
 
-export const hash = (e: Epic) => e.id.slice(e.id.lastIndexOf('#'))
+export const hash = (e: Epic) => labelOf(e.id)
 
 /** The host refuses a notification over these sizes, and a refused show is retried forever. */
 const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s)
@@ -34,8 +35,8 @@ function epicNotices(epics: readonly Epic[]): Notice[] {
   return epics.flatMap((e) => {
     const lanes = e.tickets.flatMap((t): Notice[] => {
       if (t.state === 'Needs you' || t.state === 'Stuck')
-        return [{ key: `${e.id}|needs|${t.id}|${t.question?.askedAt ?? ''}`, title: `#${t.number} needs you · Epic ${hash(e)}`, body: t.question?.text }]
-      if (t.state === 'Failed') return [{ key: `${e.id}|failed|${t.id}`, title: `#${t.number} failed · Epic ${hash(e)}`, body: t.error ?? undefined }]
+        return [{ key: `${e.id}|needs|${t.id}|${t.question?.askedAt ?? ''}`, title: `${labelOf(t.id)} needs you · Epic ${hash(e)}`, body: t.question?.text }]
+      if (t.state === 'Failed') return [{ key: `${e.id}|failed|${t.id}`, title: `${labelOf(t.id)} failed · Epic ${hash(e)}`, body: t.error ?? undefined }]
       return []
     })
     const done: Notice[] = e.end === 'done' ? [{ key: `${e.id}|done`, title: `Epic ${hash(e)} is done`, body: `All ${e.counts.total} tickets are merged.` }] : []

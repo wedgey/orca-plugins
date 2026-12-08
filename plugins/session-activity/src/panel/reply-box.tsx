@@ -1,4 +1,5 @@
 import { Box, Button, Callout, Link, RelativeTime, Row, Spinner, Stack, Text, Textarea, plugin, read, update } from 'orca'
+import { labelOf } from '../model/label'
 import type { Epic, Model, Ticket } from '../model/types'
 import { answered, currentOf, modeOf, pruned, type Asker } from './reply-box/derive'
 import { repliesAtom, type ReplyRecord } from './reply-box/state'
@@ -44,7 +45,7 @@ export function ReplyBox({ ticket, epic, now }: { ticket: Ticket; epic: Epic; no
   if (mode === 'sent') {
     return (
       <Stack gap="sm">
-        <Callout tone="success" icon="check" title={`Reply sent. #${ticket.number} is running again.`} />
+        <Callout tone="success" icon="check" title={`Reply sent. ${labelOf(ticket.id)} is running again.`} />
         <Row gap="xs" align="center" wrap>
           <Text size="xs">{`Your reply: ${text}`}</Text>
           <RelativeTime at={currentOf(ticket, rec)?.at ?? now} muted />
@@ -72,7 +73,7 @@ export function ReplyBox({ ticket, epic, now }: { ticket: Ticket; epic: Epic; no
       {question}
       {mode === 'failed' && <Callout tone="danger" icon="error" title="Reply not sent. The orchestrator session didn't respond." />}
       <Textarea
-        label={`Reply to #${ticket.number}`}
+        label={`Reply to ${labelOf(ticket.id)}`}
         rows={3}
         value={text}
         disabled={sending}

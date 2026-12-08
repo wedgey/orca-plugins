@@ -76,3 +76,9 @@ test('several runs, epics included: "2 runs · 1 needs you · 1 failed", one too
   assert.deepEqual([done.text, done.tone, done.tooltip], ['2 runs', 'success', 'Epic #1103: 9 of 9 merged\nREADME task: done'])
   assert.equal(bar([], runWith('task', 'Failed', ['Failed']), runWith('issue', 'Stopped', ['To do'])).tooltip, 'README task: failed, 0/1 steps\nIssue #1171: stopped, 0/1 steps')
 })
+
+test('a Jira epic shows by key, its one asking ticket too', () => {
+  const jira = (e: ReturnType<typeof epicWith>, key: string) => ({ ...e, id: key, tickets: e.tickets.map((t, i) => ({ ...t, id: `${key}-${i}` })) })
+  shows('SHOP-40 · 1 needs you · 1 of 9 merged', 'warning', undefined, jira(epicWith(1103, 9, 1, ['Needs you']), 'SHOP-40'))
+  assert.equal((item(jira(epicWith(1103, 9, 1, ['Needs you']), 'SHOP-40'), epicWith(1140, 3, 0)) as any).tooltip.split('\n')[0], 'Epic SHOP-40: 1 of 3 lanes active, SHOP-40-0 needs you')
+})

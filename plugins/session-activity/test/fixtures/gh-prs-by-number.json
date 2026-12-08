@@ -1,0 +1,8 @@
+{"data":{"repository":{
+"p71":{"number":71,"url":"https://github.com/acme/shop/pull/71","state":"OPEN","isDraft":false,"createdAt":"2026-12-08T10:00:00Z","headRefName":"feat/shop-41-coupon-field","reviewDecision":null,
+ "reviews":{"nodes":[]},"comments":{"nodes":[{"body":"Reviewer: changes requested · 2 findings","createdAt":"2026-12-08T10:30:00Z"}]},
+ "commits":{"nodes":[{"commit":{"statusCheckRollup":{"contexts":{"nodes":[{"__typename":"CheckRun","status":"COMPLETED","conclusion":"SUCCESS"},{"__typename":"CheckRun","status":"IN_PROGRESS","conclusion":null},{"__typename":"StatusContext","state":"SUCCESS"}]}}}}]}},
+"p70":{"number":70,"url":"https://github.com/acme/shop/pull/70","state":"MERGED","isDraft":false,"createdAt":"2026-12-07T09:00:00Z","headRefName":"wip","reviewDecision":"APPROVED",
+ "reviews":{"nodes":[{"body":"","submittedAt":"2026-12-07T09:30:00Z"}]},"comments":{"nodes":[]},
+ "commits":{"nodes":[{"commit":{"statusCheckRollup":null}}]}}
+}}}

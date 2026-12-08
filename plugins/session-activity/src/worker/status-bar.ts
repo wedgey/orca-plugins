@@ -1,4 +1,5 @@
 import type { OrcaWorkerApi } from 'orca/worker'
+import { labelOf } from '../model/label'
 import type { Epic, Run, RunState } from '../model/types'
 import { hash } from './notifications'
 import { ATTENTION, shortName } from './runs'
@@ -13,7 +14,7 @@ function tooltipLine(e: Epic, several: boolean): string {
   const named = several && needs === 1 ? e.tickets.find((t) => t.state === 'Needs you' || t.state === 'Stuck') : undefined
   const parts = [
     `${e.counts.activeLanes} of ${e.counts.cap} lanes active`,
-    needs && (named ? `#${named.number} needs you` : `${needs} needs you`),
+    needs && (named ? `${labelOf(named.id)} needs you` : `${needs} needs you`),
     e.counts.failed && `${e.counts.failed} failed`
   ]
   return `Epic ${hash(e)}: ${parts.filter(Boolean).join(', ')}`

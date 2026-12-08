@@ -1,6 +1,7 @@
 import { Badge, Link, List, ListItem, RelativeTime, Row, Text } from 'orca'
 import { shortName } from '../model/run-order'
 import { isRunEvent, type Model } from '../model/types'
+import { labelOf } from '../model/label'
 import { eventLine, numberOf, runEventLine } from './shell-derive'
 
 /** shortcut: the node cap is 5000, so only the newest 50 draw; paging comes if the log gets long. */
@@ -16,7 +17,7 @@ export function ActivityTab({ model }: { model: Model }) {
       {events.map((ev, i) => {
         const run = isRunEvent(ev) ? runs.get(ev.runId) : undefined
         // The worker drops a removed run's events; an id with no run still reads as its number.
-        const name = isRunEvent(ev) ? (run ? shortName(run) : ev.runId.startsWith('task:') ? 'task' : `#${numberOf(ev.runId)}`) : `#${numberOf(ev.epicId)}`
+        const name = isRunEvent(ev) ? (run ? shortName(run) : ev.runId.startsWith('task:') ? 'task' : `#${numberOf(ev.runId)}`) : labelOf(ev.epicId)
         const href = isRunEvent(ev) ? (run?.url ?? undefined) : model.epics.find((e) => e.id === ev.epicId)?.url
         const who = isRunEvent(ev) ? ev.runId : ev.ticketId
         return (

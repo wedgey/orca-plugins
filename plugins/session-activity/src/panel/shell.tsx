@@ -1,4 +1,5 @@
 import { Badge, Button, Callout, Collapsible, Heading, Link, Progress, Row, Spinner, Stack, Tab, Tabs, Text, plugin, read, set, update } from 'orca'
+import { labelOf } from '../model/label'
 import { shortName } from '../model/run-order'
 import type { Epic, Model, Run, Ticket } from '../model/types'
 import type { StartEpicProps } from './seams'
@@ -9,14 +10,14 @@ import { TicketRow } from './ticket-row'
 import { ActivityTab } from './activity-tab'
 import { LanesTab } from './lanes-tab'
 import { RunList, goToRun, runView } from './run-card'
-import { ago, askedLine, callouts, clamp, epicTitle, finishedLast, foldedAsks, foldedTitle, numberOf, totals } from './shell-derive'
+import { ago, askedLine, callouts, clamp, epicTitle, finishedLast, foldedAsks, foldedTitle, sourceName, totals, trackerName } from './shell-derive'
 import { modelAtom, openEpicsAtom, openTicketsAtom, startOpenAtom, tabAtom } from './shell-state'
 
 const isFirstLoad = (e: Epic) => e.lastReadAt === null && e.tickets.length === 0
 const mergedLine = (e: Epic) => `${e.counts.merged} of ${e.counts.total} merged`
 const lanesLine = (e: Epic) => `${e.counts.activeLanes} of ${e.counts.cap} lanes active`
 const percent = (e: Epic) => (e.counts.total ? Math.round((100 * e.counts.merged) / e.counts.total) : 0)
-const loading = (e: Epic) => <Spinner label={`Loading #${numberOf(e.id)} from GitHub…`} />
+const loading = (e: Epic) => <Spinner label={`Loading ${labelOf(e.id)} from ${trackerName(e)}…`} />
 
 /** Opens the epic's group and the ticket's row on the Tickets tab. Atoms have no scroll, so it stops there. */
 function goTo(epic: Epic, ticket: Ticket) {
@@ -36,11 +37,11 @@ function GoTo({ epic, ticket, button, label }: { epic: Epic; ticket: Ticket; but
 function Alerts({ epics, now }: { epics: Epic[]; now: number }) {
   const many = epics.length > 1
   const { asks, failed } = callouts(epics)
-  const where = (e: Epic) => (many ? ` · in #${numberOf(e.id)}` : '')
+  const where = (e: Epic) => (many ? ` · in ${labelOf(e.id)}` : '')
   return (
     <Stack gap="sm">
       {asks.map(({ epic, ticket }) => (
-        <Callout key={ticket.id} tone="warning" icon="warning" title={many ? `#${ticket.number} ${ticket.title}${where(epic)}` : `#${ticket.number} needs you`}>
+        <Callout key={ticket.id} tone="warning" icon="warning" title={many ? `${labelOf(ticket.id)} ${ticket.title}${where(epic)}` : `${labelOf(ticket.id)} needs you`}>
           <Stack gap="xs">
             {many && <Text muted size="xs">{askedLine(ticket, now) ?? ''}</Text>}
             {many && <Text size="xs">{clamp(ticket.question?.text ?? '')}</Text>}
@@ -49,7 +50,7 @@ function Alerts({ epics, now }: { epics: Epic[]; now: number }) {
         </Callout>
       ))}
       {failed.map(({ epic, ticket }) => (
-        <Callout key={ticket.id} tone="danger" icon="error" title={`#${ticket.number} failed${where(epic)}`}>
+        <Callout key={ticket.id} tone="danger" icon="error" title={`${labelOf(ticket.id)} failed${where(epic)}`}>
           <GoTo epic={epic} ticket={ticket} button={false} label="See why" />
         </Callout>
       ))}
@@ -129,7 +130,7 @@ function Header({ epics }: { epics: Epic[] }) {
   return (
     <Stack gap="sm">
       <Heading level={3}>{epicTitle(one)}</Heading>
-      <Row><Link href={one.url}>{`#${numberOf(one.id)} on GitHub`}</Link></Row>
+      <Row><Link href={one.url}>{`${labelOf(one.id)} on ${trackerName(one)}`}</Link></Row>
       {!isFirstLoad(one) && <Progress label={mergedLine(one)} value={percent(one)} />}
       {!isFirstLoad(one) && (
         <Row gap="sm" align="center" wrap>
@@ -181,7 +182,7 @@ function RunAlerts({ runs, epics }: { runs: Run[]; epics: Epic[] }) {
 function RunsReadError({ runs, now }: { runs: Run[]; now: number }) {
   if (!runs.every((r) => r.readError)) return null
   const reads = runs.map((r) => r.lastReadAt).filter((t): t is string => t !== null).sort()
-  const source = runs[0].readError?.source === 'orca' ? 'Orca' : 'GitHub'
+  const source = sourceName(runs[0].readError?.source)
   return (
     <Callout tone="warning" icon="warning" title={`Couldn't reach ${source}.${reads.length ? ` Showing data from ${ago(reads[0], now)} ago.` : ''}`}>
       <Button size="xs" variant="outline" onPress={() => void plugin.request('epics.refresh', {}).then((m) => set(modelAtom, m), () => undefined)}>Try again</Button>
@@ -198,7 +199,7 @@ function EpicTabs({ epics, model, now }: { epics: Epic[]; model: Model; now: num
       {epics.length === 1 && (
         <Stack gap="sm">
           <Heading level={3}>{epicTitle(one)}</Heading>
-          <Row><Link href={one.url}>{`#${numberOf(one.id)} on GitHub`}</Link></Row>
+          <Row><Link href={one.url}>{`${labelOf(one.id)} on ${trackerName(one)}`}</Link></Row>
           {isFirstLoad(one) ? loading(one) : <Progress label={mergedLine(one)} value={percent(one)} />}
           {!isFirstLoad(one) && <Text muted size="xs">{lanesLine(one)}</Text>}
           <ReadError epics={epics} now={now} />

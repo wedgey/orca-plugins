@@ -3,8 +3,9 @@ import type { Cli } from './cli'
 
 /** One ticket as the task manager sees it. */
 export type TrackerPr = PullRequest & { createdAt: string; branch: string; verdict: Verdict | null }
-export type TrackerTicket = { id: string; number: number; title: string; url: string; open: boolean; blockers: string[]; prs: TrackerPr[] }
-export type TrackerEpic = { id: string; title: string; url: string; kind: 'github'; tickets: TrackerTicket[] }
+/** `status` is the Jira status name; absent for GitHub. */
+export type TrackerTicket = { id: string; number: number; title: string; url: string; open: boolean; blockers: string[]; prs: TrackerPr[]; status?: string }
+export type TrackerEpic = { id: string; title: string; url: string; kind: 'github' | 'jira'; tickets: TrackerTicket[] }
 export type OpenEpic = { id: string; title: string; ticketCount: number }
 /** An issue started on its own: its open state and its linked PRs, newest first. */
 /** `epic` is true when it has sub-issues, so Start takes it from the Epic tab only. */
@@ -140,7 +141,7 @@ export function verdictOf(pr: Pick<GhPr, 'reviews' | 'comments'>): Verdict | nul
 
 const REVIEW = { APPROVED: 'Approved', CHANGES_REQUESTED: 'Changes requested', REVIEW_REQUIRED: 'Review required' } as const
 
-function toPr(pr: GhPr): TrackerPr {
+export function toPr(pr: GhPr): TrackerPr {
   const contexts = pr.commits.nodes[0]?.commit.statusCheckRollup?.contexts.nodes ?? []
   return {
     number: pr.number,
@@ -235,4 +236,49 @@ export function gitHub(cli: Cli): TaskManager {
     if (res.errors?.length) throw new Error(res.errors[0].message)
     return res.data?.repository.issues.nodes ?? []
   }
+}
+
+/** A PR with its title, for matching a Jira key in the branch or title. */
+export type TitledPr = TrackerPr & { title: string }
+/** A PR's cheap fields from `gh pr list`: enough to match a Jira key. */
+export type PrHead = { number: number; title: string; branch: string; createdAt: string }
+
+/** Cheap fields only: GitHub refuses checks and comments for 100 PRs of a busy repo; 200 of these read in ~2.5 s on cli/cli. */
+const HEAD_LIMIT = '200'
+/** 50 PRs with checks and comments took ~6.6 s on cli/cli; 25 keeps a batch well inside the 15 s an environment read gets. */
+const PR_BATCH = 25
+
+/** shortcut: the newest 200 PRs of the repo; an older ticket's PR is missed, page when a repo shows that. */
+export async function listPrHeads(cli: Cli, repo: string): Promise<PrHead[]> {
+  const list = (await cli('gh', ['pr', 'list', '--repo', repo, '--state', 'all', '--limit', HEAD_LIMIT, '--json', 'number,title,headRefName,createdAt'])) as {
+    number: number
+    title: string
+    headRefName: string
+    createdAt: string
+  }[]
+  return list.map((p) => ({ number: p.number, title: p.title, branch: p.headRefName, createdAt: p.createdAt }))
+}
+
+export const prsQuery = (numbers: number[]): string =>
+  `query PullRequests($owner: String!, $repo: String!) {
+  repository(owner: $owner, name: $repo) {
+${numbers.map((n) => `    p${n}: pullRequest(number: ${n}) { ${PR_FIELDS} }`).join('\n')}
+  }
+}`
+
+/** State, checks, review and the Reviewer line of the given PRs: one aliased GraphQL query per batch. */
+export async function readPrs(cli: Cli, repo: string, heads: PrHead[]): Promise<TitledPr[]> {
+  const [owner, name] = repo.split('/')
+  const batches = Array.from({ length: Math.ceil(heads.length / PR_BATCH) }, (_, i) => heads.slice(i * PR_BATCH, (i + 1) * PR_BATCH))
+  const read = await Promise.all(
+    batches.map(async (batch) => {
+      const res = (await cli('gh', ['api', 'graphql', '-f', `query=${prsQuery(batch.map((h) => h.number))}`, '-f', `owner=${owner}`, '-f', `repo=${name}`])) as Gql<{ repository: Record<string, GhPr | null> | null }>
+      if (res.errors?.length) throw new Error(res.errors[0].message)
+      return batch.flatMap((h) => {
+        const pr = res.data?.repository?.[`p${h.number}`]
+        return pr ? [{ ...toPr(pr), title: h.title }] : []
+      })
+    })
+  )
+  return read.flat()
 }
