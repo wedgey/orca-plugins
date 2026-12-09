@@ -15,7 +15,7 @@ export const lastActivity = (run: OrcaRunState, worker: OrcaWorker): number | nu
   (worker.terminal && run.terminals[worker.terminal]) || null
 
 /** `removed` is when the person removed the epic (ISO); a run created before it stays hidden. */
-export type StoredEpic = { startedAt?: string; startedBy?: 'start-epic' | 'prompt'; removed?: string; environment?: string }
+export type StoredEpic = { startedAt?: string; startedBy?: 'start-epic' | 'prompt'; removed?: string; environment?: string; workspace?: string }
 
 const TICKET_IN_TITLE = /#(\d+)/
 const PROFILE_LINE = /^profile:\s*(\S+)\s*·\s*(\S+)\s*·\s*(\S+)/m

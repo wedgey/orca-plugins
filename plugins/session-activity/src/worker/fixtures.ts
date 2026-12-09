@@ -52,3 +52,13 @@ export const runWith = (kind: 'issue' | 'task', state: Run['state'], steps: Step
   error: null,
   ...over
 })
+
+/** The recorded run's terminals are in this worktree, so a test focused on it sees the recorded epic. */
+export const SPIKE_PATH = '/var/tmp/spike18/repo'
+export const SPIKE = `6e653439-2257-4ece-80f9-93371d69f690::${SPIKE_PATH}`
+
+/** Host answers that focus one workspace, on this computer unless `hostId` names another. */
+export const focusOn = (workspaceId: string, path: string, hostId: string | null = 'local') => ({
+  'workspace.readContext': { workspaceId, branch: 'main', displayName: 'repo', terminals: [] },
+  'workspace.list': { workspaces: [{ id: workspaceId, kind: 'worktree', name: 'repo', path, branch: 'main', hostId }], truncated: false }
+})

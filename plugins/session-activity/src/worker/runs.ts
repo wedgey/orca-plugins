@@ -7,7 +7,7 @@ export const ISSUE_PREFIX = 'Issue: '
 export const TASK_PREFIX = 'Task: '
 
 /** `startedBy: 'start'` when the Start form launched it; `removed` as for epics. */
-export type StoredRun = { startedAt?: string; startedBy?: 'start' | 'prompt'; removed?: string; environment?: string }
+export type StoredRun = { startedAt?: string; startedBy?: 'start' | 'prompt'; removed?: string; environment?: string; workspace?: string }
 
 /** The run an objective names by its prefix, checked before the epic parse; null when it has no run prefix. `id` is null for an issue link that does not parse. */
 export function runOfObjective(

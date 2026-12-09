@@ -205,9 +205,19 @@ async function readLinks(cli) {
     const jira = [...new Map(
       [...w.linkedItems ?? [], w.linkedWorkItem].filter((i) => i?.provider === "jira").map((i) => ({ key: String(i.identifier ?? i.jiraIdentifier ?? /\/browse\/([^/?#]+)/.exec(i.url ?? "")?.[1] ?? "").toUpperCase(), url: i.url ?? "" })).filter((j) => j.key).map((j) => [j.key, j])
     ).values()];
-    return { path: w.path, projectId: w.projectId ?? null, issues: [.../* @__PURE__ */ new Set([w.linkedIssue, ...items])].filter(Number.isInteger), jira, runs: [...runsOf.get(w.id) ?? []] };
-  }).filter((l) => l.issues.length || l.jira.length);
+    return {
+      id: w.id ?? null,
+      path: w.path,
+      projectId: w.projectId ?? null,
+      issues: [.../* @__PURE__ */ new Set([w.linkedIssue, ...items])].filter(Number.isInteger),
+      jira,
+      runs: [...runsOf.get(w.id) ?? []],
+      parent: w.lineage?.parentWorktreeId ?? w.parentWorktreeId ?? null,
+      run: w.lineage?.orchestrationRunId ?? null
+    };
+  });
 }
+var links = (l) => l.issues.length > 0 || l.jira.length > 0;
 async function readRuns(cli) {
   const { runs } = await orca(cli, ["orchestration", "run-list", "--full"]);
   return runs.map((r) => ({ id: r.id, objective: r.objective ?? "", coordinator: r.coordinator_handle ?? null, createdAt: isoOf(r.created_at) }));
@@ -220,7 +230,7 @@ async function readTerminalList(cli) {
     panes: Object.fromEntries(
       list.map((t) => [
         t.handle,
-        { paneKey: t.tabId && t.leafId ? `${t.tabId}:${t.leafId}` : null, path: t.worktreePath ?? null, branch: t.branch?.replace(/^refs\/heads\//, "") ?? null, agent: t.agentIdentity ?? null }
+        { paneKey: t.tabId && t.leafId ? `${t.tabId}:${t.leafId}` : null, worktreeId: t.worktreeId ?? null, path: t.worktreePath ?? null, branch: t.branch?.replace(/^refs\/heads\//, "") ?? null, agent: t.agentIdentity ?? null }
       ])
     )
   };
@@ -913,6 +923,37 @@ function notifier(orca2) {
   return (epics, runs = []) => chain = chain.then(() => run2(epics, runs));
 }
 
+// src/worker/focus.ts
+var isFocus = (f, env, worktreeId, path) => !!f && (!!worktreeId && (worktreeId === f.workspaceId || worktreeId === f.rowId) || // An id names one worktree everywhere; the same folder may be another host's checkout, so a folder needs the environment too.
+!!path && path === f.path && f.env !== void 0 && env === f.env);
+function homesOf(runs) {
+  const out = /* @__PURE__ */ new Map();
+  for (const [id, s] of runs) {
+    const env = s.environment ?? null;
+    const homes = [s.run.coordinator, ...s.workers.map((w) => w.terminal)].map((h) => h ? s.panes?.[h] : void 0).filter((p) => !!p).map((p) => ({ env, worktreeId: p.worktreeId, path: p.path }));
+    if (homes.length) out.set(id, homes);
+  }
+  return out;
+}
+function owned(f, { runs, trees, starts, lineage, homes }) {
+  const mine = /* @__PURE__ */ new Set();
+  if (!f) return mine;
+  for (const [id, workspace] of starts) if (workspace && (workspace === f.workspaceId || workspace === f.rowId)) mine.add(id);
+  for (const [id, hs] of homes) if (hs.some((h) => isFocus(f, h.env, h.worktreeId, h.path))) mine.add(id);
+  for (const [env, rows] of trees) {
+    for (const row of rows) {
+      if (!isFocus(f, env, row.id, row.path)) continue;
+      const parent = row.parent ? rows.find((r) => r.id === row.parent) : void 0;
+      for (const epic of [...row.epics ?? [], ...parent?.epics ?? []]) mine.add(epic);
+      if (!row.run) continue;
+      const tied = lineage.get(`${env}|${row.run}`)?.epic;
+      if (tied) mine.add(tied);
+      for (const [id, s] of runs) if (s.run.id === row.run && (s.environment ?? null) === env) mine.add(id);
+    }
+  }
+  return mine;
+}
+
 // src/worker/status-bar.ts
 var sum = (epics, f) => epics.reduce((n, e) => n + f(e), 0);
 var needsYou = (e) => e.counts.needsYou + e.counts.stuck;
@@ -1049,6 +1090,8 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
   const ghErrors = /* @__PURE__ */ new Map();
   let linked = /* @__PURE__ */ new Map();
   const linkCheck = /* @__PURE__ */ new Map();
+  const trees = /* @__PURE__ */ new Map();
+  const homes = /* @__PURE__ */ new Map();
   const repoAt = /* @__PURE__ */ new Map();
   const jiraUrls = /* @__PURE__ */ new Map();
   const jiraRepos = /* @__PURE__ */ new Map();
@@ -1095,7 +1138,13 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
   const headsOf = (reads, env, repo) => shared(reads.heads, `${env}|${repo}`, () => viaEnv(env, listPrHeads(cliFor(env), repo)));
   const prsOf = (reads, env, repo, heads) => shared(reads.prs, `${env}|${repo}|${heads.map((h) => h.number).sort((a, b) => a - b)}`, () => viaEnv(env, readPrs(cliFor(env), repo, heads)));
   const prsSeen = /* @__PURE__ */ new Map();
-  let model = { epics: [], runs: [], lanes: { inUse: 0, cap: DEFAULT_CAP }, activity: [] };
+  let all = { epics: [], runs: [], lanes: { inUse: 0, cap: DEFAULT_CAP }, activity: [] };
+  let model = all;
+  let focus = null;
+  let focusRead = false;
+  let hasAll = false;
+  let focusSeq = 0;
+  const focusSeen = /* @__PURE__ */ new Map();
   let posted = "";
   let stopped = false;
   const showStatusBar = statusBar(orca2);
@@ -1190,9 +1239,9 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
     const earlyAgents = last.some((s) => s.kind) ? readAgents(c) : null;
     earlyAgents?.catch(() => {
     });
-    const [all, { last: terminals, panes }] = await (take(sweptRuns, environment) ?? Promise.all([readRuns(c), readTerminalList(c)]));
+    const [all2, { last: terminals, panes }] = await (take(sweptRuns, environment) ?? Promise.all([readRuns(c), readTerminalList(c)]));
     const newest = /* @__PURE__ */ new Map();
-    for (const r of all) {
+    for (const r of all2) {
       const named = runOfObjective(r.objective, r.id, tm.parse);
       const id = named ? named.id : idOf(r) ?? lineage.get(`${environment}|${r.id}`)?.epic;
       if (id && (!newest.has(id) || newest.get(id).run.createdAt < r.createdAt)) newest.set(id, { run: r, kind: named?.kind });
@@ -1202,7 +1251,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
     const states = await Promise.all(
       [...newest].map(async ([id, { run: run2, kind }]) => {
         const state = await (early.get(run2.id) ?? readRun(c, run2, terminals, dispatchCache));
-        return [id, { ...state, run: run2, terminals, environment, ...kind && { kind, panes, agents } }];
+        return [id, { ...state, run: run2, terminals, environment, panes, ...kind && { kind, agents } }];
       })
     );
     return new Map(states);
@@ -1235,15 +1284,15 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
         const terminals = skipped("runs", env) ? null : within(READ_MS, readTerminalList(c));
         terminals?.catch(() => {
         });
-        const [links, all] = await Promise.all([read("worktrees", () => readLinks(c)), read("runs", () => readRuns(c))]);
-        const holds = all.some((r) => idOf(r)) || links.some((l) => {
+        const [links2, all2] = await Promise.all([read("worktrees", () => readLinks(c)), read("runs", () => readRuns(c))]);
+        const holds = all2.some((r) => idOf(r)) || links2.some((l) => {
           const repo = repoAt.get(`${env}|${l.path}`) ?? (l.projectId && tm.repoOfProject(l.projectId));
           return linkIds(l, repo).some(mayBeEpic) || !repo && l.issues.length > 0;
         });
         if (holds && !stopped) {
-          if (answered.has("worktrees")) sweptLinks.set(env, links);
+          if (answered.has("worktrees")) sweptLinks.set(env, links2);
           if (answered.has("runs") && terminals) {
-            const both = terminals.then((t) => [all, t]);
+            const both = terminals.then((t) => [all2, t]);
             both.catch(() => {
             });
             sweptRuns.set(env, both);
@@ -1271,12 +1320,12 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
     await Promise.all(
       [null, ...envs].map(async (env) => {
         const swept = take(sweptLinks, env);
-        const links = skipped("worktrees", env) ? null : swept ?? await (env ? within(READ_MS, readLinks(cliFor(env))) : readLinks(cli)).catch((e) => {
+        const links2 = skipped("worktrees", env) ? null : swept ?? await (env ? within(READ_MS, readLinks(cliFor(env))) : readLinks(cli)).catch((e) => {
           if (!failed("worktrees", env, e) && linkErrors.get(env) !== message(e)) orca2.log(`worktree list${env ? ` (${env})` : ""}: ${message(e)}`);
           linkErrors.set(env, message(e));
           return null;
         });
-        if (!links) {
+        if (!links2) {
           for (const [id, e] of linked) if (e === env) found.set(id, env);
           return;
         }
@@ -1285,6 +1334,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
         ok.add(`worktrees|${env}`);
         held.set(env, false);
         const parents = /* @__PURE__ */ new Map();
+        const epicsAt = /* @__PURE__ */ new Map();
         const check = async (id, isEpic) => {
           if (due(id, env)) {
             try {
@@ -1300,7 +1350,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
           }
           if (linkCheck.get(id)?.epic) found.set(id, env);
         };
-        for (const l of links) {
+        for (const l of links2.filter(links)) {
           const key = `${env}|${l.path}`;
           const repo = repoAt.get(key) ?? (l.projectId && tm.repoOfProject(l.projectId) || await viaEnv(env, tmFor(env).repoOf(l.path)).catch(() => null));
           if (repo) repoAt.set(key, repo);
@@ -1322,12 +1372,15 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
           const may = linkIds(l, repo).some(mayBeEpic);
           if (may) held.set(env, true);
           parents.set(l.path, may);
-          const epic = [...l.jira.map((j) => j.key), ...ids].find((id) => linkCheck.get(id)?.epic);
+          const epics = [...l.jira.map((j) => j.key), ...ids].filter((id) => linkCheck.get(id)?.epic);
+          const epic = epics[0];
+          epicsAt.set(l.path, epics);
           for (const run2 of epic ? l.runs : []) {
             tied ||= lineage.get(`${env}|${run2}`)?.epic !== epic;
             lineage.set(`${env}|${run2}`, { epic, path: l.path });
           }
         }
+        trees.set(env, links2.map((l) => ({ id: l.id, path: l.path, parent: l.parent, run: l.run, epics: epicsAt.get(l.path) })));
         for (const [key, { path }] of lineage) {
           if (key.startsWith(`${env}|`) && !parents.get(path)) {
             lineage.delete(key);
@@ -1341,7 +1394,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
     return tied;
   }
   const ghKey = (id, issue) => issue ? `issue:${id}` : id;
-  const ghDue = (id, issue, all) => all || now() >= ghNext || !(issue ? issues : trackers).has(id) && !ghErrors.has(ghKey(id, issue));
+  const ghDue = (id, issue, all2) => all2 || now() >= ghNext || !(issue ? issues : trackers).has(id) && !ghErrors.has(ghKey(id, issue));
   const envFor = (id, issue) => runs.get(id)?.environment ?? (issue ? storedRuns : stored)[id]?.environment ?? (issue || runs.has(id) ? null : linked.get(id)) ?? null;
   function readEarly(reads, force) {
     for (const id of /* @__PURE__ */ new Set([...linked.keys(), ...runs.keys(), ...Object.keys(stored)])) {
@@ -1353,9 +1406,9 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
       for (const p of prsSeen.get(id) ?? []) if (p.env === env) void prsOf(reads, env, p.repo, p.heads);
     }
   }
-  async function readGitHub(items, all, reads) {
+  async function readGitHub(items, all2, reads) {
     const t = now();
-    items = items.filter(({ id, issue }) => ghDue(id, issue, all) && !down(envFor(id, issue)));
+    items = items.filter(({ id, issue }) => ghDue(id, issue, all2) && !down(envFor(id, issue)));
     if (!items.length) return;
     let rateLimited = false;
     await Promise.all(
@@ -1375,7 +1428,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
         }
       })
     );
-    if (all || t >= ghNext || rateLimited) {
+    if (all2 || t >= ghNext || rateLimited) {
       ghDelay = nextDelay(ghDelay, rateLimited);
       ghNext = t + ghDelay;
     }
@@ -1481,7 +1534,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
       const shown = new Set(ids);
       const shownRuns = new Set(runIds);
       const inUse = epics.reduce((n, e) => n + e.counts.activeLanes, 0) + built.reduce((n, r) => n + r.lanes.filter((l) => l.holdsLane).length, 0);
-      model = {
+      all = {
         epics,
         runs: built,
         lanes: { inUse, cap },
@@ -1489,14 +1542,33 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
           (a) => isRunEvent(a) ? shownRuns.has(a.runId) && a.at > (storedRuns[a.runId]?.removed ?? "") : shown.has(a.epicId) && a.at > (stored[a.epicId]?.removed ?? "")
         )
       };
-      const json = JSON.stringify(model);
-      if (json !== posted && !stopped) {
-        posted = json;
-        orca2.panels.post("epics.changed", model);
-      }
-      if (!stopped) void Promise.all([showStatusBar(model.epics, model.runs), notify(model.epics, model.runs)]);
+      for (const [id, h] of homesOf(runs)) homes.set(id, h);
+      hasAll = true;
+      publish();
+      if (!stopped) void Promise.all([showStatusBar(all.epics, all.runs), notify(all.epics, all.runs)]);
     } catch (e) {
       orca2.log(`refresh: ${message(e)}`);
+    }
+  }
+  function publish() {
+    if (!hasAll) return;
+    const mine = owned(focus, {
+      runs,
+      trees,
+      lineage,
+      homes,
+      starts: [...Object.entries(stored), ...Object.entries(storedRuns)].map(([id, s]) => [id, s.workspace])
+    });
+    model = {
+      epics: all.epics.filter((e) => mine.has(e.id)),
+      runs: all.runs.filter((r) => mine.has(r.id)),
+      lanes: all.lanes,
+      activity: all.activity.filter((a) => mine.has(isRunEvent(a) ? a.runId : a.epicId))
+    };
+    const json = JSON.stringify(model);
+    if (json !== posted && !stopped) {
+      posted = json;
+      orca2.panels.post("epics.changed", model);
     }
   }
   async function adoptTasks() {
@@ -1506,7 +1578,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
     for (const [id, s] of made) {
       const i = fresh.findIndex((p) => p.at <= s.run.createdAt);
       if (i < 0) continue;
-      storedRuns[id] = { startedAt: fresh[i].at, startedBy: "start" };
+      storedRuns[id] = { startedAt: fresh[i].at, startedBy: "start", ...fresh[i].workspace ? { workspace: fresh[i].workspace } : {} };
       fresh.splice(i, 1);
       changed = true;
       await save("runs", storedRuns);
@@ -1554,7 +1626,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
   });
   const ticketOf = (given) => {
     const ticketId = tm.parse(given)?.id ?? given;
-    for (const epic of model.epics) {
+    for (const epic of all.epics) {
       const ticket = epic.tickets.find((t) => t.id === ticketId);
       if (ticket) return { epic, ticket, run: runs.get(epic.id) ?? null };
     }
@@ -1603,12 +1675,32 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
     return found;
   };
   async function locateFocus() {
-    const ws = await focused().catch(() => null);
-    focusEnv = ws && !onThisComputer(ws) ? located.get(ws.workspaceId)?.environment ?? null : null;
-    if (!ws || onThisComputer(ws) || located.has(ws.workspaceId) || now() < (lostUntil.get(ws.workspaceId) ?? 0)) return;
+    const seq = focusSeq;
+    const ws = await focused().catch(() => void 0);
+    const here = !ws || onThisComputer(ws);
+    const env = () => here ? null : located.get(ws.workspaceId)?.environment;
+    const take2 = () => {
+      if (ws === void 0 || seq !== focusSeq && ws?.workspaceId !== focus?.workspaceId) return;
+      focus = ws && { workspaceId: ws.workspaceId, rowId: ws.rowId, path: ws.path, env: env() };
+      if (focus) focusSeen.set(focus.workspaceId, focus);
+      focusRead = true;
+    };
+    focusEnv = env() ?? null;
+    take2();
+    if (here || located.has(ws.workspaceId) || now() < (lostUntil.get(ws.workspaceId) ?? 0)) return;
     lostUntil.set(ws.workspaceId, now() + POLL_MS);
     focusEnv = (await where(ws.workspaceId).catch(() => null))?.environment ?? null;
+    take2();
   }
+  orca2.events.on("workspace.changed", ({ context }) => {
+    const id = context?.workspaceId ?? null;
+    if (id === (focus?.workspaceId ?? null)) return;
+    focusSeq++;
+    focus = id ? focusSeen.get(id) ?? { workspaceId: id, rowId: id, path: null } : null;
+    if (focus) focusSeen.set(id, focus);
+    publish();
+    if (focusRead) void refresh();
+  });
   async function openList(list) {
     try {
       const ws = await focused();
@@ -1623,7 +1715,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
   }
   orca2.panels.handle("epics.open", async () => {
     const got = await openList((t, repo) => t.openEpics(repo));
-    return "error" in got ? got : { epics: got.items, running: model.epics.filter(isRunning).map((e) => e.id), repo: got.repo };
+    return "error" in got ? got : { epics: got.items, running: all.epics.filter(isRunning).map((e) => e.id), repo: got.repo };
   });
   const sessionLive = (id) => {
     const s = runs.get(id);
@@ -1631,7 +1723,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
   };
   orca2.panels.handle("issues.open", async () => {
     const got = await openList((t, repo) => t.openIssues(repo));
-    return "error" in got ? got : { issues: got.items, running: model.runs.filter((r) => sessionLive(r.id)).map((r) => r.id), repo: got.repo };
+    return "error" in got ? got : { issues: got.items, running: all.runs.filter((r) => sessionLive(r.id)).map((r) => r.id), repo: got.repo };
   });
   async function focusedHere(none) {
     let ws = null;
@@ -1698,7 +1790,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
       return { error: e instanceof CliError && e.code === "rate_limited" ? "rate_limited" : "invalid_epic", reason: message(e) };
     }
     if (!epic.tickets.length) return { error: "invalid_epic", reason: `${parsed.id} has no sub-issues.` };
-    if (model.epics.some((e) => e.id === parsed.id && isRunning(e))) return { error: "already_running", reason: `${parsed.id} already has an orchestrator.` };
+    if (all.epics.some((e) => e.id === parsed.id && isRunning(e))) return { error: "already_running", reason: `${parsed.id} already has an orchestrator.` };
     const mine = stored[parsed.id];
     if (justStarted(mine, runs.get(parsed.id))) return { error: "already_running", reason: `${parsed.id} was started a moment ago.` };
     const wrong = await notIn(ws, parsed.id.slice(0, parsed.id.lastIndexOf("#")));
@@ -1709,7 +1801,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
     if (failed2) return failed2;
     trackers.set(parsed.id, { epic, at: iso() });
     ghErrors.delete(parsed.id);
-    stored[parsed.id] = { startedAt: at, startedBy: "start-epic", ...mine?.removed ? { removed: mine.removed } : {}, ...env ? { environment: env } : {} };
+    stored[parsed.id] = { startedAt: at, startedBy: "start-epic", workspace: ws.workspaceId, ...mine?.removed ? { removed: mine.removed } : {}, ...env ? { environment: env } : {} };
     await save("epics", stored);
     await refresh();
     return { started: true };
@@ -1746,7 +1838,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
     if (failed2) return failed2;
     issues.set(id, { issue, at: iso() });
     ghErrors.delete(ghKey(id, true));
-    storedRuns[id] = { startedAt: at, startedBy: "start", ...mine?.removed ? { removed: mine.removed } : {}, ...env ? { environment: env } : {} };
+    storedRuns[id] = { startedAt: at, startedBy: "start", workspace: ws.workspaceId, ...mine?.removed ? { removed: mine.removed } : {}, ...env ? { environment: env } : {} };
     await save("runs", storedRuns);
     await refresh();
     return { started: true };
@@ -1758,7 +1850,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
     const at = iso();
     const failed2 = await launch(here.ws, runPromptFor({ kind: "task", text }, notes));
     if (failed2) return failed2;
-    pendingTasks = [...pendingTasks, { text, at }];
+    pendingTasks = [...pendingTasks, { text, at, workspace: here.ws.workspaceId }];
     await save("pendingTasks", pendingTasks);
     await refresh();
     return { started: true };

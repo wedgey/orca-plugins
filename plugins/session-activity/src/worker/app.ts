@@ -10,7 +10,8 @@ import { CONTRACT } from './contract-copy'
 import { gitHub, listPrHeads, readPrs, type PrHead, type TaskManager, type TitledPr, type TrackerEpic, type TrackerIssue } from './github'
 import { isJiraKey, jiraEpic, parseJiraUrl, prMatches, withPrs } from './jira'
 import { notifier } from './notifications'
-import { locate, within, orca as orcaCli, readAgents, readLinks, readRun, readRuns, readTerminalList, type Location, type OrcaDispatch, type OrcaRunState, type OrcaWorker } from './orca'
+import { homesOf, owned, type Focus, type Home, type Tree } from './focus'
+import { links as linksAny, locate, within, orca as orcaCli, readAgents, readLinks, readRun, readRuns, readTerminalList, type Location, type OrcaDispatch, type OrcaRunState, type OrcaWorker } from './orca'
 import { buildRun, diffRuns, runOfObjective, runPromptFor, withStepStarts, type RunSnapshot, type StoredRun } from './runs'
 import { statusBar } from './status-bar'
 
@@ -76,7 +77,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
   let stored: Record<string, StoredEpic> = {}
   let storedRuns: Record<string, StoredRun> = {}
   /** Task starts whose session has not made its run yet: a task has no id until then. */
-  let pendingTasks: { text: string; at: string }[] = []
+  let pendingTasks: { text: string; at: string; workspace?: string }[] = []
   let activity: (ActivityEvent | RunActivityEvent)[] = []
   let snapshot: Snapshot = {}
   let runSnapshot: RunSnapshot = {}
@@ -92,6 +93,10 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
   let linked = new Map<string, string | null>()
   /** Whether a linked issue is an epic, and when a "no" or a failed check may ask GitHub again. */
   const linkCheck = new Map<string, { epic: boolean; next: number; error?: string }>()
+  /** Each runtime's worktrees from its last list, kept while it is down. */
+  const trees = new Map<string | null, Tree[]>()
+  /** Each run's terminals last seen open. */
+  const homes = new Map<string, Home[]>()
   const repoAt = new Map<string, string>()
   /** A Jira epic's link and the repos of the worktrees that link it, whose PRs may name its tickets. */
   const jiraUrls = new Map<string, string>()
@@ -154,7 +159,19 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     shared(reads.prs, `${env}|${repo}|${heads.map((h) => h.number).sort((a, b) => a - b)}`, () => viaEnv(env, readPrs(cliFor(env), repo, heads)))
   /** Each Jira epic's last matched PRs per environment and repo, which the next refresh reads early. */
   const prsSeen = new Map<string, { env: string | null; repo: string; heads: PrHead[] }[]>()
-  let model: Model = { epics: [], runs: [], lanes: { inUse: 0, cap: DEFAULT_CAP }, activity: [] }
+  /** Every shown epic and run, whichever workspace they belong to: the status bar, notifications and starts read it. */
+  let all: Model = { epics: [], runs: [], lanes: { inUse: 0, cap: DEFAULT_CAP }, activity: [] }
+  /** What the panel gets: only the focused workspace's work. */
+  let model: Model = all
+  /** The focused workspace; null when none is. */
+  let focus: Focus | null = null
+  /** Whether a refresh has read the focus yet, and whether one has built `all`: before that the panel keeps its loading state. */
+  let focusRead = false
+  let hasAll = false
+  /** Rises with each switch, so a refresh's read that started before one does not undo it. */
+  let focusSeq = 0
+  /** Each workspace's last read focus, so a switch back to one is matched by folder at once. */
+  const focusSeen = new Map<string, Focus>()
   let posted = ''
   let stopped = false
   const showStatusBar = statusBar(orca)
@@ -275,7 +292,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
       [...newest].map(async ([id, { run, kind }]) => {
         const state = await (early.get(run.id) ?? readRun(c, run, terminals, dispatchCache))
         // An early read holds the last list's run and no terminals; this refresh's replace them.
-        return [id, { ...state, run, terminals, environment, ...(kind && { kind, panes, agents }) }] as const
+        return [id, { ...state, run, terminals, environment, panes, ...(kind && { kind, agents }) }] as const
       })
     )
     return new Map(states)
@@ -380,6 +397,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
         held.set(env, false)
         /** Each linking worktree's path, true when it may still link an epic. */
         const parents = new Map<string, boolean>()
+        const epicsAt = new Map<string, string[]>()
         /** Asks once per due check whether a link is an epic. */
         const check = async (id: string, isEpic: () => Promise<boolean>) => {
           if (due(id, env)) {
@@ -396,7 +414,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
           }
           if (linkCheck.get(id)?.epic) found.set(id, env)
         }
-        for (const l of links) {
+        for (const l of links.filter(linksAny)) {
           const key = `${env}|${l.path}`
           const repo = repoAt.get(key) ?? ((l.projectId && tm.repoOfProject(l.projectId)) || (await viaEnv(env, tmFor(env).repoOf(l.path)).catch(() => null)))
           if (repo) repoAt.set(key, repo)
@@ -420,12 +438,15 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
           const may = linkIds(l, repo).some(mayBeEpic)
           if (may) held.set(env, true)
           parents.set(l.path, may)
-          const epic = [...l.jira.map((j) => j.key), ...ids].find((id) => linkCheck.get(id)?.epic)
+          const epics = [...l.jira.map((j) => j.key), ...ids].filter((id) => linkCheck.get(id)?.epic)
+          const epic = epics[0]
+          epicsAt.set(l.path, epics)
           for (const run of epic ? l.runs : []) {
             tied ||= lineage.get(`${env}|${run}`)?.epic !== epic
             lineage.set(`${env}|${run}`, { epic: epic!, path: l.path })
           }
         }
+        trees.set(env, links.map((l) => ({ id: l.id, path: l.path, parent: l.parent, run: l.run, epics: epicsAt.get(l.path) })))
         for (const [key, { path }] of lineage) {
           if (key.startsWith(`${env}|`) && !parents.get(path)) {
             lineage.delete(key)
@@ -604,7 +625,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
       const shown = new Set(ids)
       const shownRuns = new Set(runIds)
       const inUse = epics.reduce((n, e) => n + e.counts.activeLanes, 0) + built.reduce((n, r) => n + r.lanes.filter((l) => l.holdsLane).length, 0)
-      model = {
+      all = {
         epics,
         runs: built,
         lanes: { inUse, cap },
@@ -612,14 +633,35 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
           isRunEvent(a) ? shownRuns.has(a.runId) && a.at > (storedRuns[a.runId]?.removed ?? '') : shown.has(a.epicId) && a.at > (stored[a.epicId]?.removed ?? '')
         )
       }
-      const json = JSON.stringify(model)
-      if (json !== posted && !stopped) {
-        posted = json
-        orca.panels.post('epics.changed', model)
-      }
-      if (!stopped) void Promise.all([showStatusBar(model.epics, model.runs), notify(model.epics, model.runs)])
+      for (const [id, h] of homesOf(runs)) homes.set(id, h)
+      hasAll = true
+      publish()
+      if (!stopped) void Promise.all([showStatusBar(all.epics, all.runs), notify(all.epics, all.runs)])
     } catch (e) {
       orca.log(`refresh: ${message(e)}`)
+    }
+  }
+
+  /** Posts the focused workspace's part of the last refresh, read with the focus as it is now, so a refresh that began before a switch never posts the old workspace's work. */
+  function publish() {
+    if (!hasAll) return
+    const mine = owned(focus, {
+      runs,
+      trees,
+      lineage,
+      homes,
+      starts: [...Object.entries(stored), ...Object.entries(storedRuns)].map(([id, s]) => [id, s.workspace] as [string, string | undefined])
+    })
+    model = {
+      epics: all.epics.filter((e) => mine.has(e.id)),
+      runs: all.runs.filter((r) => mine.has(r.id)),
+      lanes: all.lanes,
+      activity: all.activity.filter((a) => mine.has(isRunEvent(a) ? a.runId : a.epicId))
+    }
+    const json = JSON.stringify(model)
+    if (json !== posted && !stopped) {
+      posted = json
+      orca.panels.post('epics.changed', model)
     }
   }
 
@@ -634,7 +676,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     for (const [id, s] of made) {
       const i = fresh.findIndex((p) => p.at <= s.run.createdAt)
       if (i < 0) continue
-      storedRuns[id] = { startedAt: fresh[i].at, startedBy: 'start' }
+      storedRuns[id] = { startedAt: fresh[i].at, startedBy: 'start', ...(fresh[i].workspace ? { workspace: fresh[i].workspace } : {}) }
       fresh.splice(i, 1)
       changed = true
       await save('runs', storedRuns)
@@ -687,7 +729,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
 
   const ticketOf = (given: string) => {
     const ticketId = tm.parse(given)?.id ?? given
-    for (const epic of model.epics) {
+    for (const epic of all.epics) {
       const ticket = epic.tickets.find((t) => t.id === ticketId)
       if (ticket) return { epic, ticket, run: runs.get(epic.id) ?? null }
     }
@@ -752,13 +794,38 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
 
   /** Learns which Orca holds a focused workspace on another computer, so the next reads include that runtime. */
   async function locateFocus() {
-    const ws = await focused().catch(() => null)
-    focusEnv = ws && !onThisComputer(ws) ? (located.get(ws.workspaceId)?.environment ?? null) : null
-    if (!ws || onThisComputer(ws) || located.has(ws.workspaceId) || now() < (lostUntil.get(ws.workspaceId) ?? 0)) return
+    const seq = focusSeq
+    const ws = await focused().catch(() => undefined)
+    const here = !ws || onThisComputer(ws)
+    const env = () => (here ? null : located.get(ws!.workspaceId)?.environment)
+    // A host error keeps the last focus; a read that began before a switch only fills in the workspace the switch named.
+    const take = () => {
+      if (ws === undefined || (seq !== focusSeq && ws?.workspaceId !== focus?.workspaceId)) return
+      focus = ws && { workspaceId: ws.workspaceId, rowId: ws.rowId, path: ws.path, env: env() }
+      if (focus) focusSeen.set(focus.workspaceId, focus)
+      focusRead = true
+    }
+    focusEnv = env() ?? null
+    take()
+    if (here || located.has(ws!.workspaceId) || now() < (lostUntil.get(ws!.workspaceId) ?? 0)) return
     // Set before the lookup: the poll's own time limit can end it first, and the next tick must not start another.
-    lostUntil.set(ws.workspaceId, now() + POLL_MS)
-    focusEnv = (await where(ws.workspaceId).catch(() => null))?.environment ?? null
+    lostUntil.set(ws!.workspaceId, now() + POLL_MS)
+    focusEnv = (await where(ws!.workspaceId).catch(() => null))?.environment ?? null
+    take()
   }
+
+  orca.events.on('workspace.changed', ({ context }) => {
+    const id = context?.workspaceId ?? null
+    // A terminal opened, closed or renamed in the same workspace changes nothing here.
+    if (id === (focus?.workspaceId ?? null)) return
+    focusSeq++
+    focus = id ? (focusSeen.get(id) ?? { workspaceId: id, rowId: id, path: null }) : null
+    if (focus) focusSeen.set(id!, focus)
+    // From memory first, so the old workspace's work is gone at once; the refresh then locates and reads the new one.
+    publish()
+    // Before the first refresh has read the focus, that refresh reads this one.
+    if (focusRead) void refresh()
+  })
 
   /** The focused workspace's repo for a Start list, and the Orca environment to read it through. */
   async function openList<T>(list: (t: TaskManager, repo: string) => Promise<T>): Promise<{ items: T; repo: string } | { error: string; reason: string }> {
@@ -776,7 +843,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
 
   orca.panels.handle('epics.open', async (): Out<'epics.open'> => {
     const got = await openList((t, repo) => t.openEpics(repo))
-    return 'error' in got ? got : { epics: got.items, running: model.epics.filter(isRunning).map((e) => e.id), repo: got.repo }
+    return 'error' in got ? got : { epics: got.items, running: all.epics.filter(isRunning).map((e) => e.id), repo: got.repo }
   })
 
   /** Whether an issue or task run's session is open now. */
@@ -787,7 +854,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
 
   orca.panels.handle('issues.open', async (): Out<'issues.open'> => {
     const got = await openList((t, repo) => t.openIssues(repo))
-    return 'error' in got ? got : { issues: got.items, running: model.runs.filter((r) => sessionLive(r.id)).map((r) => r.id), repo: got.repo }
+    return 'error' in got ? got : { issues: got.items, running: all.runs.filter((r) => sessionLive(r.id)).map((r) => r.id), repo: got.repo }
   })
 
   type Failure = { error: StartError; reason: string }
@@ -871,7 +938,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
       return { error: e instanceof CliError && e.code === 'rate_limited' ? 'rate_limited' : 'invalid_epic', reason: message(e) }
     }
     if (!epic.tickets.length) return { error: 'invalid_epic', reason: `${parsed.id} has no sub-issues.` }
-    if (model.epics.some((e) => e.id === parsed.id && isRunning(e))) return { error: 'already_running', reason: `${parsed.id} already has an orchestrator.` }
+    if (all.epics.some((e) => e.id === parsed.id && isRunning(e))) return { error: 'already_running', reason: `${parsed.id} already has an orchestrator.` }
     const mine = stored[parsed.id]
     if (justStarted(mine, runs.get(parsed.id))) return { error: 'already_running', reason: `${parsed.id} was started a moment ago.` }
     const wrong = await notIn(ws, parsed.id.slice(0, parsed.id.lastIndexOf('#')))
@@ -882,7 +949,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     if (failed) return failed
     trackers.set(parsed.id, { epic, at: iso() })
     ghErrors.delete(parsed.id)
-    stored[parsed.id] = { startedAt: at, startedBy: 'start-epic', ...(mine?.removed ? { removed: mine.removed } : {}), ...(env ? { environment: env } : {}) }
+    stored[parsed.id] = { startedAt: at, startedBy: 'start-epic', workspace: ws.workspaceId, ...(mine?.removed ? { removed: mine.removed } : {}), ...(env ? { environment: env } : {}) }
     await save('epics', stored)
     await refresh()
     return { started: true }
@@ -921,7 +988,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     if (failed) return failed
     issues.set(id, { issue, at: iso() })
     ghErrors.delete(ghKey(id, true))
-    storedRuns[id] = { startedAt: at, startedBy: 'start', ...(mine?.removed ? { removed: mine.removed } : {}), ...(env ? { environment: env } : {}) }
+    storedRuns[id] = { startedAt: at, startedBy: 'start', workspace: ws.workspaceId, ...(mine?.removed ? { removed: mine.removed } : {}), ...(env ? { environment: env } : {}) }
     await save('runs', storedRuns)
     await refresh()
     return { started: true }
@@ -935,7 +1002,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     const at = iso()
     const failed = await launch(here.ws, runPromptFor({ kind: 'task', text }, notes))
     if (failed) return failed
-    pendingTasks = [...pendingTasks, { text, at }]
+    pendingTasks = [...pendingTasks, { text, at, workspace: here.ws.workspaceId }]
     await save('pendingTasks', pendingTasks)
     await refresh()
     return { started: true }
