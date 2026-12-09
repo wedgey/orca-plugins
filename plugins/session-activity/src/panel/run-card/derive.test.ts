@@ -159,3 +159,15 @@ test('a failed read reads "Data from N min ago"', () => {
   assert.equal(staleLine(f.issueRun(), now), null)
   assert.equal(staleLine({ ...f.staleRead(), lastReadAt: null }, now), null)
 })
+
+test('a canceled issue run: a grey Canceled badge, ended like Done but no outcome, removable, sorted last', () => {
+  const c = f.canceledRun()
+  assert.deepEqual(badgeOf(c), { text: 'Canceled', tone: 'neutral' })
+  assert.equal(outcomeOf(c, now), null)
+  assert.equal(progressOf(c), null)
+  assert.equal(nowLine(c, now), null)
+  assert.equal(calloutOf(c, now), null)
+  assert.equal(removable(c), true)
+  assert.equal(ageLine(c, now), '5 min ago')
+  assert.deepEqual(sortRuns([c, f.issueRun()]).map((r) => r.state), ['PR open', 'Canceled'])
+})

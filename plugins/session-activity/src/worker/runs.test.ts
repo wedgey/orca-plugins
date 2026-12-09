@@ -202,3 +202,23 @@ test('the prompt: the work, the run to create with its prefix, the steps line, t
   assert.ok(taskP.includes('--objective "Task: Update the README \\$HOME"'))
   assert.ok(!taskP.includes('worktree set') && !taskP.includes('Notes') && !taskP.includes('Load skill'))
 })
+
+test('an issue closed as not planned is Canceled, not Done; a merged PR still wins; completed stays Done', () => {
+  assert.equal(runState(st({ live: false, open: false, canceled: true })), 'Canceled')
+  assert.equal(runState(st({ live: false, open: false, canceled: true, prs: [pr({ state: 'Merged' })] })), 'Merged')
+  assert.equal(runState(st({ live: false, open: false, canceled: false })), 'Done')
+  assert.equal(runState(st({ live: false, open: false })), 'Done')
+})
+
+test('a run that turns Canceled logs Canceled once', () => {
+  const first = diffRuns({}, [run()], at(0))
+  const second = diffRuns(first.next, [run({ state: 'Canceled' })], at(1))
+  assert.deepEqual(second.events.map((e) => e.type), ['Canceled'])
+  assert.deepEqual(diffRuns(second.next, [run({ state: 'Canceled' })], at(2)).events, [])
+})
+
+test('buildRun: a not-planned issue with no merged PR is a Canceled run', () => {
+  const closed = (canceled: boolean) => build({ issue: issue({ open: false, canceled, prs: [] }) }).state
+  assert.equal(closed(true), 'Canceled')
+  assert.equal(closed(false), 'Done')
+})

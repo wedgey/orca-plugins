@@ -1,15 +1,15 @@
 import type { Checks, PullRequest, Verdict } from '../model/types'
 import type { Cli } from './cli'
 
-/** One ticket as the task manager sees it. */
+/** One ticket as the task manager sees it. `canceled`: closed as not done (Jira cancel/won't do, GitHub not planned or duplicate). */
 export type TrackerPr = PullRequest & { createdAt: string; branch: string; verdict: Verdict | null }
 /** `status` is the Jira status name; absent for GitHub. */
-export type TrackerTicket = { id: string; number: number; title: string; url: string; open: boolean; blockers: string[]; prs: TrackerPr[]; status?: string }
+export type TrackerTicket = { id: string; number: number; title: string; url: string; open: boolean; canceled?: boolean; blockers: string[]; prs: TrackerPr[]; status?: string }
 export type TrackerEpic = { id: string; title: string; url: string; kind: 'github' | 'jira'; tickets: TrackerTicket[] }
 export type OpenEpic = { id: string; title: string; ticketCount: number }
 /** An issue started on its own: its open state and its linked PRs, newest first. */
 /** `epic` is true when it has sub-issues, so Start takes it from the Epic tab only. */
-export type TrackerIssue = { id: string; number: number; title: string; url: string; open: boolean; epic: boolean; prs: TrackerPr[] }
+export type TrackerIssue = { id: string; number: number; title: string; url: string; open: boolean; canceled?: boolean; epic: boolean; prs: TrackerPr[] }
 export type OpenIssue = { id: string; title: string }
 
 /** Read-only. GitLab, Linear and Jira adapters implement this too; `kind` and the id format are theirs. */
@@ -35,7 +35,7 @@ export const EPIC_QUERY = `query($owner: String!, $repo: String!, $n: Int!) {
       number title url state
       subIssues(first: 50) {
         nodes {
-          number title url state
+          number title url state stateReason
           blockedBy(first: 20) { nodes { number url state } }
           closedByPullRequestsReferences(first: 5, includeClosedPrs: true) {
             nodes {
@@ -63,7 +63,7 @@ const PR_FIELDS = `number url state isDraft createdAt headRefName reviewDecision
 export const ISSUE_QUERY = `query($owner: String!, $repo: String!, $n: Int!) {
   repository(owner: $owner, name: $repo) {
     issue(number: $n) {
-      number title url state subIssuesSummary { total }
+      number title url state stateReason subIssuesSummary { total }
       closedByPullRequestsReferences(first: 5, includeClosedPrs: true) { nodes { ${PR_FIELDS} } }
     }
   }
@@ -111,11 +111,14 @@ type GhIssue = {
   title: string
   url: string
   state: 'OPEN' | 'CLOSED'
+  stateReason?: 'COMPLETED' | 'NOT_PLANNED' | 'DUPLICATE' | 'REOPENED' | null
   blockedBy: Node<{ number: number; url: string; state: 'OPEN' | 'CLOSED' }>
   closedByPullRequestsReferences: Node<GhPr>
 }
 export type GhIssueResponse = Gql<{ repository: { issue: (Omit<GhIssue, 'blockedBy'> & { subIssuesSummary?: { total: number } }) | null } | null }>
 export type GhEpicResponse = Gql<{ repository: { issue: (Omit<GhIssue, 'blockedBy' | 'closedByPullRequestsReferences'> & { subIssues: Node<GhIssue> }) | null } | null }>
+
+const canceled = (i: Pick<GhIssue, 'state' | 'stateReason'>) => i.state === 'CLOSED' && (i.stateReason === 'NOT_PLANNED' || i.stateReason === 'DUPLICATE')
 
 const FAILED = new Set(['FAILURE', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'ERROR'])
 
@@ -172,6 +175,7 @@ export function parseEpic(res: GhEpicResponse): TrackerEpic {
       title: t.title,
       url: t.url,
       open: t.state === 'OPEN',
+      canceled: canceled(t),
       blockers: t.blockedBy.nodes.filter((b) => b.state === 'OPEN').map((b) => idOf(b.url)),
       prs: t.closedByPullRequestsReferences.nodes.map(toPr).sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     }))
@@ -189,6 +193,7 @@ export function parseIssue(res: GhIssueResponse): TrackerIssue {
     title: issue.title,
     url: issue.url,
     open: issue.state === 'OPEN',
+    canceled: canceled(issue),
     epic: (issue.subIssuesSummary?.total ?? 0) > 0,
     prs: issue.closedByPullRequestsReferences.nodes.map(toPr).sort((a, b) => b.createdAt.localeCompare(a.createdAt))
   }

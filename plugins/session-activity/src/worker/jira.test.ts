@@ -114,3 +114,19 @@ test('withPrs: a branch with only the bare number matches its ticket; a title wi
   assert.deepEqual(epic.tickets[1].prs.map((p) => p.number), [1])
   assert.deepEqual(epic.tickets[0].prs, [])
 })
+
+test('a done ticket whose status says it was not done is canceled; Done, Closed and an open cancel status are not', async () => {
+  const child = (n: number, name: string, categoryKey: string) => ({ key: `SHOP-${n}`, title: `T${n}`, url: `https://example.atlassian.net/browse/SHOP-${n}`, status: { name, categoryKey } })
+  const rows = [
+    child(51, 'Closed - Canceled', 'done'), child(52, 'Cancelled', 'done'), child(53, "Won't Do", 'done'), child(54, 'WON’T FIX', 'done'),
+    child(55, 'Declined', 'done'), child(56, 'Rejected', 'done'), child(57, 'Duplicate', 'done'), child(58, 'Obsolete', 'done'),
+    child(59, 'Done', 'done'), child(60, 'Closed', 'done'), child(61, 'Cancel requested', 'indeterminate')
+  ]
+  const cli = fakeCli({ 'orca jira issue': fixture('orca-jira-issue-epic.json'), 'orca jira search': { ok: true, result: rows } })
+  const epic = (await jiraEpic(cli, 'SHOP-40'))!
+  assert.deepEqual(epic.tickets.map((t) => [t.id, t.open, t.canceled]), [
+    ['SHOP-51', false, true], ['SHOP-52', false, true], ['SHOP-53', false, true], ['SHOP-54', false, true],
+    ['SHOP-55', false, true], ['SHOP-56', false, true], ['SHOP-57', false, true], ['SHOP-58', false, true],
+    ['SHOP-59', false, false], ['SHOP-60', false, false], ['SHOP-61', true, false]
+  ])
+})

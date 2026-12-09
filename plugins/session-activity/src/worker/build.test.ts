@@ -301,3 +301,22 @@ test('a Jira ticket keeps its Jira status; a GitHub ticket has none', () => {
   assert.equal(t.tickets[0].state, 'Running')
   assert.equal('status' in build(null).tickets[0], false)
 })
+
+test('Canceled: a closed ticket canceled in the tracker, unless a PR of it merged', () => {
+  assert.equal(laneState(lane({ ticket: { open: false, canceled: true } })), 'Canceled')
+  assert.equal(laneState(lane({ ticket: { open: false, canceled: false } })), 'Merged', 'Jira Done or GitHub completed')
+  assert.equal(laneState(lane({ ticket: { open: false, canceled: true, prs: [pr({ state: 'Merged' })] } })), 'Merged')
+  assert.equal(laneState(lane({ ticket: { open: false, canceled: true, prs: [pr(), pr({ state: 'Merged', createdAt: '2026-11-30T10:00:00Z' })] } })), 'Merged', 'an older merged PR still wins')
+  assert.equal(laneState(lane({ ticket: { open: false, canceled: true, prs: [pr({ state: 'Closed' })] } })), 'Canceled')
+})
+
+test('epic end: a canceled ticket is finished and out of the count', () => {
+  const merged = ticket({ open: false })
+  const canceled = ticket({ id: 'acme/app#2', number: 2, open: false, canceled: true })
+  const e = build(null, merged, canceled)
+  assert.deepEqual(e.tickets.map((t) => t.state), ['Merged', 'Canceled'])
+  assert.deepEqual([e.counts.merged, e.counts.total], [1, 1])
+  assert.equal(e.end, 'done')
+  const ready = ticket({ id: 'acme/app#3', number: 3, prs: [pr({ verdict: { state: 'approved', findings: 0 } })] })
+  assert.equal(build(null, merged, canceled, ready).end, 'merge-ready')
+})

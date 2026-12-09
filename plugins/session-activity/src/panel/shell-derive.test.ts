@@ -1,6 +1,6 @@
 import { assert, test } from 'orca/testing'
 import type { ActivityEvent, Epic, RunActivityEvent, Ticket } from '../model/types'
-import { ago, askedLine, callouts, clamp, epicTitle, eventLine, foldedAsks, runEventLine, lanesInUse, lanesOf, laneLine, profileLine, sourceName, totals, trackerName } from './shell-derive'
+import { ago, askedLine, callouts, clamp, epicTitle, eventLine, foldedAsks, runEventLine, lanesInUse, lanesOf, laneLine, profileLine, sourceName, stateTone, totals, trackerName } from './shell-derive'
 
 const NOW = Date.parse('2026-12-06T12:00:00Z')
 const min = (n: number) => new Date(NOW - n * 60_000).toISOString()
@@ -131,4 +131,10 @@ test('a Jira epic and its tickets are named by key, and its tracker and read err
   assert.equal(eventLine(ev('Needs you', 'SHOP-41')), 'SHOP-41 needs you')
   assert.equal(eventLine(ev('Needs you', null)), 'Epic SHOP-40 needs you')
   assert.equal(eventLine(ev('Epic started', null)), 'Epic SHOP-40 started')
+})
+
+test('a canceled ticket is grey, like Queued, and its event line reads Canceled', () => {
+  assert.equal(stateTone('Canceled'), 'neutral')
+  assert.equal(stateTone('Queued'), 'neutral')
+  assert.equal(eventLine({ type: 'Canceled', epicId: 'a/b#10', ticketId: 'a/b#7', at: min(1) }), '#7 Canceled')
 })

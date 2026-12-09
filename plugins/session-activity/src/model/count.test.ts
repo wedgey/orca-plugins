@@ -10,3 +10,8 @@ test('countEpic counts each state once, and active lanes are the lanes that hold
   })
   assert.deepEqual(countEpic([], 5), { merged: 0, total: 0, mergeReady: 0, needsYou: 0, stuck: 0, failed: 0, activeLanes: 0, cap: 5 })
 })
+
+test('a canceled ticket counts nowhere: not merged and not in the total', () => {
+  const c = countEpic([{ state: 'Merged', holdsLane: false }, { state: 'Canceled', holdsLane: false }, { state: 'Queued', holdsLane: false }], 3)
+  assert.deepEqual([c.merged, c.total], [1, 2])
+})

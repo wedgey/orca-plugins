@@ -28,6 +28,8 @@ const STEP_STATE: Record<string, StepState> = { pending: 'To do', ready: 'To do'
 
 export type RunStateInput = {
   open: boolean
+  /** The issue was closed as not planned or duplicate. */
+  canceled?: boolean
   prs: Pick<TrackerPr, 'state' | 'checks' | 'review' | 'verdict'>[]
   steps: Pick<Step, 'state'>[]
   kind: 'issue' | 'task'
@@ -42,13 +44,13 @@ export type RunStateInput = {
  * The run's precedence (canon §13, owner 2026-12-07): Needs you > Failed > Merged/Done > Stuck > Stopped > Merge-ready > In review > PR open > Running.
  * shortcut: "In review" is the ticket rule (`reviewState`: the reviewer's verdict or changes requested), not GitHub's "review requested"; switch if the owner wants the latter.
  */
-export function runState({ open, prs, steps, kind, hasRun, live, needsYou, idleMs }: RunStateInput): RunState {
+export function runState({ open, canceled, prs, steps, kind, hasRun, live, needsYou, idleMs }: RunStateInput): RunState {
   if (needsYou) return 'Needs you'
   if (!live && steps.some((s) => s.state === 'Failed')) return 'Failed'
   // `prs` is newest first, as for tickets.
   const pr = prs.find((p) => p.state !== 'Closed')
   if (pr?.state === 'Merged') return 'Merged'
-  if (!open) return 'Done'
+  if (!open) return canceled && !prs.some((p) => p.state === 'Merged') ? 'Canceled' : 'Done'
   if (live && idleMs !== null && idleMs > STUCK_MS) return 'Stuck'
   const gone = hasRun && !live
   const left = !steps.length || steps.some((s) => s.state !== 'Done')
@@ -129,7 +131,7 @@ export function buildRun({ id, kind, title, issue, run, stored, sessions, now, l
   const lastOut = (handle && run?.terminals[handle]) || null
   // shortcut: a task reads no PR (its worktree branch's PR is not looked up), so a task ends Done or Stopped, never Merged; look the branch up when a task opens PRs.
   const trackerPrs = issue?.prs ?? []
-  const state = runState({ open: issue?.open ?? true, prs: trackerPrs, steps, kind, hasRun: !!run, live, needsYou: !!question, idleMs: lastOut === null ? null : now - lastOut })
+  const state = runState({ open: issue?.open ?? true, canceled: issue?.canceled, prs: trackerPrs, steps, kind, hasRun: !!run, live, needsYou: !!question, idleMs: lastOut === null ? null : now - lastOut })
   const failed = steps.find((s) => s.state === 'Failed')
   const folder = pane?.path?.split('/').filter(Boolean).at(-1)
   return {
@@ -186,7 +188,7 @@ export function diffRuns(prev: RunSnapshot, runs: readonly Run[], at: string): {
     }
     if (r.lanes.length >= 2 && r.lanes.length > before.lanes) add('Split into lanes', { lanes: r.lanes.length })
     if (r.state !== before.state) {
-      if (r.state === 'Needs you' || r.state === 'Failed' || r.state === 'Stopped') add(r.state)
+      if (r.state === 'Needs you' || r.state === 'Failed' || r.state === 'Stopped' || r.state === 'Canceled') add(r.state)
       const merged = r.prs.find((p) => p.state === 'Merged')
       if (r.state === 'Merged' || r.state === 'Done') add('Done', merged ? { pr: { number: merged.number, url: merged.url } } : {})
     }
