@@ -128,6 +128,21 @@ test('a split run: tasks with a worker are lanes, with their question and the la
   assert.equal(r.state, 'Needs you')
 })
 
+test('a split lane whose first try Orca recovery abandoned keeps its retry', () => {
+  const run = orcaRun({
+    tasks: [task('t_1', 'failed', { title: '#71 · API change', dispatchId: 'ctx_b', result: 'tests failed' })],
+    workers: [
+      { dispatchId: 'ctx_a', taskId: 't_1', live: false, attention: ['failure', 'interruption', 'unverifiable'], terminal: 'term_a' },
+      { dispatchId: 'ctx_b', taskId: 't_1', live: false, attention: ['failure'], terminal: 'term_b' }
+    ],
+    dispatches: {
+      ctx_a: { profile: null, dispatchedAt: '2026-12-07T01:01:00.000Z', paneKey: 'pa', failure: 'The assigned worker terminal is no longer live after orchestration recovery.' },
+      ctx_b: { profile: null, dispatchedAt: '2026-12-07T01:02:00.000Z', paneKey: 'pb', failure: 'stopped' }
+    }
+  })
+  assert.equal(build({ run }).lanes[0].state, 'Queued', 'the lost try does not use up the retry')
+})
+
 test('before the session makes its run: the issue from GitHub decides, else Running', () => {
   const r = build({ run: null, stored: { startedAt: '2026-12-07T01:59:00.000Z', startedBy: 'start' } })
   assert.equal(r.state, 'PR open')

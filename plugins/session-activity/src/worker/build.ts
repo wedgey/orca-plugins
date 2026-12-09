@@ -77,7 +77,10 @@ export function questionOf(run: OrcaRunState, worker: OrcaWorker): Question | nu
   return null
 }
 
-/** A ticket's top-level task in the run, by `#<n>` in its title, or a Jira ticket's key, one that starts with it first; its tries oldest first, the current try, and its first dispatch. A dispatch Orca abandoned as interrupted (a crash) is no try. */
+/** A dispatch Orca's recovery abandoned because its terminal died (a crash) is no try. */
+export const isTry = (w: OrcaWorker) => !w.attention.includes('interruption')
+
+/** A ticket's top-level task in the run, by `#<n>` in its title, or a Jira ticket's key, one that starts with it first; its tries oldest first, the current try, and its first dispatch. */
 export function laneOf(run: OrcaRunState, ticket: { id: string; number: number }): { task: OrcaTask | null; tries: OrcaWorker[]; worker: OrcaWorker | null; first: OrcaWorker | null } {
   const mine = isJiraKey(ticket.id) ? (title: string) => keyIn(ticket.id, title) : (title: string) => Number(TICKET_IN_TITLE.exec(title)?.[1]) === ticket.number
   // A child task (a review of the lane's diff) names the ticket too; it is the lane only when no top-level task is.
@@ -85,7 +88,7 @@ export function laneOf(run: OrcaRunState, ticket: { id: string; number: number }
   const task = top.find((x) => mine(x.title.trim().split(/\s+/)[0])) ?? top[0] ?? run.tasks.find((x) => mine(x.title)) ?? null
   const at = (w: OrcaWorker) => run.dispatches[w.dispatchId]?.dispatchedAt ?? ''
   const all = task ? run.workers.filter((w) => w.taskId === task.id).sort((a, b) => at(a).localeCompare(at(b))) : []
-  const tries = all.filter((w) => !w.attention.includes('interruption'))
+  const tries = all.filter(isTry)
   const worker = all.find((w) => w.dispatchId === task?.dispatchId) ?? tries.at(-1) ?? all.at(-1) ?? null
   return { task, tries, worker, first: all[0] ?? null }
 }
