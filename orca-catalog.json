@@ -15,6 +15,88 @@
       },
       "releases": [
         {
+          "version": "0.4.8",
+          "commit": "d1f3903e729ac932cfbdf20a2d7cc21a6369b4ba",
+          "contentHash": "3001e0029043a1f18c3f2df27149e41acf3e0a15a1a17d1fdfb9a89733245fa0",
+          "execution": "trusted-worker",
+          "minimumOrca": "1.4.259",
+          "name": "Session Activity",
+          "contributes": [
+            {
+              "kind": "panels",
+              "name": "Session Activity"
+            },
+            {
+              "kind": "commands",
+              "name": "Start"
+            },
+            {
+              "kind": "commands",
+              "name": "Session Activity: toggle the right sidebar"
+            },
+            {
+              "kind": "events",
+              "name": "agent.status.changed"
+            },
+            {
+              "kind": "events",
+              "name": "workspace.changed"
+            },
+            {
+              "kind": "statusBarItems",
+              "name": "Sessions"
+            }
+          ],
+          "capabilities": [
+            "agent:read",
+            "agent:launch",
+            "workspace:read",
+            "notifications:show",
+            "storage:own",
+            "settings:own",
+            "workspace:write"
+          ],
+          "images": {
+            "screenshots": [
+              {
+                "path": "plugins/session-activity/assets/screenshots/listing-shell-real-model-dark.png",
+                "alt": "Session Activity panel in the dark theme: epic #11 with 2 of 9 tickets merged, a progress bar, and each ticket with its state",
+                "sha256": "6c1f7b41d744034134df1a7b656cf85fcfe0dad81997214923ed6a3237dbbf7a",
+                "width": 1920,
+                "height": 1200
+              },
+              {
+                "path": "plugins/session-activity/assets/screenshots/listing-row-needs-you-dark.png",
+                "alt": "A ticket that needs you: its question, the lane profile, and a reply box with Send reply",
+                "sha256": "baf351fd8392b73974c191d4c4a80020990b212304fc3fb9634f10d5ac529fb9",
+                "width": 1920,
+                "height": 1200
+              },
+              {
+                "path": "plugins/session-activity/assets/screenshots/listing-start-card-dark.png",
+                "alt": "Start epic form above two running epics, with a needs-you and a failed callout",
+                "sha256": "687ee4d53164e43ea39548a4a0457da84b3e8f8d7649e570af0270da55835875",
+                "width": 1920,
+                "height": 1200
+              },
+              {
+                "path": "plugins/session-activity/assets/screenshots/listing-end-all-merged-dark.png",
+                "alt": "A finished epic: all 9 tickets merged, with Remove from panel",
+                "sha256": "7d91ed71caee7437258d1fe503dccd2af15fc9aaf631a630468aef7097ceeeb1",
+                "width": 1920,
+                "height": 1200
+              },
+              {
+                "path": "plugins/session-activity/assets/screenshots/listing-shell-real-model-light.png",
+                "alt": "Session Activity panel in the light theme",
+                "sha256": "ab2866a686b49152f8d8c94a373a4b2051a412e7ccec4092ab71bf891936bf05",
+                "width": 1920,
+                "height": 1200
+              }
+            ]
+          }
+        },
+        {
           "version": "0.4.7",
           "commit": "a95554a269c70ade3febabb88f6e2666e092da94",
           "contentHash": "eb850d5797adceea1cd750c99ba4d8164c1025b88918dbe2ddef95c932bd0257",
