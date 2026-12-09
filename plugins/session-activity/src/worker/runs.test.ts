@@ -61,7 +61,7 @@ const orcaRun = (over: Partial<OrcaRunState> = {}): OrcaRunState => ({
   asks: [],
   terminals: { term_s: NOW - 60_000 },
   kind: 'issue',
-  panes: { term_s: { paneKey: 'tab:leaf', path: '/home/me/storefront', branch: 'wedgey/71-coupon', agent: 'claude' } },
+  panes: { term_s: { paneKey: 'tab:leaf', worktreeId: null, path: '/home/me/storefront', branch: 'wedgey/71-coupon', agent: 'claude' } },
   agents: { 'tab:leaf': { state: 'working', message: null, updatedAt: NOW - 120_000 } },
   ...over
 })

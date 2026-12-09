@@ -5,7 +5,7 @@ import { BACKOFF_MS, GITHUB_MS, MAX_BACKOFF_MS, MAX_POLL_MS, nextBackoff, nextDe
 import { APPROVAL_SLACK_MS } from './build'
 import { CliError } from './cli'
 import { CONTRACT } from './contract-copy'
-import { fakeCli, fixture, terminalsWithout } from './fixtures'
+import { fakeCli, fixture, focusOn, SPIKE, SPIKE_PATH, terminalsWithout } from './fixtures'
 
 const EPIC_URL = 'https://github.com/acme/app/issues/99'
 const EPIC = 'acme/app#99'
@@ -51,11 +51,11 @@ async function mount(answers: Record<string, unknown> = recorded(), host: Parame
   let app: { stop(): void } | undefined
   const module = {
     default: (orca: Parameters<typeof start>[0]) => {
-      app = start(orca, { cli, now, isHere: (path) => path.startsWith('/repo/') })
+      app = start(orca, { cli, now, isHere: (path) => path.startsWith('/repo/') || path === SPIKE_PATH })
     },
     deactivate: () => app?.stop()
   }
-  const w = await mountWorker(module as never, { host: mockHost(host), events: ['agent.status.changed'] })
+  const w = await mountWorker(module as never, { host: mockHost({ ...host, results: { ...focusOn(SPIKE, SPIKE_PATH), ...host.results } }), events: ['agent.status.changed', 'workspace.changed'] })
   return { w, cli, model: (await w.request('epics.get', {})) as Model }
 }
 
@@ -119,7 +119,7 @@ test('a rate limit on the first read backs off; a status event does not read Git
 })
 
 test('epics.get: an Orca error shows on a stored epic, with GitHub still read', async () => {
-  const epics = { [EPIC]: { startedAt: '2026-12-06T01:00:00.000Z', startedBy: 'start-epic' } }
+  const epics = { [EPIC]: { startedAt: '2026-12-06T01:00:00.000Z', startedBy: 'start-epic', workspace: SPIKE } }
   const { w, model } = await mount({ ...recorded(), 'orca orchestration run-list': fixture('orca-reply-no-from.json') }, { storage: { epics } })
   const epic = model.epics[0]
   assert.equal(epic.id, EPIC)
@@ -427,11 +427,18 @@ test('epics.open finds a workspace that only a saved Orca environment knows, pas
 })
 
 const envOf = (args: string[]) => (args.includes('--environment') ? args[args.indexOf('--environment') + 1] : null)
-/** The epic's run lives in `home`; every other runtime has no runs. */
+/** The epic's run lives in `home`, its lane's terminal in that runtime's `/workspace/app` (the SSH workspace's folder); every other runtime has no runs. */
 const runIn = (home: string | null) => {
   const answers: Record<string, unknown> = { ...inDevcontainer('github:acme/app'), ...ORPHANED() }
   const runs = answers['orca orchestration run-list']
-  return { ...answers, 'orca orchestration run-list': (args: string[]) => (envOf(args) === home ? runs : { ok: true, result: { runs: [] } }) }
+  // The orchestrator is gone (its lane's question is the owner's); the lane's terminal is in the SSH workspace.
+  const terminals = terminalsWithout(COORDINATOR)
+  for (const t of terminals.result.terminals) Object.assign(t, { worktreeId: 'repo1::/workspace/app', worktreePath: '/workspace/app' })
+  return {
+    ...answers,
+    'orca orchestration run-list': (args: string[]) => (envOf(args) === home ? runs : { ok: true, result: { runs: [] } }),
+    'orca terminal list': terminals
+  }
 }
 
 test('the panel reads a devcontainer run, and replies and opens its sessions in that environment', async () => {
@@ -448,14 +455,14 @@ test('the panel reads a devcontainer run, and replies and opens its sessions in 
   await w.deactivate()
 })
 
-test('a run on this computer keeps its lanes while a devcontainer workspace has the focus', async () => {
+test('a run on this computer is read here but not shown while a devcontainer workspace with the same folder has the focus', async () => {
   const { w, cli } = await mount(runIn(null), { results: sshWorkspace })
   await w.request('epics.open', {})
   const model = (await w.request('epics.refresh', {})) as Model
-  assert.equal(ticketOf(model).state, 'Needs you')
+  assert.deepEqual(model.epics, [])
   assert.ok(cli.calls.some((c) => c[2] === 'run-list' && envOf(c) === 'env_dev'))
   assert.equal(envOf(cli.calls.find((c) => c[2] === 'task-list')!), null)
-  assert.equal(model.epics.find((e) => e.id === EPIC)!.readError, null)
+  assert.equal((w.host.callsOf('statusBar.update').at(-1) as { visible: boolean }).visible, true)
   assert.deepEqual(w.refusals, [])
   await w.deactivate()
 })
@@ -534,8 +541,9 @@ test('epic.start launches Claude with the contract prompt in the focused workspa
   assert.deepEqual(await w.request('epic.start', { epicId: EPIC_URL, notes: 'Merge #3 last.' }), { started: true })
   const launch = w.host.calls.find((c) => c.method === 'agent.launch')
   assert.deepEqual(launch?.params, { workspaceId: 'wt_1', agent: 'claude', prompt: promptFor(EPIC_URL, { skill: 'run-epic', cap: 2, notes: 'Merge #3 last.' }) })
-  const stored = (w.host.data().storage as { epics: Record<string, { startedBy: string }> }).epics
+  const stored = (w.host.data().storage as { epics: Record<string, { startedBy: string; workspace: string }> }).epics
   assert.equal(stored[EPIC].startedBy, 'start-epic')
+  assert.equal(stored[EPIC].workspace, 'wt_1', 'the start records the workspace it was made from, which owns the epic')
   const model = (await w.request('epics.get', {})) as Model
   assert.equal(model.epics[0].id, EPIC)
   assert.equal(model.epics[0].counts.cap, 2)
@@ -759,8 +767,11 @@ test('the Start palette command opens the right sidebar and toasts where to pick
   await w.deactivate()
 })
 
+/** `mount` focuses SPIKE, so a worktree row with its id is the focused workspace. */
+const FOCUSED = { id: SPIKE }
+
 /** No Orca run at all: the epic shows only because a worktree links its issue. */
-const linkedOnly = (worktree: Record<string, unknown> = { path: '/w/epic', projectId: 'github:acme/app', linkedIssue: 99 }, extra: Record<string, unknown> = {}) => ({
+const linkedOnly = (worktree: Record<string, unknown> = { ...FOCUSED, path: '/w/epic', projectId: 'github:acme/app', linkedIssue: 99 }, extra: Record<string, unknown> = {}) => ({
   ...recorded(),
   'orca orchestration run-list': { ok: true, result: { runs: [] } },
   'orca worktree list': { ok: true, result: { worktrees: [worktree] } },
@@ -793,7 +804,7 @@ test('Remove hides a linked epic for good', async () => {
 })
 
 test('a linked worktree with no Orca project gets its repo from gh in its folder', async () => {
-  const { w, cli, model } = await mount(linkedOnly({ path: '/w/main', projectId: null, linkedIssue: 99 }))
+  const { w, cli, model } = await mount(linkedOnly({ ...FOCUSED, path: '/w/main', projectId: null, linkedIssue: 99 }))
   assert.ok(model.epics.some((e) => e.id === EPIC))
   assert.equal(cli.cwds[cli.calls.findIndex((c) => c[1] === 'repo')], '/w/main')
   await w.deactivate()
@@ -801,7 +812,7 @@ test('a linked worktree with no Orca project gets its repo from gh in its folder
 
 test('a link in a saved environment reads its repo and epic through that environment', async () => {
   const answers = linkedOnly(undefined, {
-    'orca worktree list': (args: string[]) => ({ ok: true, result: { worktrees: envOf(args) === 'env_dev' ? [{ path: '/w/epic', projectId: null, linkedIssue: 99 }] : [] } })
+    'orca worktree list': (args: string[]) => ({ ok: true, result: { worktrees: envOf(args) === 'env_dev' ? [{ ...FOCUSED, path: '/w/epic', projectId: null, linkedIssue: 99 }] : [] } })
   })
   const { w, cli } = await mount(answers, { storage: { environments: ['env_dev'] } })
   await postedWhen(w, (m) => m.epics.some((e) => e.id === EPIC))
@@ -847,7 +858,7 @@ const PRS = 'gh api graphql -f query=query PullRequests'
 const jiraLinked = (worktree: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) => ({
   // First, or the epic query's `gh api graphql` answers it.
   [PRS]: fixture('gh-prs-by-number.json'),
-  ...linkedOnly({ path: '/w/shop', projectId: 'github:acme/shop', linkedIssue: null, linkedItems: [jiraLink], ...worktree }, {
+  ...linkedOnly({ ...FOCUSED, path: '/w/shop', projectId: 'github:acme/shop', linkedIssue: null, linkedItems: [jiraLink], ...worktree }, {
     'orca jira issue': (args: string[]) => ({ ok: true, result: { ...fixture('orca-jira-issue-epic.json').result, key: args[2], url: `https://example.atlassian.net/browse/${args[2]}` } }),
     'orca jira search': fixture('orca-jira-search-children.json'),
     'gh pr list': fixture('gh-pr-list.json'),
@@ -871,7 +882,7 @@ test('a worktree linked to a Jira epic shows its children with their Jira states
 })
 
 test('two Jira epics in one repo share one gh pr list per read', async () => {
-  const two = { path: '/w/shop', projectId: 'github:acme/shop', linkedIssue: null, linkedItems: [jiraLink, { ...jiraLink, identifier: 'SHOP-50', jiraIdentifier: 'SHOP-50', url: 'https://example.atlassian.net/browse/SHOP-50' }] }
+  const two = { ...FOCUSED, path: '/w/shop', projectId: 'github:acme/shop', linkedIssue: null, linkedItems: [jiraLink, { ...jiraLink, identifier: 'SHOP-50', jiraIdentifier: 'SHOP-50', url: 'https://example.atlassian.net/browse/SHOP-50' }] }
   const { w, cli, model } = await mount(jiraLinked(two))
   assert.deepEqual(model.epics.map((e) => e.id).sort(), ['SHOP-40', 'SHOP-50'])
   assert.equal(cli.calls.filter((c) => c[1] === 'pr').length, 1)
@@ -916,7 +927,7 @@ test('a Jira-linked worktree with no repo still shows the epic, with no PRs', as
 
 test('a Jira link in a saved environment reads Jira and the PRs through that environment', async () => {
   const answers = jiraLinked({}, {
-    'orca worktree list': (args: string[]) => ({ ok: true, result: { worktrees: envOf(args) === 'env_dev' ? [{ path: '/w/shop', projectId: 'github:acme/shop', linkedItems: [jiraLink] }] : [] } })
+    'orca worktree list': (args: string[]) => ({ ok: true, result: { worktrees: envOf(args) === 'env_dev' ? [{ ...FOCUSED, path: '/w/shop', projectId: 'github:acme/shop', linkedItems: [jiraLink] }] : [] } })
   })
   const { w, cli } = await mount(answers, { storage: { environments: ['env_dev'] } })
   await postedWhen(w, (m) => m.epics.some((e) => e.id === SHOP && e.tickets.length > 0))
@@ -1070,7 +1081,7 @@ test('a Jira link added inside the GitHub wait gets no gh call from a status eve
   const answers: Record<string, unknown> = jiraLinked()
   const { w, cli } = await mount(answers)
   const shop50 = { ...jiraLink, identifier: 'SHOP-50', jiraIdentifier: 'SHOP-50', url: 'https://example.atlassian.net/browse/SHOP-50' }
-  answers['orca worktree list'] = { ok: true, result: { worktrees: [{ path: '/w/shop', projectId: 'github:acme/shop', linkedIssue: null, linkedItems: [jiraLink, shop50] }] } }
+  answers['orca worktree list'] = { ok: true, result: { worktrees: [{ ...FOCUSED, path: '/w/shop', projectId: 'github:acme/shop', linkedIssue: null, linkedItems: [jiraLink, shop50] }] } }
   const before = cli.calls.filter((c) => c[0] === 'gh' || c[1] === 'jira').length
   await w.emit('agent.status.changed', { workspaceId: 'ws::/repo', paneKey: PANE, state: 'working', receivedAt: NOW })
   assert.equal(cli.calls.filter((c) => c[0] === 'gh' || c[1] === 'jira').length, before)
@@ -1088,7 +1099,8 @@ test('a removed Jira epic that a worktree still links gets no PR list on a refre
 
 /** A Jira epic linked from `/w/shop` in env_ssh, worked by a run whose objective names no epic, in lane worktrees made from `/w/shop`. */
 function lanesByLineage(): Record<string, unknown> {
-  const parent = 'repo1::/w/shop'
+  // The focused worktree.
+  const parent = SPIKE
   const lane = (n: number, task: string) => ({
     id: `repo1::/w/shop-${n}`, path: `/w/shop-${n}`, projectId: 'github:acme/shop', linkedItems: [], parentWorktreeId: parent,
     lineage: { origin: 'orchestration', capture: { source: 'orchestration-context', confidence: 'explicit' }, orchestrationRunId: 'run_lanes', taskId: task, parentWorktreeId: parent, createdByTerminalHandle: 'term_c' }
@@ -1184,7 +1196,7 @@ const statusEvent = (w: Awaited<ReturnType<typeof mount>>['w']) => w.emit('agent
 const onEnv = (env: string, value: unknown, none: unknown) => (args: string[]) => (envOf(args) === env ? value : none)
 const noRuns = { ok: true, result: { runs: [] } }
 const noWorktrees = { ok: true, result: { worktrees: [] } }
-const shopIn = (env: string) => ({ 'orca worktree list': onEnv(env, { ok: true, result: { worktrees: [{ path: '/w/shop', projectId: 'github:acme/shop', linkedItems: [jiraLink] }] } }, noWorktrees), 'orca orchestration run-list': noRuns })
+const shopIn = (env: string) => ({ 'orca worktree list': onEnv(env, { ok: true, result: { worktrees: [{ ...FOCUSED, path: '/w/shop', projectId: 'github:acme/shop', linkedItems: [jiraLink] }] } }, noWorktrees), 'orca orchestration run-list': noRuns })
 
 test('a forced Refresh asks a tracked environment in back-off again, so a reconnected host shows at once', async () => {
   let up = false
@@ -1222,7 +1234,7 @@ test('the sweep finds a new link on an untracked environment within 5 min, witho
   const link50 = { ...jiraLink, identifier: 'SHOP-50', jiraIdentifier: 'SHOP-50', url: 'https://example.atlassian.net/browse/SHOP-50' }
   ;(answers as Record<string, unknown>)['orca worktree list'] = (args: string[]) => (envOf(args) === 'env_other' ? other : dev(args))
   const { w, cli } = await mount(answers, { storage: { environments: ['env_dev', 'env_other'] } }, () => t)
-  other = { ok: true, result: { worktrees: [{ path: '/w/shop2', projectId: 'github:acme/shop', linkedItems: [link50] }] } }
+  other = { ok: true, result: { worktrees: [{ ...FOCUSED, path: '/w/shop2', projectId: 'github:acme/shop', linkedItems: [link50] }] } }
   const before = cli.calls.length
   await statusEvent(w)
   assert.ok(!cli.calls.slice(before).some((c) => envOf(c) === 'env_other'), 'no sweep before 5 min')
@@ -1253,7 +1265,7 @@ test('a find shows while another untracked environment hangs, and a forced Refre
   const link50 = { ...jiraLink, identifier: 'SHOP-50', jiraIdentifier: 'SHOP-50', url: 'https://example.atlassian.net/browse/SHOP-50' }
   const hangs = (value: (args: string[]) => unknown) => (args: string[]) => (envOf(args) === 'env_dead' ? new Promise(() => {}) : value(args))
   const answers = jiraLinked({}, {
-    'orca worktree list': hangs((args) => ({ ok: true, result: { worktrees: envOf(args) === 'env_other' ? [{ path: '/w/shop2', projectId: 'github:acme/shop', linkedItems: [link50] }] : [] } })),
+    'orca worktree list': hangs((args) => ({ ok: true, result: { worktrees: envOf(args) === 'env_other' ? [{ ...FOCUSED, path: '/w/shop2', projectId: 'github:acme/shop', linkedItems: [link50] }] : [] } })),
     'orca orchestration run-list': hangs(() => noRuns),
     'orca terminal list': hangs(() => fixture('orca-terminal-list.json'))
   })
@@ -1272,7 +1284,7 @@ test('a link the sweep finds is checked by the refresh it starts, inside the Git
   const answers = jiraLinked({}, {
     'orca worktree list': (args: string[]) => ({
       ok: true,
-      result: { worktrees: envOf(args) === 'env_other' ? [{ path: '/w/shop2', projectId: 'github:acme/shop', linkedItems: [link50] }] : [{ path: '/w/shop', projectId: 'github:acme/shop', linkedItems: [jiraLink] }] }
+      result: { worktrees: envOf(args) === 'env_other' ? [{ ...FOCUSED, path: '/w/shop2', projectId: 'github:acme/shop', linkedItems: [link50] }] : [{ ...FOCUSED, path: '/w/shop', projectId: 'github:acme/shop', linkedItems: [jiraLink] }] }
     })
   })
   // The clock never moves: this computer's epic read starts the GitHub wait first.
@@ -1288,7 +1300,7 @@ test('a link the sweep finds while GitHub rate-limits waits for the back-off', a
   const answers = jiraLinked({}, {
     'orca worktree list': (args: string[]) => ({
       ok: true,
-      result: { worktrees: envOf(args) === 'env_other' ? [{ path: '/w/shop2', projectId: 'github:acme/shop', linkedItems: [link50] }] : [{ path: '/w/shop', projectId: 'github:acme/shop', linkedItems: [jiraLink] }] }
+      result: { worktrees: envOf(args) === 'env_other' ? [{ ...FOCUSED, path: '/w/shop2', projectId: 'github:acme/shop', linkedItems: [link50] }] : [{ ...FOCUSED, path: '/w/shop', projectId: 'github:acme/shop', linkedItems: [jiraLink] }] }
     }),
     // This computer's link check hits the rate limit first, so GitHub backs off.
     'orca jira issue': throws(new CliError('rate_limited', 'API rate limit exceeded'))
@@ -1305,7 +1317,7 @@ test('a link the sweep finds while GitHub rate-limits waits for the back-off', a
 test('the refresh a find starts reads the sweep\'s lists instead of asking the host again', async () => {
   const link50 = { ...jiraLink, identifier: 'SHOP-50', jiraIdentifier: 'SHOP-50', url: 'https://example.atlassian.net/browse/SHOP-50' }
   const answers = jiraLinked({}, {
-    'orca worktree list': (args: string[]) => ({ ok: true, result: { worktrees: envOf(args) === 'env_other' ? [{ path: '/w/shop2', projectId: 'github:acme/shop', linkedItems: [link50] }] : [] } })
+    'orca worktree list': (args: string[]) => ({ ok: true, result: { worktrees: envOf(args) === 'env_other' ? [{ ...FOCUSED, path: '/w/shop2', projectId: 'github:acme/shop', linkedItems: [link50] }] : [] } })
   })
   const { w, cli } = await mount(answers, { storage: { environments: ['env_other'] } })
   await postedWhen(w, (m) => m.epics.some((e) => e.id === 'SHOP-50'))
@@ -1378,7 +1390,7 @@ test('an environment whose only link is a plain GitHub issue is not read on a re
   const plain = { data: { repository: { issue: { ...fixture('gh-epic-handwritten.json').data.repository.issue, subIssues: { nodes: [] } } } } }
   const answers = jiraLinked({}, {
     ...shopIn('env_dev'),
-    'orca worktree list': (args: string[]) => ({ ok: true, result: { worktrees: envOf(args) === 'env_dev' ? [{ path: '/w/shop', projectId: 'github:acme/shop', linkedItems: [jiraLink] }] : envOf(args) === 'env_other' ? [{ path: '/w/app', projectId: 'github:acme/app', linkedIssue: 5 }] : [] } }),
+    'orca worktree list': (args: string[]) => ({ ok: true, result: { worktrees: envOf(args) === 'env_dev' ? [{ ...FOCUSED, path: '/w/shop', projectId: 'github:acme/shop', linkedItems: [jiraLink] }] : envOf(args) === 'env_other' ? [{ ...FOCUSED, path: '/w/app', projectId: 'github:acme/app', linkedIssue: 5 }] : [] } }),
     'gh api graphql': plain
   })
   const { w, cli } = await mount(answers, { storage: { environments: ['env_dev', 'env_other'] } })
@@ -1415,5 +1427,175 @@ test('an epic whose environment cannot be reached keeps its tickets and gets no 
   const tracker = cli.calls.map((c, i) => [c, cli.via[i]] as const).slice(before).filter(([c, via]) => (c[1] === 'jira' && envOf(c) === 'env_x') || (c[0] === 'gh' && via === 'env_x'))
   assert.deepEqual(tracker, [])
   assert.equal(((await w.request('epics.get', {})) as Model).epics.find((e) => e.id === SHOP)!.tickets.length, 3)
+  await w.deactivate()
+})
+
+/** Answers whose recorded run hangs once `hang` is set, so a test sees what is posted before any CLI read returns. */
+function hangable() {
+  const gate = { hang: false }
+  const answers = recorded()
+  for (const k of Object.keys(answers)) {
+    const a = answers[k]
+    answers[k] = (args: string[]) => (gate.hang ? new Promise(() => {}) : typeof a === 'function' ? (a as (x: string[]) => unknown)(args) : a)
+  }
+  return { gate, answers }
+}
+const switchTo = (w: Awaited<ReturnType<typeof mount>>['w'], workspaceId: string | null, path = '/w/other') => {
+  w.host.respond('workspace.readContext', workspaceId ? focusOn(workspaceId, path)['workspace.readContext'] : null)
+  if (workspaceId) w.host.respond('workspace.list', focusOn(workspaceId, path)['workspace.list'])
+  return w.emit('workspace.changed', { context: workspaceId ? { workspaceId, branch: 'main', displayName: 'repo', terminals: [] } : null })
+}
+const lastPosted = (w: Awaited<ReturnType<typeof mount>>['w']) => w.posts.filter((p) => p.event === 'epics.changed').at(-1)!.payload as Model
+
+test('a switch posts the new workspace\'s model at once, before any CLI read returns, and a switch back shows the epic again from memory', async () => {
+  const { gate, answers } = hangable()
+  const { w, model } = await mount(answers)
+  assert.deepEqual(model.epics.map((e) => e.id), [EPIC])
+  gate.hang = true
+  const posts = w.posts.length
+  await switchTo(w, 'repo1::/w/other')
+  const after = w.posts.slice(posts).map((p) => p.payload as Model)
+  assert.ok(after.length > 0, 'posted without waiting on the CLI')
+  assert.ok(after.every((m) => m.epics.length === 0 && m.runs.length === 0 && m.activity.length === 0), 'never the old workspace\'s work')
+  assert.deepEqual(lastPosted(w).lanes, model.lanes, 'the lane count stays global')
+  assert.deepEqual(((await w.request('epics.get', {})) as Model).epics, [])
+  await switchTo(w, SPIKE, SPIKE_PATH)
+  assert.deepEqual(lastPosted(w).epics.map((e) => e.id), [EPIC])
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+test('a refresh that began before a switch posts only the new workspace\'s work when it ends', async () => {
+  const answers = recorded()
+  let release = () => {}
+  const held = new Promise<void>((r) => (release = r))
+  const runs = answers['orca orchestration run-list']
+  let hold = false
+  answers['orca orchestration run-list'] = async () => (hold ? (await held, runs) : runs)
+  const { w } = await mount(answers)
+  hold = true
+  const refreshing = w.request('epics.refresh', {})
+  await new Promise((r) => setTimeout(r, 20))
+  const posts = w.posts.length
+  await switchTo(w, 'repo1::/w/other')
+  release()
+  const out = (await refreshing) as Model
+  assert.deepEqual(out.epics, [])
+  assert.ok(w.posts.slice(posts).every((p) => (p.payload as Model).epics.length === 0))
+  await w.deactivate()
+})
+
+test('an event that only renames a terminal in the same workspace posts nothing and reads nothing', async () => {
+  const { w, cli } = await mount()
+  await w.emit('workspace.changed', { context: { workspaceId: SPIKE, branch: 'main', displayName: 'repo', terminals: [] } })
+  const calls = cli.calls.length
+  const posts = w.posts.length
+  await w.emit('workspace.changed', { context: { workspaceId: SPIKE, branch: 'main', displayName: 'repo', terminals: [{ id: 't1', title: 'renamed' }] } })
+  await new Promise((r) => setTimeout(r, 20))
+  assert.equal(cli.calls.length, calls)
+  assert.equal(w.posts.length, posts)
+  await w.deactivate()
+})
+
+test('a workspace with no work, and no focused workspace, get the empty model; the status bar still counts all work', async () => {
+  const other = await mount(recorded(), { results: focusOn('repo1::/w/other', '/repo/other') })
+  assert.deepEqual([other.model.epics, other.model.runs, other.model.activity], [[], [], []])
+  assert.equal((other.w.host.callsOf('statusBar.update').at(-1) as { visible: boolean }).visible, true)
+  await other.w.deactivate()
+  const none = await mount(recorded(), { results: { 'workspace.readContext': null } })
+  assert.deepEqual([none.model.epics, none.model.runs], [[], []])
+  await switchTo(none.w, null)
+  assert.deepEqual(none.w.refusals, [])
+  await none.w.deactivate()
+})
+
+test('switching to a workspace on an SSH host whose environment is not saved yet shows nothing first, then its run once located and read', async () => {
+  const { w, cli } = await mount(runIn('env_dev'), { results: { 'workspace.readContext': null } })
+  assert.ok(!cli.calls.some((c) => envOf(c) === 'env_dev'))
+  w.host.respond('workspace.list', sshWorkspace['workspace.list'])
+  w.host.respond('workspace.readContext', sshWorkspace['workspace.readContext'])
+  await w.emit('workspace.changed', { context: sshWorkspace['workspace.readContext'] })
+  assert.deepEqual(lastPosted(w).epics, [])
+  const shown = await postedWhen(w, (m) => m.epics.some((e) => e.id === EPIC))
+  assert.equal(ticketOf(shown).state, 'Needs you')
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+test('a run whose terminals closed still belongs to its workspace, after a reload too', async () => {
+  const answers = recorded()
+  const { w, model } = await mount(answers)
+  assert.deepEqual(model.epics.map((e) => e.id), [EPIC])
+  answers['orca terminal list'] = { ok: true, result: { terminals: [] } }
+  assert.deepEqual(((await w.request('epics.refresh', {})) as Model).epics.map((e) => e.id), [EPIC])
+  const storage = w.host.data().storage as Record<string, never>
+  await w.deactivate()
+  const again = await mount(answers, { storage })
+  assert.deepEqual(again.model.epics.map((e) => e.id), [EPIC])
+  await again.w.deactivate()
+})
+
+test('a worktree owns the epic run whose lanes were made from it, with no terminal open', async () => {
+  const answers = recorded()
+  answers['orca terminal list'] = { ok: true, result: { terminals: [] } }
+  answers['orca worktree list'] = { ok: true, result: { worktrees: [
+    { id: SPIKE, path: SPIKE_PATH, linkedItems: [] },
+    { id: 'repo1::/w/lane', path: '/w/lane', linkedItems: [], lineage: { orchestrationRunId: 'run_a270521eb439', parentWorktreeId: SPIKE } }
+  ] } }
+  const { w, model } = await mount(answers)
+  assert.deepEqual(model.epics.map((e) => e.id), [EPIC])
+  await w.deactivate()
+})
+
+test('a prompt-started epic stays in its workspace after its coordinator closes before a lane, and the lane\'s worktree goes', async () => {
+  const answers = recorded()
+  const terminals = fixture('orca-terminal-list.json')
+  for (const t of terminals.result.terminals) if (t.handle === LANE) Object.assign(t, { worktreeId: 'repo1::/w/lane', worktreePath: '/w/lane' })
+  answers['orca terminal list'] = terminals
+  const { w, model } = await mount(answers)
+  assert.deepEqual(model.epics.map((e) => e.id), [EPIC])
+  answers['orca terminal list'] = { ok: true, result: { terminals: terminals.result.terminals.filter((t: { handle: string }) => t.handle === LANE) } }
+  assert.deepEqual(((await w.request('epics.refresh', {})) as Model).epics.map((e) => e.id), [EPIC])
+  answers['orca terminal list'] = { ok: true, result: { terminals: [] } }
+  assert.deepEqual(((await w.request('epics.refresh', {})) as Model).epics.map((e) => e.id), [EPIC])
+  await w.deactivate()
+})
+
+test('a switch while the first focus read is in flight still gets its refresh', async () => {
+  // The worker's first read gets the old workspace and waits on the list; the switch lands while it waits.
+  const old = { workspaceId: 'repo1::/w/other', branch: 'other', displayName: 'other', terminals: [] }
+  let current: unknown = old
+  let release = () => {}
+  const held = new Promise<void>((r) => (release = r))
+  let first = true
+  const list = async () => {
+    if (first) {
+      first = false
+      await held
+    }
+    return sshWorkspace['workspace.list']
+  }
+  const cli = fakeCli(runIn('env_dev'))
+  let app: { stop(): void } | undefined
+  const module = {
+    default: (orca: Parameters<typeof start>[0]) => {
+      app = start(orca, { cli, now: () => NOW, isHere: (path) => path.startsWith('/repo/') })
+    },
+    deactivate: () => app?.stop()
+  }
+  const w = await mountWorker(module as never, {
+    host: mockHost({ results: { 'workspace.readContext': () => current, 'workspace.list': list } }),
+    events: ['agent.status.changed', 'workspace.changed']
+  })
+  for (let i = 0; i < 100 && first; i++) await new Promise((r) => setTimeout(r, 10))
+  assert.equal(first, false, 'the first read is waiting on the list')
+  current = sshWorkspace['workspace.readContext']
+  // `emit` waits for the worker's host calls too, so the held list is released while it runs.
+  const emitted = w.emit('workspace.changed', { context: sshWorkspace['workspace.readContext'] })
+  await new Promise((r) => setTimeout(r, 10))
+  release()
+  await emitted
+  const shown = await postedWhen(w as never, (m) => m.epics.some((e) => e.id === EPIC))
+  assert.equal(ticketOf(shown).state, 'Needs you')
   await w.deactivate()
 })

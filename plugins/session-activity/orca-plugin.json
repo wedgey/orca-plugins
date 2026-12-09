@@ -52,7 +52,7 @@
     "statusBarItems": [
       { "id": "session-activity", "text": "Sessions", "icon": "layers", "command": "toggle-sidebar" }
     ],
-    "events": [{ "on": "agent.status.changed" }],
+    "events": [{ "on": "agent.status.changed" }, { "on": "workspace.changed" }],
     "settings": [
       {
         "key": "laneCap",

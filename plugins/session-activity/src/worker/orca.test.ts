@@ -39,7 +39,7 @@ test('recorded: runs with their coordinator, and terminals with their last outpu
 
 test('recorded: a terminal names its pane, folder, branch and agent; the agent list gives each pane its state and last message', async () => {
   const { panes } = await readTerminalList(recorded())
-  assert.deepEqual(panes[LANE], { paneKey: '9af2319b-237c-4ee8-a2f0-c76aa4f05283:c351512b-95f2-4eaf-97a9-4c9c2cfd2efc', path: '/var/tmp/spike18/repo', branch: 'main', agent: 'claude' })
+  assert.deepEqual(panes[LANE], { paneKey: '9af2319b-237c-4ee8-a2f0-c76aa4f05283:c351512b-95f2-4eaf-97a9-4c9c2cfd2efc', worktreeId: '6e653439-2257-4ece-80f9-93371d69f690::/var/tmp/spike18/repo', path: '/var/tmp/spike18/repo', branch: 'main', agent: 'claude' })
   assert.equal(panes[COORDINATOR].agent, null)
   const agents = await readAgents(fakeCli({ 'orca agent list': fixture('orca-agent-list.json') }))
   assert.deepEqual(agents['9af2319b-237c-4ee8-a2f0-c76aa4f05283:c351512b-95f2-4eaf-97a9-4c9c2cfd2efc'], { state: 'waiting', message: null, updatedAt: 1796520964531 })
@@ -131,7 +131,7 @@ test('locate keeps the local error when every saved environment fails or stops a
   await assert.rejects(locate(cli, 'wt_1', 10), /selector_not_found/)
 })
 
-test('readLinks: the GitHub issues each live worktree links, from either link field; archived and unlinked rows drop', async () => {
+test('readLinks: the GitHub issues each live worktree links, from either link field; archived rows drop, unlinked ones stay with no links', async () => {
   const cli = fakeCli({
     'orca worktree list': { ok: true, result: { worktrees: [
       { path: '/w/a', projectId: 'github:acme/app', linkedIssue: 832, linkedItems: [{ provider: 'github', type: 'issue', number: 832 }, { provider: 'github', type: 'pr', number: 9 }], isArchived: false },
@@ -142,15 +142,17 @@ test('readLinks: the GitHub issues each live worktree links, from either link fi
       { path: '/w/f', projectId: 'github:acme/shop', linkedIssue: null, linkedWorkItem: { provider: 'jira', type: 'issue', number: 0, url: 'https://example.atlassian.net/browse/SHOP-50' } }
     ] } }
   })
+  const none = { id: null, runs: [], parent: null, run: null }
   assert.deepEqual(await readLinks(cli), [
-    { path: '/w/a', projectId: 'github:acme/app', issues: [832], jira: [], runs: [] },
-    { path: '/w/b', projectId: null, issues: [7], jira: [], runs: [] },
-    { path: '/w/e', projectId: 'github:acme/shop', issues: [], jira: [{ key: 'SHOP-40', url: 'https://example.atlassian.net/browse/SHOP-40' }], runs: [] },
-    { path: '/w/f', projectId: 'github:acme/shop', issues: [], jira: [{ key: 'SHOP-50', url: 'https://example.atlassian.net/browse/SHOP-50' }], runs: [] }
+    { ...none, path: '/w/a', projectId: 'github:acme/app', issues: [832], jira: [] },
+    { ...none, path: '/w/b', projectId: null, issues: [7], jira: [] },
+    { ...none, path: '/w/d', projectId: 'github:acme/app', issues: [], jira: [] },
+    { ...none, path: '/w/e', projectId: 'github:acme/shop', issues: [], jira: [{ key: 'SHOP-40', url: 'https://example.atlassian.net/browse/SHOP-40' }] },
+    { ...none, path: '/w/f', projectId: 'github:acme/shop', issues: [], jira: [{ key: 'SHOP-50', url: 'https://example.atlassian.net/browse/SHOP-50' }] }
   ])
 })
 
-test('readLinks: a linking worktree lists the runs of the worktrees made from it, archived ones too; the lanes drop as unlinked', async () => {
+test('readLinks: a linking worktree lists the runs of the worktrees made from it, archived ones too; each live lane names its parent and run', async () => {
   const parent = 'repo1::/w/shop'
   const lane = (n: number, extra: Record<string, unknown> = {}) => ({
     id: `repo1::/w/shop-${n}`, path: `/w/shop-${n}`, projectId: 'github:acme/shop', linkedItems: [], parentWorktreeId: parent,
@@ -163,8 +165,12 @@ test('readLinks: a linking worktree lists the runs of the worktrees made from it
       { id: 'repo1::/w/other', path: '/w/other', linkedItems: [], parentWorktreeId: parent }
     ] } }
   })
+  const lanes = { projectId: 'github:acme/shop', issues: [], jira: [], runs: [], parent }
   assert.deepEqual(await readLinks(cli), [
-    { path: '/w/shop', projectId: 'github:acme/shop', issues: [], jira: [{ key: 'SHOP-40', url: 'https://example.atlassian.net/browse/SHOP-40' }], runs: ['run_1', 'run_0'] }
+    { id: parent, path: '/w/shop', projectId: 'github:acme/shop', issues: [], jira: [{ key: 'SHOP-40', url: 'https://example.atlassian.net/browse/SHOP-40' }], runs: ['run_1', 'run_0'], parent: null, run: null },
+    { ...lanes, id: 'repo1::/w/shop-1', path: '/w/shop-1', run: 'run_1' },
+    { ...lanes, id: 'repo1::/w/shop-2', path: '/w/shop-2', run: 'run_0' },
+    { ...lanes, id: 'repo1::/w/other', path: '/w/other', projectId: null, run: null }
   ])
 })
 

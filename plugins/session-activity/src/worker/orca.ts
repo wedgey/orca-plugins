@@ -3,8 +3,8 @@ import { CliError, type Cli } from './cli'
 
 export type OrcaRun = { id: string; objective: string; coordinator: string | null; createdAt: string }
 export type OrcaTask = { id: string; title: string; spec: string; status: string; result: string | null; dispatchId: string | null; deps?: string[]; createdAt?: string | null; parentId?: string | null }
-/** A terminal's pane (`tabId:leafId`, the key agent events use), folder, branch and agent. */
-export type OrcaPane = { paneKey: string | null; path: string | null; branch: string | null; agent: string | null }
+/** A terminal's pane (`tabId:leafId`, the key agent events use), worktree id, folder, branch and agent. */
+export type OrcaPane = { paneKey: string | null; worktreeId: string | null; path: string | null; branch: string | null; agent: string | null }
 /** `orca agent list`: an agent's state per pane, and its last message (what it asks while it waits). */
 export type OrcaAgent = { state: string; message: string | null; updatedAt: number | null }
 export type OrcaWorker = { dispatchId: string; taskId: string; live: boolean; attention: string[]; terminal: string | null }
@@ -67,11 +67,22 @@ export async function locate(cli: Cli, workspaceId: string, probeMs = PROBE_MS):
   }
 }
 
+export type WorktreeLinks = {
+  id: string | null
+  path: string
+  projectId: string | null
+  issues: number[]
+  jira: { key: string; url: string }[]
+  runs: string[]
+  parent: string | null
+  run: string | null
+}
+
 /**
- * The GitHub issue numbers (`linkedIssue` or a `linkedItems` issue) and Jira issues each live worktree links, with its folder and Orca project,
- * and `runs`: the orchestration runs of the worktrees made from it (their `lineage`), whose lanes work its epic.
+ * Every live worktree: the GitHub issue numbers (`linkedIssue` or a `linkedItems` issue) and Jira issues it links, its id, folder and Orca project,
+ * `runs`: the orchestration runs of the worktrees made from it (their `lineage`), whose lanes work its epic, and `parent` and `run`: its own lineage.
  */
-export async function readLinks(cli: Cli): Promise<{ path: string; projectId: string | null; issues: number[]; jira: { key: string; url: string }[]; runs: string[] }[]> {
+export async function readLinks(cli: Cli): Promise<WorktreeLinks[]> {
   const { worktrees } = await orca(cli, ['worktree', 'list'])
   const runsOf = new Map<string, Set<string>>()
   for (const w of worktrees as any[]) {
@@ -91,10 +102,20 @@ export async function readLinks(cli: Cli): Promise<{ path: string; projectId: st
           .filter((j) => j.key)
           .map((j) => [j.key, j] as const)
       ).values()]
-      return { path: w.path, projectId: w.projectId ?? null, issues: [...new Set([w.linkedIssue, ...items])].filter(Number.isInteger) as number[], jira, runs: [...(runsOf.get(w.id) ?? [])] }
+      return {
+        id: w.id ?? null,
+        path: w.path,
+        projectId: w.projectId ?? null,
+        issues: [...new Set([w.linkedIssue, ...items])].filter(Number.isInteger) as number[],
+        jira,
+        runs: [...(runsOf.get(w.id) ?? [])],
+        parent: w.lineage?.parentWorktreeId ?? w.parentWorktreeId ?? null,
+        run: w.lineage?.orchestrationRunId ?? null
+      }
     })
-    .filter((l) => l.issues.length || l.jira.length)
 }
+
+export const links = (l: { issues: number[]; jira: unknown[] }) => l.issues.length > 0 || l.jira.length > 0
 
 export async function readRuns(cli: Cli): Promise<OrcaRun[]> {
   const { runs } = await orca(cli, ['orchestration', 'run-list', '--full'])
@@ -109,7 +130,7 @@ export async function readTerminalList(cli: Cli): Promise<{ last: Record<string,
     panes: Object.fromEntries(
       list.map((t) => [
         t.handle,
-        { paneKey: t.tabId && t.leafId ? `${t.tabId}:${t.leafId}` : null, path: t.worktreePath ?? null, branch: t.branch?.replace(/^refs\/heads\//, '') ?? null, agent: t.agentIdentity ?? null }
+        { paneKey: t.tabId && t.leafId ? `${t.tabId}:${t.leafId}` : null, worktreeId: t.worktreeId ?? null, path: t.worktreePath ?? null, branch: t.branch?.replace(/^refs\/heads\//, '') ?? null, agent: t.agentIdentity ?? null }
       ])
     )
   }

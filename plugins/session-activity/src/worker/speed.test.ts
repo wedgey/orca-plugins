@@ -12,6 +12,12 @@ const GH_MS = 1000
 const scale = Number(process.env.SPEED_SCALE ?? 1)
 
 const ENV = 'env_ssh'
+/** The epic's worktree, focused: a workspace on the SSH host. */
+const SHOP_WT = 'repo9::/w/shop'
+const focusShop = {
+  'workspace.readContext': { workspaceId: SHOP_WT, branch: 'main', displayName: 'shop', terminals: [] },
+  'workspace.list': { workspaces: [{ id: SHOP_WT, kind: 'worktree', name: 'shop', path: '/w/shop', branch: 'main', hostId: 'ssh:devbox' }], truncated: false }
+}
 const SHOP = 'SHOP-40'
 const SHOP_URL = 'https://example.atlassian.net/browse/SHOP-40'
 const envOf = (args: string[]) => (args.includes('--environment') ? args[args.indexOf('--environment') + 1] : null)
@@ -44,7 +50,9 @@ function answers(): Record<string, unknown> {
     'orca orchestration inbox': { ok: true, result: { messages: [] } },
     'orca orchestration worker-show': fixture('orca-worker-show-full.json'),
     'orca agent list': onEnv(fixture('orca-agent-list.json')),
-    'orca worktree list': onEnv({ ok: true, result: { worktrees: [{ path: '/w/shop', projectId: 'github:acme/shop', linkedItems: [{ provider: 'jira', type: 'issue', identifier: SHOP, url: SHOP_URL }] }] } }),
+    'orca worktree list': onEnv({ ok: true, result: { worktrees: [{ id: SHOP_WT, path: '/w/shop', projectId: 'github:acme/shop', linkedItems: [{ provider: 'jira', type: 'issue', identifier: SHOP, url: SHOP_URL }] }] } }),
+    'orca worktree show': (args: string[]) => (envOf(args) === ENV ? { ok: true, result: { worktree: { projectId: 'github:acme/shop' } } } : { ok: false, error: { message: 'selector_not_found' } }),
+    'orca environment list': { ok: true, result: { environments: [{ id: ENV }] } },
     'orca jira issue': fixture('orca-jira-issue-epic.json'),
     'orca jira search': { ok: true, result: children },
     'gh pr list': [
@@ -95,7 +103,7 @@ if (process.env.SPEED_BENCH)
     // The epic's environment is not tracked yet, so the sweep finds it and the refresh it starts shows it.
     const first = await timed(async () => {
       const t = performance.now()
-      w = await mountWorker(module as never, { host: mockHost({ storage: { environments: [ENV] } }), events: ['agent.status.changed'] })
+      w = await mountWorker(module as never, { host: mockHost({ storage: { environments: [ENV] }, results: focusShop }), events: ['agent.status.changed', 'workspace.changed'] })
       await w.request('epics.get', {})
       screen = Math.round((performance.now() - t) / scale)
       model = await shown(w)
@@ -131,7 +139,7 @@ if (process.env.SPEED_BENCH)
       deactivate: () => app?.stop()
     }
     const t = performance.now()
-    const w = await mountWorker(module as never, { host: mockHost({ storage: { environments: ['env_dead', ENV] } }), events: ['agent.status.changed'] })
+    const w = await mountWorker(module as never, { host: mockHost({ storage: { environments: ['env_dead', ENV] }, results: focusShop }), events: ['agent.status.changed', 'workspace.changed'] })
     await w.request('epics.get', {})
     const screen = Math.round(performance.now() - t)
     await shown(w)

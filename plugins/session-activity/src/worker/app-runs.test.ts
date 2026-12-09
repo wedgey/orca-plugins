@@ -2,7 +2,7 @@ import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import { isRunEvent, type Model, type Run, type RunActivityEvent } from '../model/types'
 import { start } from './app'
 import { CliError } from './cli'
-import { fakeCli, fixture, issueAnswer, terminalsWithout } from './fixtures'
+import { fakeCli, fixture, focusOn, SPIKE, SPIKE_PATH, issueAnswer, terminalsWithout } from './fixtures'
 import { ISSUE_QUERY } from './github'
 import { runPromptFor } from './runs'
 
@@ -77,11 +77,11 @@ async function mount(a: Record<string, unknown>, host: Parameters<typeof mockHos
   let app: { stop(): void } | undefined
   const module = {
     default: (orca: Parameters<typeof start>[0]) => {
-      app = start(orca, { cli, now: () => NOW, isHere: (path) => path.startsWith('/repo/') })
+      app = start(orca, { cli, now: () => NOW, isHere: (path) => path.startsWith('/repo/') || path === SPIKE_PATH })
     },
     deactivate: () => app?.stop()
   }
-  const w = await mountWorker(module as never, { host: mockHost(host), events: ['agent.status.changed'] })
+  const w = await mountWorker(module as never, { host: mockHost({ ...host, results: { ...focusOn(SPIKE, SPIKE_PATH), ...host.results } }), events: ['agent.status.changed', 'workspace.changed'] })
   const get = async () => (await w.request('epics.refresh', {})) as Model
   return { w, cli, get, model: (await w.request('epics.get', {})) as Model }
 }
@@ -92,7 +92,8 @@ const done = async (w: Awaited<ReturnType<typeof mount>>['w']) => {
 }
 
 test('issue and task runs come from their objective prefix, before the epic parse', async () => {
-  const { w, model } = await mount(answers().answers)
+  // The task's session is gone, so only a start from this workspace ties it here.
+  const { w, model } = await mount(answers().answers, { storage: { runs: { [TASK]: { workspace: SPIKE } } } })
   assert.deepEqual(model.runs.map((r) => [r.id, r.kind]), [[TASK, 'task'], [ISSUE, 'issue']])
   assert.deepEqual(model.epics.map((e) => [e.id, e.hasOrchestrator]), [[EPIC, true]], 'the task naming the epic link is not the epic')
   const issue = runOf(model, ISSUE)
@@ -229,7 +230,7 @@ test('run.start for a task launches with the task prompt; the run its session ma
   const { w, get } = await mount(a.answers, { results: workspace })
   assert.deepEqual(await w.request('run.start', { kind: 'task', text: ' Update the README ' }), { started: true })
   assert.equal((w.host.calls.find((c) => c.method === 'agent.launch')?.params as { prompt: string }).prompt, runPromptFor({ kind: 'task', text: 'Update the README' }))
-  assert.deepEqual((w.host.data().storage as { pendingTasks: unknown[] }).pendingTasks, [{ text: 'Update the README', at: new Date(NOW).toISOString() }])
+  assert.deepEqual((w.host.data().storage as { pendingTasks: unknown[] }).pendingTasks, [{ text: 'Update the README', at: new Date(NOW).toISOString(), workspace: 'wt_1' }])
   const list = a.answers['orca orchestration run-list'] as { result: { runs: unknown[] } }
   list.result.runs.push({ id: 'run_new', objective: 'Task: Update the README', coordinator_handle: COORDINATOR, created_at: new Date(NOW).toISOString() })
   const model = await get()
