@@ -2,7 +2,7 @@ import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import { isRunEvent, type Model, type Run, type RunActivityEvent } from '../model/types'
 import { start } from './app'
 import { CliError } from './cli'
-import { fakeCli, fixture, issueAnswer } from './fixtures'
+import { fakeCli, fixture, issueAnswer, terminalsWithout } from './fixtures'
 import { ISSUE_QUERY } from './github'
 import { runPromptFor } from './runs'
 
@@ -105,8 +105,8 @@ test('issue and task runs come from their objective prefix, before the epic pars
   assert.deepEqual([t.title, t.state, t.hasSession, t.url, t.prs], [`Update the README for ${EPIC_URL}`, 'Done', false, null, []])
   assert.deepEqual(model.lanes, { inUse: 1, cap: 3 })
   const bar = w.host.callsOf('statusBar.update').at(-1) as { text: string; tooltip: string }
-  assert.equal(bar.text, '3 runs · 1 needs you')
-  assert.equal(bar.tooltip, 'Epic #99: 1 needs you · 0 of 4 merged\nIssue #3: PR open, 1/3 steps\nUpdate the README…: done')
+  assert.equal(bar.text, '3 runs', "the epic's question is its live orchestrator's")
+  assert.equal(bar.tooltip, 'Epic #99: 0 of 4 merged\nIssue #3: PR open, 1/3 steps\nUpdate the README…: done')
   await done(w)
 })
 
@@ -147,7 +147,8 @@ test('a later read logs the run steps that moved, and stamps when a step started
 })
 
 test('a split run: its lanes count against the one cap with the epic, answer in the panel and open their session', async () => {
-  const { w, cli, model } = await mount(answers({ split: true }).answers)
+  // The session is gone, so its lane's question is the owner's.
+  const { w, cli, model } = await mount({ ...answers({ split: true }).answers, 'orca terminal list': terminalsWithout(COORDINATOR) })
   const issue = runOf(model, ISSUE)
   assert.deepEqual(issue.lanes.map((l) => [l.title, l.state, l.holdsLane]), [['API change', 'Needs you', true]])
   assert.equal(issue.state, 'Needs you')
@@ -256,7 +257,7 @@ test('run.remove hides the run, its activity and its status-bar line, and a late
   const model = await get()
   assert.deepEqual(model.runs, [] as Run[])
   assert.ok(!model.activity.some(isRunEvent))
-  assert.equal((w.host.callsOf('statusBar.update').at(-1) as { text: string }).text, '#99 · 1 needs you · 0 of 4 merged')
+  assert.equal((w.host.callsOf('statusBar.update').at(-1) as { text: string }).text, '#99 · 0 of 4 merged')
   assert.deepEqual(await w.request('run.remove', { runId: TASK }), { removed: true })
   assert.ok((w.host.data().storage as { runs: Record<string, { removed: string }> }).runs[TASK].removed)
   await done(w)
