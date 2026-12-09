@@ -5,6 +5,13 @@ import type { Cli } from './cli'
 
 export const fixture = (name: string): any => JSON.parse(readFileSync(new URL(`../../test/fixtures/${name}`, import.meta.url), 'utf8'))
 
+/** The recorded terminal list without one terminal, such as a coordinator that is gone. */
+export const terminalsWithout = (handle: string) => {
+  const t = fixture('orca-terminal-list.json')
+  t.result.terminals = t.result.terminals.filter((x: { handle: string }) => x.handle !== handle)
+  return t
+}
+
 /** A Cli that answers by the first matching key (`gh api graphql`, `orca orchestration task-list`, ...) and records each call; `via[i]` is call i's environment, `cwds[i]` its folder. */
 export function fakeCli(answers: Record<string, unknown | ((args: string[]) => unknown)>): Cli & { calls: string[][]; via: (string | null)[]; cwds: (string | null)[] } {
   const calls: string[][] = []

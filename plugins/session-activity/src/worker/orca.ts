@@ -27,7 +27,7 @@ export type OrcaRunState = {
   kind?: 'issue' | 'task'
   /** Terminal handle to its pane; read for issue and task runs. */
   panes?: Record<string, OrcaPane>
-  /** Pane key to its agent; read for issue and task runs. */
+  /** Pane key to its agent: a session's wait for issue and task runs, a lane's approval wait for every run. */
   agents?: Record<string, OrcaAgent>
 }
 
@@ -153,15 +153,23 @@ const parseJson = (s: unknown): any => {
   }
 }
 
+const LANE_MOVED_ON = new Set(['status', 'worker_done', 'question'])
+
+/** The open asks of a run's inbox: a question with a reply in its thread is answered, and an approval is closed once its dispatch sends a later message. */
 export function asksOf(messages: any[]): OrcaAsk[] {
+  const answered = (q: any, dispatchId: string) =>
+    messages.some((m) => m.id !== q.id && m.thread_id === (q.thread_id ?? q.id) && m.to_handle === `dispatch:${dispatchId}`)
+  const movedOn = (dispatchId: string, at: string) =>
+    messages.some((m) => LANE_MOVED_ON.has(m.type) && m.from_handle === `dispatch:${dispatchId}` && isoOf(m.created_at)! > at)
   return messages.flatMap((m): OrcaAsk[] => {
     const p = parseJson(m.payload)
     const at = isoOf(m.created_at)!
-    if (m.type === 'question' && p.dispatchId) return [{ kind: 'question', id: m.id, dispatchId: p.dispatchId, text: p.question ?? m.body ?? '', at }]
+    if (m.type === 'question' && p.dispatchId) return answered(m, p.dispatchId) ? [] : [{ kind: 'question', id: m.id, dispatchId: p.dispatchId, text: p.question ?? m.body ?? '', at }]
     if (m.type === 'escalation' && p.approval?.approvalId) {
       const s = p.approval.summary ?? {}
       const text = [s.title, s.detail].filter(Boolean).join(' ')
-      return [{ kind: 'approval', id: m.id, dispatchId: p.dispatchId, approvalId: p.approval.approvalId, open: p.approval.state === 'open', text, at }]
+      const open = p.approval.state === 'open' && !movedOn(p.dispatchId, at)
+      return [{ kind: 'approval', id: m.id, dispatchId: p.dispatchId, approvalId: p.approval.approvalId, open, text, at }]
     }
     return []
   })

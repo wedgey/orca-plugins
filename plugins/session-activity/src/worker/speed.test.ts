@@ -49,6 +49,7 @@ function answers(): Record<string, unknown> {
     'orca orchestration worker-list': workers,
     'orca orchestration inbox': { ok: true, result: { messages: [] } },
     'orca orchestration worker-show': fixture('orca-worker-show-full.json'),
+    'orca agent list': onEnv(fixture('orca-agent-list.json')),
     'orca worktree list': onEnv({ ok: true, result: { worktrees: [{ id: SHOP_WT, path: '/w/shop', projectId: 'github:acme/shop', linkedItems: [{ provider: 'jira', type: 'issue', identifier: SHOP, url: SHOP_URL }] }] } }),
     'orca worktree show': (args: string[]) => (envOf(args) === ENV ? { ok: true, result: { worktree: { projectId: 'github:acme/shop' } } } : { ok: false, error: { message: 'selector_not_found' } }),
     'orca environment list': { ok: true, result: { environments: [{ id: ENV }] } },

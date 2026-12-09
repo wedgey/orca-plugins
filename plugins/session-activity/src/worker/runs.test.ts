@@ -119,6 +119,8 @@ test('a split run: tasks with a worker are lanes, with their question and the la
     asks: [{ kind: 'question', id: 'msg_1', dispatchId: 'ctx_a', text: 'Which API?', at: '2026-12-07T01:30:00.000Z' }],
     terminals: { term_s: NOW, term_a: NOW - 1000 }
   })
+  assert.equal(build({ run, sessions: new Set(['pb']) }).lanes[0].state, 'Running', 'the live session answers its lane')
+  run.run.coordinator = 'term_gone'
   const r = build({ run, sessions: new Set(['pb']) })
   assert.deepEqual(r.lanes.map((l) => [l.title, l.state, l.holdsLane, l.hasSession]), [['#71 · API change', 'Needs you', true, true], ['#71 · UI change', 'Merge-ready', false, true]])
   assert.deepEqual(r.lanes[0].profile, { agent: 'claude', model: 'sonnet', effort: 'medium' })

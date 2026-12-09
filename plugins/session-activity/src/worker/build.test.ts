@@ -1,5 +1,5 @@
 import { assert, test } from 'orca/testing'
-import { buildEpic, laneOf, laneState, plannedProfile, STUCK_MS, type LaneInput } from './build'
+import { APPROVAL_SLACK_MS, buildEpic, laneOf, laneState, plannedProfile, STUCK_MS, type LaneInput } from './build'
 import type { TrackerEpic, TrackerPr, TrackerTicket } from './github'
 import type { OrcaRunState, OrcaWorker } from './orca'
 
@@ -163,8 +163,9 @@ test('a failed task carries its result as the error', () => {
   assert.equal(t.retry.firstError, 'stopped')
 })
 
-test('Needs you: an asking lane shows its newest question, replyable through the coordinator', () => {
+test('Needs you: an asking lane whose coordinator is gone shows its newest question, replyable through the coordinator', () => {
   const run = runOf([{ agent: 'a', live: true, attention: ['input'] }])
+  delete run.terminals.term_c
   run.asks = [
     { kind: 'question', id: 'm1', dispatchId: 'ctx_0', text: 'old?', at: '2026-12-06T01:10:00.000Z' },
     { kind: 'question', id: 'm2', dispatchId: 'ctx_0', text: 'new?', at: '2026-12-06T01:20:00.000Z' }
@@ -181,6 +182,34 @@ test('Needs you: only the current try\'s question counts', () => {
   run.asks = [{ kind: 'question', id: 'm1', dispatchId: 'ctx_0', text: 'first try?', at: '2026-12-06T01:30:00.000Z' }]
   assert.equal(build(run).tickets[0].question, null)
   assert.equal(build(run).tickets[0].state, 'Running')
+})
+
+test('a question to a live coordinator is the coordinator\'s to answer, not Needs you', () => {
+  const run = runOf([{ agent: 'a', live: true, attention: ['input'] }])
+  run.asks = [{ kind: 'question', id: 'm1', dispatchId: 'ctx_0', text: 'Which API?', at: '2026-12-06T01:10:00.000Z' }]
+  const t = build(run).tickets[0]
+  assert.equal(t.question, null)
+  assert.equal(t.state, 'Running')
+})
+
+test('an open approval clears once the lane\'s agent left its wait, entered a later one, or the lane stopped; no agent record keeps it', () => {
+  const asked = '2026-12-06T01:36:04.000Z'
+  const run = runOf([{ agent: 'a', live: true }])
+  run.asks = [{ kind: 'approval', id: 'e1', dispatchId: 'ctx_0', approvalId: 'apr_1', open: true, text: 'Allow Bash?', at: asked }]
+  const agent = (state: string, updatedAt: number) => ({ pane_0: { state, message: null, updatedAt } })
+  assert.equal(build(run).tickets[0].state, 'Needs you', 'no agent record')
+  run.agents = agent('waiting', Date.parse(asked) + 531)
+  assert.equal(build(run).tickets[0].state, 'Needs you', 'still at the prompt it raised')
+  run.agents = agent('waiting', Date.parse(asked) + APPROVAL_SLACK_MS)
+  assert.equal(build(run).tickets[0].state, 'Needs you', 'entered within the slack')
+  run.agents = agent('waiting', Date.parse(asked) + APPROVAL_SLACK_MS + 1)
+  assert.equal(build(run).tickets[0].question, null, 'a later wait')
+  run.agents = agent('working', Date.parse(asked) + 2000)
+  assert.equal(build(run).tickets[0].question, null, 'granted in the terminal, back to work')
+  assert.equal(build(run).tickets[0].state, 'Running')
+  run.agents = undefined
+  run.workers[0].live = false
+  assert.equal(build(run).tickets[0].question, null, 'the dispatch is not live')
 })
 
 test('Needs you: only an approval whose newest message is open counts, and it cannot be replied to', () => {
