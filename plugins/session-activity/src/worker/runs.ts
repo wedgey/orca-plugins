@@ -1,5 +1,5 @@
 import type { LaneState, Question, ReadError, Run, RunActivityEvent, RunLane, RunState, Step, StepState } from '../model/types'
-import { lastActivity, laneState, questionOf, reviewState, STUCK_MS } from './build'
+import { lastActivity, laneState, questionOf, reviewState, STUCK_MS, isTry } from './build'
 import type { TrackerIssue, TrackerPr } from './github'
 import type { OrcaRunState, OrcaTask } from './orca'
 
@@ -70,7 +70,7 @@ function laneFor(run: OrcaRunState, task: OrcaTask, sessions: ReadonlySet<string
   const state: LaneState =
     task.status === 'completed'
       ? 'Merge-ready'
-      : laneState({ ticket: { open: true, prs: [], blockers: [] }, task, tries: tries.length, live: worker.live, needsYou: !!question, idleMs: lastOut === null ? null : now - lastOut })
+      : laneState({ ticket: { open: true, prs: [], blockers: [] }, task, tries: tries.filter(isTry).length, live: worker.live, needsYou: !!question, idleMs: lastOut === null ? null : now - lastOut })
   return {
     id: task.id,
     title: task.title,

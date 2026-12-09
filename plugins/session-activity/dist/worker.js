@@ -404,17 +404,19 @@ function questionOf(run2, worker) {
   }
   return null;
 }
+var isTry = (w) => !w.attention.includes("interruption");
 function laneOf(run2, ticket) {
   const mine = isJiraKey(ticket.id) ? (title) => keyIn(ticket.id, title) : (title) => Number(TICKET_IN_TITLE.exec(title)?.[1]) === ticket.number;
   const top = run2.tasks.filter((x) => !x.parentId && mine(x.title));
   const task = top.find((x) => mine(x.title.trim().split(/\s+/)[0])) ?? top[0] ?? run2.tasks.find((x) => mine(x.title)) ?? null;
   const at = (w) => run2.dispatches[w.dispatchId]?.dispatchedAt ?? "";
-  const tries = task ? run2.workers.filter((w) => w.taskId === task.id).sort((a, b) => at(a).localeCompare(at(b))) : [];
-  const worker = tries.find((w) => w.dispatchId === task?.dispatchId) ?? tries.at(-1) ?? null;
-  return { task, tries, worker };
+  const all = task ? run2.workers.filter((w) => w.taskId === task.id).sort((a, b) => at(a).localeCompare(at(b))) : [];
+  const tries = all.filter(isTry);
+  const worker = all.find((w) => w.dispatchId === task?.dispatchId) ?? tries.at(-1) ?? all.at(-1) ?? null;
+  return { task, tries, worker, first: all[0] ?? null };
 }
 function buildTicket(t, run2, sessions, now) {
-  const { task, tries, worker } = run2 ? laneOf(run2, t) : { task: null, tries: [], worker: null };
+  const { task, tries, worker, first } = run2 ? laneOf(run2, t) : { task: null, tries: [], worker: null, first: null };
   const at = (w) => run2?.dispatches[w.dispatchId]?.dispatchedAt ?? "";
   const dispatch = worker && run2?.dispatches[worker.dispatchId];
   const question = run2 && worker ? questionOf(run2, worker) : null;
@@ -443,7 +445,7 @@ function buildTicket(t, run2, sessions, now) {
     verdict: t.prs.find((p) => p.state !== "Closed")?.verdict ?? null,
     blockers: t.blockers,
     branch: t.prs[0]?.branch ?? null,
-    startedAt: tries[0] ? at(tries[0]) || null : null,
+    startedAt: first ? at(first) || null : null,
     lastActivityAt: lastOut ? new Date(lastOut).toISOString() : null,
     error: state === "Failed" ? task?.result || "Failed" : null,
     hasSession: !!worker && (!!worker.terminal && worker.terminal in run2.terminals || !!dispatch?.paneKey && sessions.has(dispatch.paneKey)),
@@ -729,7 +731,7 @@ function laneFor(run2, task, sessions, now) {
   const dispatch = run2.dispatches[worker.dispatchId];
   const question = questionOf(run2, worker);
   const lastOut = lastActivity(run2, worker);
-  const state = task.status === "completed" ? "Merge-ready" : laneState({ ticket: { open: true, prs: [], blockers: [] }, task, tries: tries.length, live: worker.live, needsYou: !!question, idleMs: lastOut === null ? null : now - lastOut });
+  const state = task.status === "completed" ? "Merge-ready" : laneState({ ticket: { open: true, prs: [], blockers: [] }, task, tries: tries.filter(isTry).length, live: worker.live, needsYou: !!question, idleMs: lastOut === null ? null : now - lastOut });
   return {
     id: task.id,
     title: task.title,
