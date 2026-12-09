@@ -5,8 +5,11 @@ import type { OrcaRunState } from './orca'
  * (null for this computer's, undefined while not known, which turns the folder match off).
  */
 export type Focus = { workspaceId: string; rowId: string; path: string | null; env?: string | null }
-/** A worktree from an environment's last list: the run that made it, the runs of the worktrees made from it (`made`), and the epics it links. */
-export type Tree = { id: string | null; path: string; parent: string | null; run: string | null; made?: string[]; epics?: string[] }
+/**
+ * A worktree from an environment's last list: the run that made it, the runs of the worktrees made from it (`made`), the epics it links,
+ * and its identity key, instance id and address, which an `identity:` workspace id names.
+ */
+export type Tree = { id: string | null; path: string; parent: string | null; run: string | null; made?: string[]; epics?: string[]; identity?: string | null; instanceId?: string | null; address?: string | null }
 /** Where a run's terminal was last seen open. */
 export type Home = { env: string | null; worktreeId: string | null; path: string | null }
 
@@ -28,6 +31,23 @@ export const isFocus = (f: Focus | null, env: string | null, worktreeId: string 
     // An id names one worktree everywhere; the same folder may be another host's checkout, so a folder needs the environment too.
     (!!path && path === f.path && f.env !== undefined && env === f.env))
 
+/** Whether a worktree row is the `identity:` workspace: by its key, its address, or its instance id, the key's last part (the host part differs between this computer's view and the host's own `local`). */
+export const sameIdentity = (workspaceId: string, row: Tree): boolean =>
+  workspaceId.startsWith('identity:') &&
+  ((!!row.identity && workspaceId === `identity:${row.identity}`) ||
+    (!!row.address && workspaceId === row.address) ||
+    (!!row.instanceId && workspaceId.slice(workspaceId.lastIndexOf(':') + 1) === row.instanceId))
+
+/** The focus with the folder and environment of the worktree row its `identity:` id names, where it has none yet; an environment from a lookup is kept. */
+export function resolved(f: Focus, trees: ReadonlyMap<string | null, Tree[]>): Focus {
+  if (f.env !== undefined && f.path) return f
+  for (const [env, rows] of trees) {
+    const row = rows.find((r) => sameIdentity(f.workspaceId, r))
+    if (row) return { ...f, path: f.path ?? row.path, env: f.env === undefined ? env : f.env }
+  }
+  return f
+}
+
 /** Where each run's coordinator and lane terminals are open now. */
 export function homesOf(runs: ReadonlyMap<string, OrcaRunState>): Map<string, Home[]> {
   const out = new Map<string, Home[]>()
@@ -46,11 +66,13 @@ export function homesOf(runs: ReadonlyMap<string, OrcaRunState>): Map<string, Ho
 export function owned(f: Focus | null, { runs, trees, starts, lineage, homes }: Sources): Set<string> {
   const mine = new Set<string>()
   if (!f) return mine
+  // First: a run's terminals match only by folder, which an `identity:` focus learns from its row.
+  f = resolved(f, trees)
   for (const [id, workspace] of starts) if (workspace && (workspace === f.workspaceId || workspace === f.rowId)) mine.add(id)
   for (const [id, hs] of homes) if (hs.some((h) => isFocus(f, h.env, h.worktreeId, h.path))) mine.add(id)
   for (const [env, rows] of trees) {
     for (const row of rows) {
-      if (!isFocus(f, env, row.id, row.path)) continue
+      if (!isFocus(f, env, row.id, row.path) && !sameIdentity(f.workspaceId, row)) continue
       const parent = row.parent ? rows.find((r) => r.id === row.parent) : undefined
       for (const epic of [...(row.epics ?? []), ...(parent?.epics ?? [])]) mine.add(epic)
       const tied = row.run ? lineage.get(`${env}|${row.run}`)?.epic : undefined

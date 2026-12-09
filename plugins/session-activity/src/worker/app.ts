@@ -10,7 +10,7 @@ import { CONTRACT } from './contract-copy'
 import { gitHub, listPrHeads, readPrs, type PrHead, type TaskManager, type TitledPr, type TrackerEpic, type TrackerIssue } from './github'
 import { isJiraKey, jiraEpic, parseJiraUrl, prMatches, withPrs } from './jira'
 import { notifier } from './notifications'
-import { homesOf, owned, type Focus, type Home, type Tree } from './focus'
+import { homesOf, owned, resolved, type Focus, type Home, type Tree } from './focus'
 import { links as linksAny, locate, within, orca as orcaCli, readAgents, readLinks, readRun, readRuns, readTerminalList, type Location, type OrcaDispatch, type OrcaRunState, type OrcaWorker } from './orca'
 import { buildRun, diffRuns, runOfObjective, runPromptFor, withStepStarts, type RunSnapshot, type StoredRun } from './runs'
 import { statusBar } from './status-bar'
@@ -443,7 +443,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
             lineage.set(`${env}|${run}`, { epic: epic!, path: l.path })
           }
         }
-        trees.set(env, links.map((l) => ({ id: l.id, path: l.path, parent: l.parent, run: l.run, made: l.runs, epics: epicsAt.get(l.path) })))
+        trees.set(env, links.map((l) => ({ id: l.id, path: l.path, parent: l.parent, run: l.run, made: l.runs, epics: epicsAt.get(l.path), identity: l.identity, instanceId: l.instanceId, address: l.address })))
         for (const [key, { path }] of lineage) {
           if (key.startsWith(`${env}|`) && !parents.get(path)) {
             lineage.delete(key)
@@ -756,8 +756,8 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     const ctx = await orca.host.call('workspace.readContext', {})
     if (!ctx?.workspaceId) return null
     const { workspaces } = await orca.host.call('workspace.list', {})
-    // `identity:<host>/…` names its host; a same-named row on another host is another computer's checkout.
-    const host = /^identity:([^/]+)\//.exec(ctx.workspaceId)?.[1] ?? null
+    // `identity:wt2:<host>:<instance>` or `identity:<host>/…` names its host; a same-named row on another host is another computer's checkout.
+    const host = (/^identity:wt2:(.+):[^:]+$/.exec(ctx.workspaceId) ?? /^identity:([^/]+)\//.exec(ctx.workspaceId))?.[1] ?? null
     const byId = workspaces.find((w) => w.id === ctx.workspaceId)
     const byName = workspaces.find((w) => w.branch === ctx.branch && w.name === ctx.displayName && (!host || w.hostId === host))
     const row = byId ?? byName
@@ -801,13 +801,15 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     const seq = focusSeq
     const ws = await focused().catch(() => undefined)
     const here = !ws || onThisComputer(ws)
-    const env = () => (here ? null : located.get(ws!.workspaceId)?.environment)
+    // An `identity:` workspace takes its folder and environment from the row that holds it in the last lists, before any lookup.
+    const at = () => ws && resolved({ workspaceId: ws.workspaceId, rowId: ws.rowId, path: ws.path, env: here ? null : located.get(ws.workspaceId)?.environment }, trees)
+    const env = () => at()?.env
     // A host error keeps the last focus; a read that began before a switch only fills in the workspace the switch named.
     const take = () => {
       if (ws === undefined) return
       // A switch landed during this read: the next refresh reads the workspace it named.
       if (seq !== focusSeq && ws?.workspaceId !== focus?.workspaceId) return void ((focusRead = true), refresh())
-      focus = ws && { workspaceId: ws.workspaceId, rowId: ws.rowId, path: ws.path, env: env() }
+      focus = at() ?? null
       if (focus) focusSeen.set(focus.workspaceId, focus)
       focusRead = true
     }
@@ -816,7 +818,8 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     if (here || located.has(ws!.workspaceId) || now() < (lostUntil.get(ws!.workspaceId) ?? 0)) return
     // Set before the lookup: the poll's own time limit can end it first, and the next tick must not start another.
     lostUntil.set(ws!.workspaceId, now() + POLL_MS)
-    focusEnv = (await where(ws!.workspaceId).catch(() => null))?.environment ?? null
+    await where(ws!.workspaceId).catch(() => null)
+    focusEnv = env() ?? null
     take()
   }
 
@@ -825,7 +828,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     // A terminal opened, closed or renamed in the same workspace changes nothing here.
     if (id === (focus?.workspaceId ?? null)) return
     focusSeq++
-    focus = id ? (focusSeen.get(id) ?? { workspaceId: id, rowId: id, path: null }) : null
+    focus = id ? resolved(focusSeen.get(id) ?? { workspaceId: id, rowId: id, path: null }, trees) : null
     if (focus) focusSeen.set(id!, focus)
     // From memory first, so the old workspace's work is gone at once; the refresh then locates and reads the new one.
     publish()

@@ -142,7 +142,7 @@ test('readLinks: the GitHub issues each live worktree links, from either link fi
       { path: '/w/f', projectId: 'github:acme/shop', linkedIssue: null, linkedWorkItem: { provider: 'jira', type: 'issue', number: 0, url: 'https://example.atlassian.net/browse/SHOP-50' } }
     ] } }
   })
-  const none = { id: null, runs: [], parent: null, run: null }
+  const none = { id: null, runs: [], parent: null, run: null, identity: null, instanceId: null, address: null }
   assert.deepEqual(await readLinks(cli), [
     { ...none, path: '/w/a', projectId: 'github:acme/app', issues: [832], jira: [] },
     { ...none, path: '/w/b', projectId: null, issues: [7], jira: [] },
@@ -152,7 +152,7 @@ test('readLinks: the GitHub issues each live worktree links, from either link fi
   ])
 })
 
-test('readLinks: a linking worktree lists the runs of the worktrees made from it, archived ones too; each live lane names its parent and run', async () => {
+test('readLinks: a linking worktree lists the runs of the worktrees made from it, archived ones too; each live lane names its parent and run; each row keeps its identity', async () => {
   const parent = 'repo1::/w/shop'
   const lane = (n: number, extra: Record<string, unknown> = {}) => ({
     id: `repo1::/w/shop-${n}`, path: `/w/shop-${n}`, projectId: 'github:acme/shop', linkedItems: [], parentWorktreeId: parent,
@@ -160,14 +160,16 @@ test('readLinks: a linking worktree lists the runs of the worktrees made from it
   })
   const cli = fakeCli({
     'orca worktree list': { ok: true, result: { worktrees: [
-      { id: parent, path: '/w/shop', projectId: 'github:acme/shop', linkedItems: [{ provider: 'jira', identifier: 'SHOP-40', url: 'https://example.atlassian.net/browse/SHOP-40' }], childWorktreeIds: [] },
+      { id: parent, path: '/w/shop', projectId: 'github:acme/shop', linkedItems: [{ provider: 'jira', identifier: 'SHOP-40', url: 'https://example.atlassian.net/browse/SHOP-40' }], childWorktreeIds: [],
+        identity: { key: 'wt2:local:inst_1', executionHostId: 'local', instanceId: 'inst_1' }, instanceId: 'inst_1', hostId: 'local', address: { environment: 'local', worktree: 'identity:wt2:local:inst_1' } },
       lane(1), lane(2), lane(3, { isArchived: true }),
       { id: 'repo1::/w/other', path: '/w/other', linkedItems: [], parentWorktreeId: parent }
     ] } }
   })
-  const lanes = { projectId: 'github:acme/shop', issues: [], jira: [], runs: [], parent }
+  const lanes = { projectId: 'github:acme/shop', issues: [], jira: [], runs: [], parent, identity: null, instanceId: null, address: null }
   assert.deepEqual(await readLinks(cli), [
-    { id: parent, path: '/w/shop', projectId: 'github:acme/shop', issues: [], jira: [{ key: 'SHOP-40', url: 'https://example.atlassian.net/browse/SHOP-40' }], runs: ['run_1', 'run_0'], parent: null, run: null },
+    { id: parent, path: '/w/shop', projectId: 'github:acme/shop', issues: [], jira: [{ key: 'SHOP-40', url: 'https://example.atlassian.net/browse/SHOP-40' }], runs: ['run_1', 'run_0'], parent: null, run: null,
+      identity: 'wt2:local:inst_1', instanceId: 'inst_1', address: 'identity:wt2:local:inst_1' },
     { ...lanes, id: 'repo1::/w/shop-1', path: '/w/shop-1', run: 'run_1' },
     { ...lanes, id: 'repo1::/w/shop-2', path: '/w/shop-2', run: 'run_0' },
     { ...lanes, id: 'repo1::/w/other', path: '/w/other', projectId: null, run: null }

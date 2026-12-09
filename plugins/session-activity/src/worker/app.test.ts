@@ -318,6 +318,21 @@ test('epic.start does not take a same-named row on another host for the workspac
   await w.deactivate()
 })
 
+test('epic.start ties a row matched by branch and name to the host an identity:wt2: id names, and never to another host', async () => {
+  const id = 'identity:wt2:ssh:devbox:3a4b5c6d-7e8f-4a0b-9c1d-2e3f4a5b6c7d'
+  const results = { ...newWorkspace(), 'workspace.readContext': { workspaceId: id, branch: 'feature', displayName: 'app', terminals: [] } }
+  const same = await mount(onSsh('github:acme/app'), { results })
+  await same.w.request('epic.start', { epicId: EPIC_URL })
+  assert.deepEqual(same.w.host.callsOf('agent.launch').map((p) => (p as { workspaceId: string }).workspaceId), ['wt_new'])
+  await same.w.deactivate()
+  results['workspace.list'] = { ...results['workspace.list'], workspaces: [{ ...results['workspace.list'].workspaces[0], hostId: 'local' }] }
+  const other = await mount(onSsh('github:acme/app'), { results })
+  await other.w.request('epic.start', { epicId: EPIC_URL })
+  assert.deepEqual(other.w.host.callsOf('agent.launch').map((p) => (p as { workspaceId: string }).workspaceId), [id])
+  assert.deepEqual(other.w.refusals, [])
+  await other.w.deactivate()
+})
+
 test('epic.start launches with the context id when a row matched by branch and name cannot be tied to its host', async () => {
   const results = { ...newWorkspace(), 'workspace.readContext': { workspaceId: 'wt_ctx', branch: 'feature', displayName: 'app', terminals: [] } }
   const { w } = await mount(onSsh('github:acme/app'), { results })
@@ -1431,9 +1446,8 @@ test('an epic whose environment cannot be reached keeps its tickets and gets no 
 })
 
 /** Answers whose recorded run hangs once `hang` is set, so a test sees what is posted before any CLI read returns. */
-function hangable() {
+function hangable(answers = recorded()) {
   const gate = { hang: false }
-  const answers = recorded()
   for (const k of Object.keys(answers)) {
     const a = answers[k]
     answers[k] = (args: string[]) => (gate.hang ? new Promise(() => {}) : typeof a === 'function' ? (a as (x: string[]) => unknown)(args) : a)
@@ -1519,6 +1533,68 @@ test('switching to a workspace on an SSH host whose environment is not saved yet
   const shown = await postedWhen(w, (m) => m.epics.some((e) => e.id === EPIC))
   assert.equal(ticketOf(shown).state, 'Needs you')
   assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+const UUID = '7d1e2f3a-4b5c-4d6e-8f70-81a2b3c4d5e6'
+/** As this computer names the SSH workspace; the host's own list calls itself `local`. */
+const IDENTITY = `identity:wt2:ssh-devbox:${UUID}`
+const identityRow = (over: Record<string, unknown> = {}) => ({
+  id: 'devrepo::/workspace/app',
+  path: '/workspace/app',
+  projectId: 'github:acme/app',
+  identity: { key: `wt2:local:${UUID}`, executionHostId: 'local', instanceId: UUID },
+  instanceId: UUID,
+  hostId: 'local',
+  address: { environment: 'local', worktree: `identity:wt2:local:${UUID}` },
+  ...over
+})
+/** The owner's case: no list row has the identity id and no Orca answers a lookup for it; only env_dev's worktree list holds its row. */
+const atIdentity = (answers: Record<string, unknown>, row: Record<string, unknown>) => ({
+  ...answers,
+  'orca worktree show': { ok: false, error: { message: 'selector_not_found' } },
+  'orca worktree list': (args: string[]) => ({ ok: true, result: { worktrees: envOf(args) === 'env_dev' ? [row] : [] } })
+})
+const identityFocus = {
+  'workspace.readContext': { workspaceId: IDENTITY, branch: 'main', displayName: 'app', terminals: [] },
+  'workspace.list': { workspaces: [], truncated: false }
+}
+
+test('an identity: workspace shows the epic its worktree links, matched by instance id, refresh after refresh', async () => {
+  const answers = atIdentity(linkedOnly(), identityRow({ linkedIssue: 99 }))
+  const { w } = await mount(answers, { storage: { environments: ['env_dev'] }, results: identityFocus })
+  await postedWhen(w, (m) => m.epics.some((e) => e.id === EPIC))
+  assert.deepEqual(((await w.request('epics.refresh', {})) as Model).epics.map((e) => e.id), [EPIC])
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+test('an identity: workspace shows the run whose terminal is in its worktree\'s folder, once its row is matched', async () => {
+  const answers = atIdentity(runIn('env_dev'), identityRow())
+  const { w } = await mount(answers, { storage: { environments: ['env_dev'] }, results: identityFocus })
+  const shown = await postedWhen(w, (m) => m.epics.some((e) => e.id === EPIC))
+  assert.equal(ticketOf(shown).state, 'Needs you')
+  assert.deepEqual(((await w.request('epics.refresh', {})) as Model).epics.map((e) => e.id), [EPIC])
+  await w.deactivate()
+})
+
+test('a switch to an identity: workspace whose row a list already holds posts its epic from memory, before any CLI read', async () => {
+  const { gate, answers } = hangable(atIdentity(runIn('env_dev'), identityRow()))
+  const { w } = await mount(answers, { storage: { environments: ['env_dev'] } })
+  await w.request('epics.refresh', {})
+  assert.deepEqual(lastPosted(w).epics, [])
+  gate.hang = true
+  w.host.respond('workspace.readContext', identityFocus['workspace.readContext'])
+  w.host.respond('workspace.list', identityFocus['workspace.list'])
+  await w.emit('workspace.changed', { context: identityFocus['workspace.readContext'] })
+  assert.deepEqual(lastPosted(w).epics.map((e) => e.id), [EPIC])
+  await w.deactivate()
+})
+
+test('an identity: workspace whose instance id no row has shows nothing', async () => {
+  const answers = atIdentity(runIn('env_dev'), identityRow({ identity: { key: 'wt2:local:other' }, instanceId: 'other', address: null }))
+  const { w } = await mount(answers, { storage: { environments: ['env_dev'] }, results: identityFocus })
+  assert.deepEqual(((await w.request('epics.refresh', {})) as Model).epics, [])
   await w.deactivate()
 })
 
