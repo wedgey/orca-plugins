@@ -5,8 +5,8 @@ import type { OrcaRunState } from './orca'
  * (null for this computer's, undefined while not known, which turns the folder match off).
  */
 export type Focus = { workspaceId: string; rowId: string; path: string | null; env?: string | null }
-/** A worktree from an environment's last list, with the epics it links. */
-export type Tree = { id: string | null; path: string; parent: string | null; run: string | null; epics?: string[] }
+/** A worktree from an environment's last list: the run that made it, the runs of the worktrees made from it (`made`), and the epics it links. */
+export type Tree = { id: string | null; path: string; parent: string | null; run: string | null; made?: string[]; epics?: string[] }
 /** Where a run's terminal was last seen open. */
 export type Home = { env: string | null; worktreeId: string | null; path: string | null }
 
@@ -18,7 +18,7 @@ type Sources = {
   /** `env|runId` to the epic its lane worktrees work. */
   lineage: ReadonlyMap<string, { epic: string }>
   /** Each run's terminals last seen open, so a run whose session closed still belongs where it ran. */
-  homes: ReadonlyMap<string, Home[]>
+  homes: Iterable<[string, Home[]]>
 }
 
 /** Whether a worktree or terminal (by its id, else by its folder in the same environment) is the focused workspace. */
@@ -53,10 +53,11 @@ export function owned(f: Focus | null, { runs, trees, starts, lineage, homes }: 
       if (!isFocus(f, env, row.id, row.path)) continue
       const parent = row.parent ? rows.find((r) => r.id === row.parent) : undefined
       for (const epic of [...(row.epics ?? []), ...(parent?.epics ?? [])]) mine.add(epic)
-      if (!row.run) continue
-      const tied = lineage.get(`${env}|${row.run}`)?.epic
+      const tied = row.run ? lineage.get(`${env}|${row.run}`)?.epic : undefined
       if (tied) mine.add(tied)
-      for (const [id, s] of runs) if (s.run.id === row.run && (s.environment ?? null) === env) mine.add(id)
+      // The run that made this worktree, and the runs whose lanes were made from it.
+      const made = new Set([row.run, ...(row.made ?? [])])
+      for (const [id, s] of runs) if (made.has(s.run.id) && (s.environment ?? null) === env) mine.add(id)
     }
   }
   return mine

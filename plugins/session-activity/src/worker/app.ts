@@ -95,8 +95,8 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
   const linkCheck = new Map<string, { epic: boolean; next: number; error?: string }>()
   /** Each runtime's worktrees from its last list, kept while it is down. */
   const trees = new Map<string | null, Tree[]>()
-  /** Each run's terminals last seen open. */
-  const homes = new Map<string, Home[]>()
+  /** Each shown epic's and run's terminals last seen open, kept in storage so a run whose sessions closed still belongs to its workspace after a reload. */
+  let homes: Record<string, Home[]> = {}
   const repoAt = new Map<string, string>()
   /** A Jira epic's link and the repos of the worktrees that link it, whose PRs may name its tickets. */
   const jiraUrls = new Map<string, string>()
@@ -215,6 +215,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     runSnapshot = await load('runSnapshot', runSnapshot)
     sessions = await load('sessions', sessions)
     environments = await load('environments', environments)
+    homes = await load('homes', homes)
   })()
 
   const storeOf = (kind: OrcaRunState['kind']): Record<string, StoredEpic | StoredRun> => (kind ? storedRuns : stored)
@@ -446,7 +447,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
             lineage.set(`${env}|${run}`, { epic: epic!, path: l.path })
           }
         }
-        trees.set(env, links.map((l) => ({ id: l.id, path: l.path, parent: l.parent, run: l.run, epics: epicsAt.get(l.path) })))
+        trees.set(env, links.map((l) => ({ id: l.id, path: l.path, parent: l.parent, run: l.run, made: l.runs, epics: epicsAt.get(l.path) })))
         for (const [key, { path }] of lineage) {
           if (key.startsWith(`${env}|`) && !parents.get(path)) {
             lineage.delete(key)
@@ -633,7 +634,11 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
           isRunEvent(a) ? shownRuns.has(a.runId) && a.at > (storedRuns[a.runId]?.removed ?? '') : shown.has(a.epicId) && a.at > (stored[a.epicId]?.removed ?? '')
         )
       }
-      for (const [id, h] of homesOf(runs)) homes.set(id, h)
+      const kept = Object.fromEntries([...Object.entries(homes), ...homesOf(runs)].filter(([id]) => shown.has(id) || shownRuns.has(id)))
+      if (JSON.stringify(kept) !== JSON.stringify(homes)) {
+        homes = kept
+        await save('homes', homes)
+      }
       hasAll = true
       publish()
       if (!stopped) void Promise.all([showStatusBar(all.epics, all.runs), notify(all.epics, all.runs)])
@@ -649,7 +654,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
       runs,
       trees,
       lineage,
-      homes,
+      homes: Object.entries(homes),
       starts: [...Object.entries(stored), ...Object.entries(storedRuns)].map(([id, s]) => [id, s.workspace] as [string, string | undefined])
     })
     model = {

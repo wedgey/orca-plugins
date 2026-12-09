@@ -945,10 +945,10 @@ function owned(f, { runs, trees, starts, lineage, homes }) {
       if (!isFocus(f, env, row.id, row.path)) continue;
       const parent = row.parent ? rows.find((r) => r.id === row.parent) : void 0;
       for (const epic of [...row.epics ?? [], ...parent?.epics ?? []]) mine.add(epic);
-      if (!row.run) continue;
-      const tied = lineage.get(`${env}|${row.run}`)?.epic;
+      const tied = row.run ? lineage.get(`${env}|${row.run}`)?.epic : void 0;
       if (tied) mine.add(tied);
-      for (const [id, s] of runs) if (s.run.id === row.run && (s.environment ?? null) === env) mine.add(id);
+      const made = /* @__PURE__ */ new Set([row.run, ...row.made ?? []]);
+      for (const [id, s] of runs) if (made.has(s.run.id) && (s.environment ?? null) === env) mine.add(id);
     }
   }
   return mine;
@@ -1091,7 +1091,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
   let linked = /* @__PURE__ */ new Map();
   const linkCheck = /* @__PURE__ */ new Map();
   const trees = /* @__PURE__ */ new Map();
-  const homes = /* @__PURE__ */ new Map();
+  let homes = {};
   const repoAt = /* @__PURE__ */ new Map();
   const jiraUrls = /* @__PURE__ */ new Map();
   const jiraRepos = /* @__PURE__ */ new Map();
@@ -1186,6 +1186,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
     runSnapshot = await load("runSnapshot", runSnapshot);
     sessions = await load("sessions", sessions);
     environments = await load("environments", environments);
+    homes = await load("homes", homes);
   })();
   const storeOf = (kind) => kind ? storedRuns : stored;
   const removedBefore = (id, state) => {
@@ -1380,7 +1381,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
             lineage.set(`${env}|${run2}`, { epic, path: l.path });
           }
         }
-        trees.set(env, links2.map((l) => ({ id: l.id, path: l.path, parent: l.parent, run: l.run, epics: epicsAt.get(l.path) })));
+        trees.set(env, links2.map((l) => ({ id: l.id, path: l.path, parent: l.parent, run: l.run, made: l.runs, epics: epicsAt.get(l.path) })));
         for (const [key, { path }] of lineage) {
           if (key.startsWith(`${env}|`) && !parents.get(path)) {
             lineage.delete(key);
@@ -1542,7 +1543,11 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
           (a) => isRunEvent(a) ? shownRuns.has(a.runId) && a.at > (storedRuns[a.runId]?.removed ?? "") : shown.has(a.epicId) && a.at > (stored[a.epicId]?.removed ?? "")
         )
       };
-      for (const [id, h] of homesOf(runs)) homes.set(id, h);
+      const kept = Object.fromEntries([...Object.entries(homes), ...homesOf(runs)].filter(([id]) => shown.has(id) || shownRuns.has(id)));
+      if (JSON.stringify(kept) !== JSON.stringify(homes)) {
+        homes = kept;
+        await save("homes", homes);
+      }
       hasAll = true;
       publish();
       if (!stopped) void Promise.all([showStatusBar(all.epics, all.runs), notify(all.epics, all.runs)]);
@@ -1556,7 +1561,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
       runs,
       trees,
       lineage,
-      homes,
+      homes: Object.entries(homes),
       starts: [...Object.entries(stored), ...Object.entries(storedRuns)].map(([id, s]) => [id, s.workspace])
     });
     model = {

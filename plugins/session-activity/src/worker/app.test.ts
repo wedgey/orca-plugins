@@ -1481,15 +1481,40 @@ test('a workspace with no work, and no focused workspace, get the empty model; t
   await none.w.deactivate()
 })
 
-test('switching to a workspace on an SSH host whose environment is not tracked yet shows nothing first, then its run once located and read', async () => {
-  const { w } = await mount(runIn('env_dev'), { storage: { environments: ['env_dev'] }, results: { 'workspace.readContext': null } })
-  const posts = w.posts.length
+test('switching to a workspace on an SSH host whose environment is not saved yet shows nothing first, then its run once located and read', async () => {
+  const { w, cli } = await mount(runIn('env_dev'), { results: { 'workspace.readContext': null } })
+  assert.ok(!cli.calls.some((c) => envOf(c) === 'env_dev'))
   w.host.respond('workspace.list', sshWorkspace['workspace.list'])
   w.host.respond('workspace.readContext', sshWorkspace['workspace.readContext'])
   await w.emit('workspace.changed', { context: sshWorkspace['workspace.readContext'] })
-  assert.ok(w.posts.slice(posts).every((p, i) => i > 0 || (p.payload as Model).epics.length === 0))
+  assert.deepEqual(lastPosted(w).epics, [])
   const shown = await postedWhen(w, (m) => m.epics.some((e) => e.id === EPIC))
   assert.equal(ticketOf(shown).state, 'Needs you')
   assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+test('a run whose terminals closed still belongs to its workspace, after a reload too', async () => {
+  const answers = recorded()
+  const { w, model } = await mount(answers)
+  assert.deepEqual(model.epics.map((e) => e.id), [EPIC])
+  answers['orca terminal list'] = { ok: true, result: { terminals: [] } }
+  assert.deepEqual(((await w.request('epics.refresh', {})) as Model).epics.map((e) => e.id), [EPIC])
+  const storage = w.host.data().storage as Record<string, never>
+  await w.deactivate()
+  const again = await mount(answers, { storage })
+  assert.deepEqual(again.model.epics.map((e) => e.id), [EPIC])
+  await again.w.deactivate()
+})
+
+test('a worktree owns the epic run whose lanes were made from it, with no terminal open', async () => {
+  const answers = recorded()
+  answers['orca terminal list'] = { ok: true, result: { terminals: [] } }
+  answers['orca worktree list'] = { ok: true, result: { worktrees: [
+    { id: SPIKE, path: SPIKE_PATH, linkedItems: [] },
+    { id: 'repo1::/w/lane', path: '/w/lane', linkedItems: [], lineage: { orchestrationRunId: 'run_a270521eb439', parentWorktreeId: SPIKE } }
+  ] } }
+  const { w, model } = await mount(answers)
+  assert.deepEqual(model.epics.map((e) => e.id), [EPIC])
   await w.deactivate()
 })

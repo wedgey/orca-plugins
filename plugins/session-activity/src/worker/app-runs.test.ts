@@ -91,9 +91,10 @@ const done = async (w: Awaited<ReturnType<typeof mount>>['w']) => {
   await w.deactivate()
 }
 
-test('issue and task runs come from their objective prefix, before the epic parse; a run never seen open in the focused workspace is not shown', async () => {
-  const { w, model } = await mount(answers().answers)
-  assert.deepEqual(model.runs.map((r) => [r.id, r.kind]), [[ISSUE, 'issue']])
+test('issue and task runs come from their objective prefix, before the epic parse', async () => {
+  // The task's session is gone, so only a start from this workspace ties it here.
+  const { w, model } = await mount(answers().answers, { storage: { runs: { [TASK]: { workspace: SPIKE } } } })
+  assert.deepEqual(model.runs.map((r) => [r.id, r.kind]), [[TASK, 'task'], [ISSUE, 'issue']])
   assert.deepEqual(model.epics.map((e) => [e.id, e.hasOrchestrator]), [[EPIC, true]], 'the task naming the epic link is not the epic')
   const issue = runOf(model, ISSUE)
   assert.deepEqual(issue.steps.map((s) => [s.title, s.state, s.waitsFor]), [['Reproduce the bug', 'Done', []], ['Fix the rounding', 'Doing', []], ['Open the PR', 'To do', ['Fix the rounding']]])
@@ -101,6 +102,8 @@ test('issue and task runs come from their objective prefix, before the epic pars
   assert.deepEqual(issue.prs.map((p) => p.state), ['Draft', 'Closed'])
   assert.equal(issue.workspace, 'repo · main')
   assert.equal(issue.state, 'PR open')
+  const t = runOf(model, TASK)
+  assert.deepEqual([t.title, t.state, t.hasSession, t.url, t.prs], [`Update the README for ${EPIC_URL}`, 'Done', false, null, []])
   assert.deepEqual(model.lanes, { inUse: 1, cap: 3 })
   const bar = w.host.callsOf('statusBar.update').at(-1) as { text: string; tooltip: string }
   assert.equal(bar.text, '3 runs · 1 needs you')
