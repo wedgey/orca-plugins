@@ -69,23 +69,26 @@ function countEpic(tickets, cap) {
 }
 
 // src/worker/cli.ts
-import { execFile } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { execFile, spawn as nodeSpawn } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 var CliError = class extends Error {
-  constructor(code, message3) {
+  /** `exit`: the process's exit code (ssh's own failures are 255); `command`: the remote command an ssh read ran. */
+  constructor(code, message3, detail = {}) {
     super(message3);
     this.code = code;
+    this.detail = detail;
   }
   code;
+  detail;
 };
 var candidates = (tool) => tool === "orca" ? ["orca", join(homedir(), ".orca/cli/bin/orca")] : ["gh", "/opt/homebrew/bin/gh", "/usr/local/bin/gh"];
 var run = (file, args, cwd) => new Promise(
   (resolve) => execFile(file, args, { cwd, maxBuffer: 16 << 20, timeout: 3e4 }, (err, stdout, stderr) => {
     if (!err) return resolve({ ok: true, stdout });
-    const enoent = err.code === "ENOENT";
-    resolve({ ok: false, enoent, message: err.killed ? `${file} timed out` : String(stderr || stdout || err.message).trim() });
+    const code = err.code;
+    resolve({ ok: false, enoent: code === "ENOENT", message: err.killed ? `${file} timed out` : String(stderr || stdout || err.message).trim(), ...typeof code === "number" && { exit: code } });
   })
 );
 var RATE_LIMIT = /rate limit/i;
@@ -97,7 +100,7 @@ async function runJson(files, args, cwd) {
     if (!ran.ok) {
       const orcaError = tryJson(ran.message);
       const message3 = orcaError?.error?.message ?? ran.message.split("\n")[0];
-      throw new CliError(RATE_LIMIT.test(ran.message) ? "rate_limited" : "failed", message3);
+      throw new CliError(RATE_LIMIT.test(ran.message) ? "rate_limited" : "failed", message3, { exit: ran.exit });
     }
     const json = tryJson(ran.stdout);
     if (json === void 0) throw new CliError("failed", `${file} ${args[0]}: output is not JSON`);
@@ -138,7 +141,19 @@ var readSshConfig = () => {
   }
 };
 var SSH_OPTIONS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "LogLevel=ERROR"];
-function createCli({ run: run2 = runJson, sshConfig = readSshConfig } = {}) {
+var MASTER_OPTIONS = ["-M", "-N", "-T", "-o", "ControlPersist=no", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", ...SSH_OPTIONS];
+var MASTER_RETRY_MS = 5e3;
+var MAX_MASTER_RETRY_MS = 3e5;
+var MASTER_HELD_MS = 6e4;
+var SSH_FAILED = 255;
+var controlDir = () => mkdtempSync("/tmp/sa-ssh-");
+function createCli({
+  run: run2 = runJson,
+  sshConfig = readSshConfig,
+  spawn = nodeSpawn,
+  now = Date.now,
+  makeDir = controlDir
+} = {}) {
   const aliases = /* @__PURE__ */ new Map();
   const aliasOf = (environment) => {
     if (!aliases.has(environment)) {
@@ -155,47 +170,93 @@ function createCli({ run: run2 = runJson, sshConfig = readSshConfig } = {}) {
     }
     return aliases.get(environment);
   };
+  let dir;
+  let stopped = false;
+  const masters = /* @__PURE__ */ new Map();
+  const socketOf = (alias) => {
+    if (dir === void 0) {
+      try {
+        dir = makeDir();
+        process.once("exit", stop);
+      } catch {
+        dir = null;
+      }
+    }
+    if (!dir || stopped) return null;
+    let m = masters.get(alias);
+    if (!m) masters.set(alias, m = { path: join(dir, String(masters.size)), child: null, exits: 0, next: 0 });
+    if (!m.child && now() >= m.next) {
+      const master = m;
+      const child = spawn("ssh", ["-o", `ControlPath=${master.path}`, ...MASTER_OPTIONS, "--", alias], { stdio: "ignore" });
+      const started = now();
+      master.child = child;
+      const gone = () => {
+        if (master.child !== child) return;
+        master.child = null;
+        master.exits = now() - started >= MASTER_HELD_MS ? 1 : master.exits + 1;
+        master.next = now() + Math.min(MASTER_RETRY_MS * 2 ** (master.exits - 1), MAX_MASTER_RETRY_MS);
+      };
+      child.on("exit", gone);
+      child.on("error", gone);
+    }
+    return m.path;
+  };
+  function stop() {
+    stopped = true;
+    process.off("exit", stop);
+    for (const m of masters.values()) m.child?.kill();
+    masters.clear();
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  }
   async function overSsh(environment, argv, cwd) {
     let alias = environment;
+    const command = argv.slice(0, 3).join(" ");
     try {
       alias = await aliasOf(environment);
-      return await run2(["ssh"], [...SSH_OPTIONS, "--", alias, remoteCommand(argv, cwd)]);
+      const oneShot = [...SSH_OPTIONS, "--", alias, remoteCommand(argv, cwd)];
+      const path = socketOf(alias);
+      try {
+        return await run2(["ssh"], path ? ["-o", `ControlPath=${path}`, "-o", "ControlMaster=no", ...oneShot] : oneShot);
+      } catch (e) {
+        if (!(e instanceof CliError) || e.detail.exit !== SSH_FAILED) throw e;
+        return await run2(["ssh"], oneShot);
+      }
     } catch (e) {
       if (!(e instanceof CliError)) throw e;
-      throw new CliError(e.code === "rate_limited" ? "rate_limited" : "failed", e.code === "not_found" ? `${e.message} (needed to reach ${alias})` : `${alias}: ${e.message}`);
+      throw new CliError(e.code === "rate_limited" ? "rate_limited" : "failed", e.code === "not_found" ? `${e.message} (needed to reach ${alias})` : `${alias}: ${e.message}`, { exit: e.detail.exit, command });
     }
   }
-  return (tool, args, options) => tool === "gh" && options?.environment ? overSsh(options.environment, [tool, ...args], options.cwd) : run2(candidates(tool), args, options?.cwd);
+  const cli2 = (tool, args, options) => tool === "gh" && options?.environment ? overSsh(options.environment, [tool, ...args], options.cwd) : run2(candidates(tool), args, options?.cwd);
+  return Object.assign(cli2, { stop });
 }
-var nodeCli = createCli();
 
 // src/worker/orca.ts
 var isoOf = (s) => s ? new Date(/Z|[+-]\d\d:?\d\d$/.test(s) ? s : `${s.replace(" ", "T")}Z`).toISOString() : null;
-async function orca(cli, args) {
-  const out = await cli("orca", [...args, "--json"]);
+async function orca(cli2, args) {
+  const out = await cli2("orca", [...args, "--json"]);
   if (out?.ok === false) throw new CliError("failed", out.error?.message ?? `orca ${args.join(" ")} failed`);
   return out?.result;
 }
 var PROBE_MS = 5e3;
 var within = (ms, p) => Promise.race([p, new Promise((_, reject) => setTimeout(() => reject(new CliError("failed", "timed out")), ms).unref?.())]);
-async function locate(cli, workspaceId, probeMs = PROBE_MS) {
+async function locate(cli2, workspaceId, probeMs = PROBE_MS, skip = () => false) {
   const selector = workspaceId.startsWith("identity:") ? workspaceId : `id:${workspaceId}`;
   const show = async (environment) => {
-    const { worktree } = await orca(cli, ["worktree", "show", "--worktree", selector, ...environment ? ["--environment", environment] : []]);
+    const { worktree } = await orca(cli2, ["worktree", "show", "--worktree", selector, ...environment ? ["--environment", environment] : []]);
     return { projectId: worktree?.projectId ?? null, environment };
   };
   try {
     return await show(null);
   } catch (local) {
-    const listed = await orca(cli, ["environment", "list"]).catch(() => null);
-    const ids = (listed?.environments ?? []).map((e) => e.id);
+    const listed = await orca(cli2, ["environment", "list"]).catch(() => null);
+    const ids = (listed?.environments ?? []).map((e) => e.id).filter((id) => !skip(id));
     return Promise.any(ids.map((id) => within(probeMs, show(id)))).catch(() => {
       throw local;
     });
   }
 }
-async function readLinks(cli) {
-  const { worktrees } = await orca(cli, ["worktree", "list"]);
+async function readLinks(cli2) {
+  const { worktrees } = await orca(cli2, ["worktree", "list"]);
   const runsOf = /* @__PURE__ */ new Map();
   for (const w of worktrees) {
     const run2 = w.lineage?.orchestrationRunId;
@@ -223,12 +284,12 @@ async function readLinks(cli) {
   });
 }
 var links = (l) => l.issues.length > 0 || l.jira.length > 0;
-async function readRuns(cli) {
-  const { runs } = await orca(cli, ["orchestration", "run-list", "--full"]);
+async function readRuns(cli2) {
+  const { runs } = await orca(cli2, ["orchestration", "run-list", "--full"]);
   return runs.map((r) => ({ id: r.id, objective: r.objective ?? "", coordinator: r.coordinator_handle ?? null, createdAt: isoOf(r.created_at) }));
 }
-async function readTerminalList(cli) {
-  const { terminals } = await orca(cli, ["terminal", "list"]);
+async function readTerminalList(cli2) {
+  const { terminals } = await orca(cli2, ["terminal", "list"]);
   const list = terminals;
   return {
     last: Object.fromEntries(list.map((t) => [t.handle, t.lastOutputAt ?? 0])),
@@ -240,8 +301,8 @@ async function readTerminalList(cli) {
     )
   };
 }
-async function readAgents(cli) {
-  const { agents } = await orca(cli, ["agent", "list"]);
+async function readAgents(cli2) {
+  const { agents } = await orca(cli2, ["agent", "list"]);
   return Object.fromEntries(
     agents.filter((a) => a.paneKey).map((a) => [a.paneKey, { state: a.state ?? "", message: a.lastAssistantMessage ?? null, updatedAt: a.updatedAt ?? null }])
   );
@@ -279,12 +340,12 @@ function dispatchOf(show) {
     failure: show?.dispatch?.lastFailure ?? show?.dispatch?.terminationReason ?? null
   };
 }
-async function readRun(cli, run2, terminals, cache) {
+async function readRun(cli2, run2, terminals, cache) {
   const scope = ["--run", run2.id];
   const [t, w, inbox] = await Promise.all([
-    orca(cli, ["orchestration", "task-list", ...scope, "--full"]),
-    orca(cli, ["orchestration", "worker-list", ...scope]),
-    orca(cli, ["orchestration", "inbox", ...scope, "--full"])
+    orca(cli2, ["orchestration", "task-list", ...scope, "--full"]),
+    orca(cli2, ["orchestration", "worker-list", ...scope]),
+    orca(cli2, ["orchestration", "inbox", ...scope, "--full"])
   ]);
   const workers = w.workers.map((x) => ({
     dispatchId: x.dispatchId,
@@ -298,7 +359,7 @@ async function readRun(cli, run2, terminals, cache) {
     workers.map(async (x) => {
       let d = cache.get(keyOf(x));
       if (!d) {
-        const show = await orca(cli, ["orchestration", "worker-show", "--dispatch", x.dispatchId, "--full"]);
+        const show = await orca(cli2, ["orchestration", "worker-show", "--dispatch", x.dispatchId, "--full"]);
         d = dispatchOf(show);
         const status = show?.dispatch?.status;
         if (x.live || status !== "dispatched" && (status !== "failed" || d.failure)) cache.set(keyOf(x), d);
@@ -344,11 +405,11 @@ var keyIn = (key, text) => new RegExp(`(?<![A-Za-z0-9])${key}(?![A-Za-z0-9])`, "
 var numberIn = (n, branch) => new RegExp(`(?<=^|[/_-])(?<![A-Za-z][A-Za-z0-9_]*-)${n}(?=$|[/_-])`).test(branch);
 var NOT_DONE = /cancel|won['’]?t (do|fix)|declined|rejected|duplicate|obsolete/i;
 var fromJira = (e) => Object.assign(e instanceof Error ? e : new Error(String(e)), { source: "jira" });
-async function jiraEpic(cli, key) {
+async function jiraEpic(cli2, key) {
   const [issue, children] = await Promise.all([
-    orca(cli, ["jira", "issue", key]),
+    orca(cli2, ["jira", "issue", key]),
     // shortcut: an epic's first 100 children only; page when an epic has more.
-    orca(cli, ["jira", "search", `parent = ${key}`, "--limit", "100"])
+    orca(cli2, ["jira", "search", `parent = ${key}`, "--limit", "100"])
   ]).catch((e) => {
     throw fromJira(e);
   });
@@ -641,8 +702,8 @@ function parseIssue(res) {
     prs: issue.closedByPullRequestsReferences.nodes.map(toPr).sort((a, b) => b.createdAt.localeCompare(a.createdAt))
   };
 }
-function gitHub(cli) {
-  const repoOf = async (cwd) => (await cli("gh", ["repo", "view", "--json", "nameWithOwner"], { cwd })).nameWithOwner;
+function gitHub(cli2) {
+  const repoOf = async (cwd) => (await cli2("gh", ["repo", "view", "--json", "nameWithOwner"], { cwd })).nameWithOwner;
   return {
     kind: "github",
     parse: (s) => {
@@ -653,7 +714,7 @@ function gitHub(cli) {
       const p = parseGitHubIssue(id);
       if (!p) throw new Error(`Not a GitHub issue: ${id}`);
       const args = ["api", "graphql", "-f", `query=${EPIC_QUERY}`, "-f", `owner=${p.owner}`, "-f", `repo=${p.repo}`, "-F", `n=${p.n}`];
-      return parseEpic(await cli("gh", args));
+      return parseEpic(await cli2("gh", args));
     },
     repoOf,
     repoOfProject: (projectId) => PROJECT_ID.exec(projectId)?.[1] ?? null,
@@ -664,7 +725,7 @@ function gitHub(cli) {
       const p = parseGitHubIssue(id);
       if (!p) throw new Error(`Not a GitHub issue: ${id}`);
       const args = ["api", "graphql", "-f", `query=${ISSUE_QUERY}`, "-f", `owner=${p.owner}`, "-f", `repo=${p.repo}`, "-F", `n=${p.n}`];
-      return parseIssue(await cli("gh", args));
+      return parseIssue(await cli2("gh", args));
     },
     async openIssues(nameWithOwner) {
       return (await openOf(nameWithOwner)).filter((i) => i.subIssuesSummary.total === 0).map((i) => ({ id: `${nameWithOwner}#${i.number}`.toLowerCase(), title: i.title }));
@@ -672,15 +733,15 @@ function gitHub(cli) {
   };
   async function openOf(nameWithOwner) {
     const [owner, repo] = nameWithOwner.split("/");
-    const res = await cli("gh", ["api", "graphql", "-f", `query=${OPEN_EPICS_QUERY}`, "-f", `owner=${owner}`, "-f", `repo=${repo}`]);
+    const res = await cli2("gh", ["api", "graphql", "-f", `query=${OPEN_EPICS_QUERY}`, "-f", `owner=${owner}`, "-f", `repo=${repo}`]);
     if (res.errors?.length) throw new Error(res.errors[0].message);
     return res.data?.repository.issues.nodes ?? [];
   }
 }
 var HEAD_LIMIT = "200";
 var PR_BATCH = 25;
-async function listPrHeads(cli, repo) {
-  const list = await cli("gh", ["pr", "list", "--repo", repo, "--state", "all", "--limit", HEAD_LIMIT, "--json", "number,title,headRefName,createdAt"]);
+async function listPrHeads(cli2, repo) {
+  const list = await cli2("gh", ["pr", "list", "--repo", repo, "--state", "all", "--limit", HEAD_LIMIT, "--json", "number,title,headRefName,createdAt"]);
   return list.map((p) => ({ number: p.number, title: p.title, branch: p.headRefName, createdAt: p.createdAt }));
 }
 var prsQuery = (numbers) => `query PullRequests($owner: String!, $repo: String!) {
@@ -688,12 +749,12 @@ var prsQuery = (numbers) => `query PullRequests($owner: String!, $repo: String!)
 ${numbers.map((n) => `    p${n}: pullRequest(number: ${n}) { ${PR_FIELDS} }`).join("\n")}
   }
 }`;
-async function readPrs(cli, repo, heads) {
+async function readPrs(cli2, repo, heads) {
   const [owner, name] = repo.split("/");
   const batches = Array.from({ length: Math.ceil(heads.length / PR_BATCH) }, (_, i) => heads.slice(i * PR_BATCH, (i + 1) * PR_BATCH));
   const read = await Promise.all(
     batches.map(async (batch) => {
-      const res = await cli("gh", ["api", "graphql", "-f", `query=${prsQuery(batch.map((h) => h.number))}`, "-f", `owner=${owner}`, "-f", `repo=${name}`]);
+      const res = await cli2("gh", ["api", "graphql", "-f", `query=${prsQuery(batch.map((h) => h.number))}`, "-f", `owner=${owner}`, "-f", `repo=${name}`]);
       if (res.errors?.length) throw new Error(res.errors[0].message);
       return batch.flatMap((h) => {
         const pr = res.data?.repository?.[`p${h.number}`];
@@ -1084,7 +1145,8 @@ var MAX_POLL_MS = 48e4;
 var READ_MS = 15e3;
 var JIRA_MS = 3e4;
 var BACKOFF_MS = 6e4;
-var MAX_BACKOFF_MS = 6e5;
+var MAX_BACKOFF_MS = 3e5;
+var SOFT_MS = 5e3;
 var UNREACHABLE = /timed out|could not connect/i;
 var SWEEP_MS = 5 * 6e4;
 var LINK_RECHECK_MS = 5 * 6e4;
@@ -1098,6 +1160,8 @@ var nextBackoff = (error, current) => UNREACHABLE.test(error) ? current ? Math.m
 var promptFor = (url, { skill: skill2, cap, notes }) => [skill2 && `Load skill ${skill2} first.`, CONTRACT.trim(), `Epic: ${url}`, `Lane cap: ${cap}`, notes?.trim() && `Notes:
 ${notes.trim()}`].filter(Boolean).join("\n\n");
 var message = (e) => e instanceof Error ? e.message : String(e);
+var delay = (ms) => new Promise((r) => setTimeout(r, ms).unref?.());
+var settles = (p, ms) => Promise.race([p.then(() => true, () => true), delay(ms).then(() => false)]);
 var newReads = () => ({ jira: /* @__PURE__ */ new Map(), heads: /* @__PURE__ */ new Map(), prs: /* @__PURE__ */ new Map() });
 function shared(m, key, read) {
   let p = m.get(key);
@@ -1109,7 +1173,7 @@ function shared(m, key, read) {
   }
   return p;
 }
-function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
+function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2, slowTickMs = SLOW_TICK_MS, softMs = SOFT_MS }) {
   const iso = () => new Date(now()).toISOString();
   let stored = {};
   let storedRuns = {};
@@ -1138,16 +1202,44 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
   let environments = [];
   const lostUntil = /* @__PURE__ */ new Map();
   const backoff = /* @__PURE__ */ new Map();
-  const skipped = (read, env) => !!env && now() < (backoff.get(`${read}|${env}`)?.until ?? 0);
-  const down = (env) => skipped("runs", env) || skipped("worktrees", env);
-  const failed = (read, env, e) => {
-    const key = `${read}|${env}`;
-    const ms = env ? nextBackoff(message(e), backoff.get(key)?.ms) : null;
+  const down = (env) => !!env && now() < (backoff.get(env)?.until ?? 0);
+  const suspect = (env) => !!env && backoff.has(env);
+  const failed = (env, e, what) => {
+    if (!env) return false;
+    if (down(env)) return true;
+    const ms = nextBackoff(message(e), backoff.get(env)?.ms);
     if (!ms) return false;
-    backoff.set(key, { until: now() + ms, ms });
-    orca2.log(`${read === "runs" ? "run list" : "worktree list"} (${env}): ${message(e)}; skipped for ${ms / 1e3} s`);
+    backoff.set(env, { until: now() + ms, ms });
+    orca2.log(`${what} (${env}): ${message(e)}; skipped for ${ms / 1e3} s`);
     return true;
   };
+  const pendingRuns = /* @__PURE__ */ new Map();
+  const pendingLinks = /* @__PURE__ */ new Map();
+  async function envRead(m, env, read, lost) {
+    let entry = m.get(env);
+    if (!entry) {
+      const mine = { done: false };
+      entry = mine;
+      m.set(env, mine);
+      const settled = read().then(
+        (value) => (mine.done = true, mine.result = { status: "fulfilled", value }),
+        (reason) => (mine.done = true, mine.result = { status: "rejected", reason })
+      );
+      const wait = suspect(env) ? 0 : softMs;
+      if (wait) await settles(settled, wait);
+      if (!mine.done)
+        void settled.then((r) => {
+          if (r.status === "fulfilled") return void (!stopped && refresh());
+          m.delete(env);
+          lost(r.reason);
+        });
+    }
+    if (!entry.done) return void 0;
+    m.delete(env);
+    return entry.result;
+  }
+  const checking = /* @__PURE__ */ new Map();
+  const trackerReads = /* @__PURE__ */ new Map();
   let focusEnv = null;
   const discovered = /* @__PURE__ */ new Set();
   const linking = /* @__PURE__ */ new Set();
@@ -1166,10 +1258,13 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
     return environments.filter((e) => held.has(e));
   };
   const lineage = /* @__PURE__ */ new Map();
-  const cliFor = (environment) => environment ? (tool, args, options) => tool === "orca" ? cli(tool, [...args, "--environment", environment], options) : cli(tool, args, { ...options, environment }) : cli;
+  const cliFor = (environment) => environment ? (tool, args, options) => (tool === "orca" ? cli2(tool, [...args, "--environment", environment], options) : cli2(tool, args, { ...options, environment })).catch((e) => {
+    failed(environment, e, `${tool} ${args.slice(0, 2).join(" ")}`);
+    throw e;
+  }) : cli2;
   const tmFor = (environment) => environment ? gitHub(cliFor(environment)) : tm;
   const viaEnv = (env, p) => env ? within(READ_MS, p) : p;
-  const jiraOf = (reads, env, id) => shared(reads.jira, `${env}|${id}`, () => env ? within(JIRA_MS, jiraEpic(cliFor(env), id)) : jiraEpic(cli, id));
+  const jiraOf = (reads, env, id) => shared(reads.jira, `${env}|${id}`, () => env ? within(JIRA_MS, jiraEpic(cliFor(env), id)) : jiraEpic(cli2, id));
   const headsOf = (reads, env, repo) => shared(reads.heads, `${env}|${repo}`, () => viaEnv(env, listPrHeads(cliFor(env), repo)));
   const prsOf = (reads, env, repo, heads) => shared(reads.prs, `${env}|${repo}|${heads.map((h) => h.number).sort((a, b) => a - b)}`, () => viaEnv(env, readPrs(cliFor(env), repo, heads)));
   const prsSeen = /* @__PURE__ */ new Map();
@@ -1238,9 +1333,12 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
     try {
       const runtimes = [null, ...envs];
       const read = await Promise.all(
-        runtimes.map(
-          (env) => skipped("runs", env) ? { env, skip: true } : (env ? within(READ_MS, readRuntime(env)) : readRuntime(env)).then((states) => ({ env, states }), (e) => ({ env, error: e }))
-        )
+        runtimes.map(async (env) => {
+          if (down(env)) return { env, skip: true };
+          if (!env) return readRuntime(env).then((states) => ({ env, states }), (e) => ({ env, error: e }));
+          const r = await envRead(pendingRuns, env, () => within(READ_MS, readRuntime(env)), (e) => lostRuns(env, e));
+          return !r ? { env, skip: true } : r.status === "fulfilled" ? { env, states: r.value } : { env, error: r.reason };
+        })
       );
       const newest = /* @__PURE__ */ new Map();
       const keep = (id, state) => {
@@ -1250,14 +1348,11 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
         if ("states" in r) {
           for (const [id, state] of r.states) keep(id, state);
           orcaErrors.delete(r.env);
-          backoff.delete(`runs|${r.env}`);
+          if (r.env) backoff.delete(r.env);
           ok.add(`runs|${r.env}`);
         } else {
           for (const [id, state] of runs) if ((state.environment ?? null) === r.env) keep(id, state);
-          if ("error" in r) {
-            orcaErrors.set(r.env, { source: "orca", message: message(r.error) });
-            failed("runs", r.env, r.error);
-          }
+          if ("error" in r) lostRuns(r.env, r.error);
         }
       }
       for (const [id, state] of runs) if (!runtimes.includes(state.environment ?? null)) keep(id, state);
@@ -1267,6 +1362,14 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
       orcaErrors.set(null, { source: "orca", message: message(e) });
     }
   }
+  const lostLinks = (env, e) => {
+    if (!failed(env, e, "worktree list") && linkErrors.get(env) !== message(e)) orca2.log(`worktree list${env ? ` (${env})` : ""}: ${message(e)}`);
+    linkErrors.set(env, message(e));
+  };
+  const lostRuns = (env, e) => {
+    orcaErrors.set(env, { source: "orca", message: message(e) });
+    failed(env, e, "run list");
+  };
   async function readRuntime(environment) {
     const c = cliFor(environment);
     const last = [...runs.values()].filter((s) => (s.environment ?? null) === environment);
@@ -1308,11 +1411,11 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
       environments.filter((env) => !known.has(env)).map(async (env) => {
         const c = cliFor(env);
         const answered = /* @__PURE__ */ new Set();
-        const read = (what, p) => skipped(what, env) ? Promise.resolve([]) : within(READ_MS, p()).then(
-          (x) => (backoff.delete(`${what}|${env}`), answered.add(what), x),
-          (e) => (failed(what, env, e), [])
+        const read = (what, p) => down(env) ? Promise.resolve([]) : within(READ_MS, p()).then(
+          (x) => (backoff.delete(env), answered.add(what), x),
+          (e) => (failed(env, e, what === "runs" ? "run list" : "worktree list"), [])
         );
-        const terminals = skipped("runs", env) ? null : within(READ_MS, readTerminalList(c));
+        const terminals = down(env) ? null : within(READ_MS, readTerminalList(c));
         terminals?.catch(() => {
         });
         const [links2, all2] = await Promise.all([read("worktrees", () => readLinks(c)), read("runs", () => readRuns(c))]);
@@ -1351,39 +1454,48 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
     await Promise.all(
       [null, ...envs].map(async (env) => {
         const swept = take(sweptLinks, env);
-        const links2 = skipped("worktrees", env) ? null : swept ?? await (env ? within(READ_MS, readLinks(cliFor(env))) : readLinks(cli)).catch((e) => {
-          if (!failed("worktrees", env, e) && linkErrors.get(env) !== message(e)) orca2.log(`worktree list${env ? ` (${env})` : ""}: ${message(e)}`);
-          linkErrors.set(env, message(e));
-          return null;
-        });
+        let links2 = null;
+        if (down(env)) links2 = null;
+        else if (swept) links2 = swept;
+        else if (!env) links2 = await readLinks(cli2).catch((e) => (lostLinks(env, e), null));
+        else {
+          const r = await envRead(pendingLinks, env, () => within(READ_MS, readLinks(cliFor(env))), (e) => lostLinks(env, e));
+          if (r?.status === "fulfilled") links2 = r.value;
+          else if (r) lostLinks(env, r.reason);
+        }
         if (!links2) {
           for (const [id, e] of linked) if (e === env) found.set(id, env);
           return;
         }
         linkErrors.delete(env);
-        backoff.delete(`worktrees|${env}`);
+        if (env) backoff.delete(env);
         ok.add(`worktrees|${env}`);
         held.set(env, false);
         const parents = /* @__PURE__ */ new Map();
         const epicsAt = /* @__PURE__ */ new Map();
         const check = async (id, isEpic) => {
-          if (due(id, env)) {
-            try {
-              linkCheck.set(id, { epic: await isEpic(), next: now() + LINK_RECHECK_MS });
-            } catch (e) {
-              if (e instanceof CliError && e.code === "rate_limited") {
-                ghDelay = nextDelay(ghDelay, true);
-                ghNext = now() + ghDelay;
+          if (!checking.has(id) && due(id, env) && !suspect(env)) {
+            const asked2 = (async () => {
+              try {
+                linkCheck.set(id, { epic: await isEpic(), next: now() + LINK_RECHECK_MS });
+              } catch (e) {
+                if (e instanceof CliError && e.code === "rate_limited") {
+                  ghDelay = nextDelay(ghDelay, true);
+                  ghNext = now() + ghDelay;
+                }
+                if (linkCheck.get(id)?.error !== message(e)) orca2.log(`linked ${id}: ${message(e)}`);
+                linkCheck.set(id, { epic: false, next: now() + Math.max(ghDelay, LINK_RECHECK_MS), error: message(e) });
               }
-              if (linkCheck.get(id)?.error !== message(e)) orca2.log(`linked ${id}: ${message(e)}`);
-              linkCheck.set(id, { epic: false, next: now() + Math.max(ghDelay, LINK_RECHECK_MS), error: message(e) });
-            }
+            })().finally(() => checking.delete(id));
+            checking.set(id, asked2);
           }
+          const asked = checking.get(id);
+          if (asked && !(env ? await settles(asked, softMs) : (await asked, true))) void asked.then(() => void (!stopped && refresh()));
           if (linkCheck.get(id)?.epic) found.set(id, env);
         };
-        for (const l of links2.filter(links)) {
+        await Promise.all(links2.filter(links).map(async (l) => {
           const key = `${env}|${l.path}`;
-          const repo = repoAt.get(key) ?? (l.projectId && tm.repoOfProject(l.projectId) || await viaEnv(env, tmFor(env).repoOf(l.path)).catch(() => null));
+          const repo = repoAt.get(key) ?? (l.projectId && tm.repoOfProject(l.projectId) || (suspect(env) ? null : await viaEnv(env, tmFor(env).repoOf(l.path)).catch(() => null)));
           if (repo) repoAt.set(key, repo);
           for (const j of l.jira) {
             if (j.url) jiraUrls.set(j.key, j.url);
@@ -1410,7 +1522,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
             tied ||= lineage.get(`${env}|${run2}`)?.epic !== epic;
             lineage.set(`${env}|${run2}`, { epic, path: l.path });
           }
-        }
+        }));
         trees.set(env, links2.map((l) => ({ id: l.id, path: l.path, parent: l.parent, run: l.run, made: l.runs, epics: epicsAt.get(l.path), identity: l.identity, instanceId: l.instanceId, address: l.address })));
         for (const [key, { path }] of lineage) {
           if (key.startsWith(`${env}|`) && !parents.get(path)) {
@@ -1429,9 +1541,9 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
   const envFor = (id, issue) => runs.get(id)?.environment ?? (issue ? storedRuns : stored)[id]?.environment ?? (issue || runs.has(id) ? null : linked.get(id)) ?? null;
   function readEarly(reads, force) {
     for (const id of /* @__PURE__ */ new Set([...linked.keys(), ...runs.keys(), ...Object.keys(stored)])) {
-      if (!isJiraKey(id) || !visible(id) || !ghDue(id, false, force)) continue;
+      if (!isJiraKey(id) || !visible(id) || !ghDue(id, false, force) || trackerReads.has(id)) continue;
       const env = envFor(id, false);
-      if (down(env)) continue;
+      if (suspect(env)) continue;
       void jiraOf(reads, env, id);
       for (const repo of jiraRepos.get(id) ?? []) void headsOf(reads, env, repo);
       for (const p of prsSeen.get(id) ?? []) if (p.env === env) void prsOf(reads, env, p.repo, p.heads);
@@ -1439,26 +1551,40 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
   }
   async function readGitHub(items, all2, reads) {
     const t = now();
-    items = items.filter(({ id, issue }) => ghDue(id, issue, all2) && !down(envFor(id, issue)));
+    items = items.filter(({ id, issue }) => !trackerReads.has(ghKey(id, issue)) && ghDue(id, issue, all2) && !suspect(envFor(id, issue)));
     if (!items.length) return;
     let rateLimited = false;
+    let over = false;
     await Promise.all(
       items.map(async ({ id, issue }) => {
-        try {
-          const env = envFor(id, issue);
-          const read = (p) => env ? within(READ_MS, p(tmFor(env))) : p(tm);
-          if (issue) issues.set(id, { issue: await read((t2) => t2.issue(id)), at: iso() });
-          else if (isJiraKey(id)) trackers.set(id, { epic: await readJira(id, env, reads), at: iso() });
-          else trackers.set(id, { epic: await read((t2) => t2.epic(id)), at: iso() });
-          ghErrors.delete(ghKey(id, issue));
-        } catch (e) {
-          rateLimited ||= e instanceof CliError && e.code === "rate_limited";
-          const source = e.source ?? "github";
-          if (isJiraKey(id) && ghErrors.get(id)?.message !== message(e)) orca2.log(`jira ${id}: ${message(e)}`);
-          ghErrors.set(ghKey(id, issue), { source, message: message(e) });
-        }
+        const env = envFor(id, issue);
+        const key = ghKey(id, issue);
+        const done = (async () => {
+          try {
+            const read = (p) => env ? within(READ_MS, p(tmFor(env))) : p(tm);
+            if (issue) issues.set(id, { issue: await read((t2) => t2.issue(id)), at: iso() });
+            else if (isJiraKey(id)) trackers.set(id, { epic: await readJira(id, env, reads), at: iso() });
+            else trackers.set(id, { epic: await read((t2) => t2.epic(id)), at: iso() });
+            ghErrors.delete(key);
+          } catch (e) {
+            const limited = e instanceof CliError && e.code === "rate_limited";
+            rateLimited ||= limited;
+            if (limited && over) {
+              ghDelay = nextDelay(ghDelay, true);
+              ghNext = now() + ghDelay;
+            }
+            const source = e.source ?? "github";
+            const command = e instanceof CliError && e.detail.command;
+            if (isJiraKey(id) && ghErrors.get(id)?.message !== message(e)) orca2.log(`jira ${id}${command ? ` (${command})` : ""}: ${message(e)}`);
+            ghErrors.set(key, { source, message: message(e) });
+          }
+        })().finally(() => trackerReads.delete(key));
+        trackerReads.set(key, done);
+        if (!env) await done;
+        else if (!await settles(done, pendingRuns.has(env) || pendingLinks.has(env) ? 0 : softMs)) void done.then(() => void (!stopped && refresh()));
       })
     );
+    over = true;
     if (all2 || t >= ghNext || rateLimited) {
       ghDelay = nextDelay(ghDelay, rateLimited);
       ghNext = t + ghDelay;
@@ -1499,7 +1625,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
       }));
       if (forceGh || sweepNext === 0 || now() >= sweepNext) void sweep().catch((e) => orca2.log(`sweep: ${message(e)}`));
       const envs = tracked();
-      if (forceGh) for (const env of envs) for (const read of ["runs", "worktrees"]) backoff.delete(`${read}|${env}`);
+      if (forceGh) for (const env of envs) backoff.delete(env);
       let tied = false;
       const ok = /* @__PURE__ */ new Set();
       let [orcaMs, linksMs] = await Promise.all([
@@ -1517,7 +1643,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
       const isIssue = (id) => (runs.get(id)?.kind ?? (id.startsWith("task:") ? "task" : "issue")) === "issue";
       const ghMs = await timed(() => readGitHub([...ids.map((id) => ({ id, issue: false })), ...runIds.filter(isIssue).map((id) => ({ id, issue: true }))], forceGh, reads));
       const total = now() - began;
-      if (total > SLOW_TICK_MS) orca2.log(`slow refresh ${total} ms: orca ${locateMs + orcaMs} ms, links ${linksMs} ms, github/jira ${ghMs} ms`);
+      if (total > slowTickMs) orca2.log(`slow refresh ${total} ms: orca ${locateMs + orcaMs} ms, links ${linksMs} ms, github/jira ${ghMs} ms`);
       const cap = await laneCap();
       const sessionKeys = new Set(Object.keys(sessions));
       const epicRun = (id) => runs.get(id)?.kind ? null : runs.get(id) ?? null;
@@ -1706,7 +1832,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
   };
   const where = async (workspaceId) => {
     await loaded;
-    const found = located.get(workspaceId) ?? await locate(cli, workspaceId);
+    const found = located.get(workspaceId) ?? await locate(cli2, workspaceId, void 0, suspect);
     located.set(workspaceId, found);
     lostUntil.delete(workspaceId);
     if (found.environment && !environments.includes(found.environment)) {
@@ -2091,14 +2217,17 @@ function removeSkill(host, home, text = SKILL_MD, env = process.env) {
 
 // src/worker.ts
 var app;
+var cli;
 var skill;
 function activate(orca2) {
-  app = start(orca2, { cli: nodeCli, now: Date.now });
+  cli = createCli();
+  app = start(orca2, { cli, now: Date.now });
   if (!process.env.ORCA_PLUGIN_CHECK_PANELS) skill = { installing: syncSkill(orca2).catch(() => {
   }), log: (m) => orca2.log(m) };
 }
 async function deactivate() {
   app?.stop();
+  cli?.stop();
   if (!skill) return;
   const { installing, log } = skill;
   skill = void 0;

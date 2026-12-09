@@ -1,5 +1,6 @@
+import { EventEmitter } from 'node:events'
 import { assert, test } from 'orca/testing'
-import { CliError, createCli, remoteCommand, runJson, sshAlias } from './cli'
+import { CliError, createCli, MASTER_HELD_MS, MASTER_RETRY_MS, remoteCommand, runJson, sshAlias } from './cli'
 
 test('runJson says the folder is missing, not the CLI, when its folder is not on this computer', async () => {
   await assert.rejects(runJson(['gh'], ['--version'], '/no/such/dir'), (e: unknown) => e instanceof CliError && e.code === 'failed' && /\/no\/such\/dir/.test(e.message))
@@ -30,6 +31,13 @@ test('sshAlias does not give a Match block\'s HostName to the Host before it', (
   assert.equal(sshAlias('10.0.0.1', 'Host box\nMatch host x\n  HostName 10.0.0.1\n'), '10.0.0.1')
 })
 
+/** No folder for a master socket: every read connects on its own. */
+const noMaster = {
+  makeDir: () => {
+    throw new Error('no folder')
+  }
+}
+
 const ENVS = { ok: true, result: { environments: [{ id: 'env_dev', name: 'contexory.devpod' }] } }
 
 /** A runner that answers `orca environment list` and records every call; `gh` gets `answer`. */
@@ -44,7 +52,7 @@ function runner(answer: () => unknown) {
 
 test('gh with an environment runs over ssh at its alias; orca and local gh never do', async () => {
   const { calls, run } = runner(() => ({ ok: 1 }))
-  const cli = createCli({ run, sshConfig: () => 'Host Contexory.devpod\n' })
+  const cli = createCli({ run, sshConfig: () => 'Host Contexory.devpod\n', ...noMaster })
   assert.deepEqual(await cli('gh', ['repo', 'view'], { environment: 'env_dev' }), { ok: 1 })
   const ssh = calls.find((c) => c.files[0] === 'ssh')!
   assert.deepEqual(ssh.args.slice(-3), ['--', 'Contexory.devpod', "'gh' 'repo' 'view'"])
@@ -59,7 +67,7 @@ test('the ssh path keeps a rate limit, names the host on a failure, and never re
   const { run } = runner(() => {
     throw fail
   })
-  const cli = createCli({ run, sshConfig: () => '' })
+  const cli = createCli({ run, sshConfig: () => '', ...noMaster })
   const code = (e: unknown) => e instanceof CliError && e
   await assert.rejects(cli('gh', ['api'], { environment: 'env_dev' }), (e: unknown) => code(e) && (e as CliError).code === 'rate_limited')
   fail = new CliError('failed', 'Permission denied (publickey)')
@@ -75,10 +83,140 @@ test('the alias is looked up once, and again after a lookup fails', async () => 
     calls.push(files[0])
     return args[0] === 'environment' ? envs : {}
   }
-  const cli = createCli({ run, sshConfig: () => '' })
+  const cli = createCli({ run, sshConfig: () => '', ...noMaster })
   await assert.rejects(cli('gh', ['api'], { environment: 'env_dev' }), (e: unknown) => e instanceof CliError && /no saved environment env_dev/.test(e.message))
   envs = ENVS
   await cli('gh', ['api'], { environment: 'env_dev' })
   await cli('gh', ['api'], { environment: 'env_dev' })
   assert.deepEqual(calls, ['orca', 'orca', 'ssh', 'ssh'])
+})
+
+/** Fake ssh masters: each spawn is recorded with its args and can be ended, as ssh would on a lost host. */
+function masters() {
+  const spawned: { args: string[]; killed: boolean; exit(): void }[] = []
+  const spawn = (file: string, args: string[]) => {
+    assert.equal(file, 'ssh')
+    const child = Object.assign(new EventEmitter(), {
+      args,
+      killed: false,
+      kill: () => ((child.killed = true), child.emit('exit', null, 'SIGTERM')),
+      exit: () => child.emit('exit', 255, null)
+    })
+    spawned.push(child)
+    return child
+  }
+  return { spawned, spawn }
+}
+const control = (args: string[]) => args.find((a) => a.startsWith('ControlPath='))
+
+test('every gh read on one host rides one master that the worker owns, and stop kills it', async () => {
+  const { calls, run } = runner(() => ({ ok: 1 }))
+  const { spawned, spawn } = masters()
+  const cli = createCli({ run, sshConfig: () => 'Host contexory.devpod\n', spawn, makeDir: () => '/tmp/sa-test' })
+  await Promise.all([cli('gh', ['pr', 'list'], { environment: 'env_dev' }), cli('gh', ['api', 'graphql'], { environment: 'env_dev' })])
+  await cli('gh', ['repo', 'view'], { environment: 'env_dev' })
+  assert.equal(spawned.length, 1)
+  const master = spawned[0].args
+  assert.deepEqual(master.slice(0, 2), ['-o', 'ControlPath=/tmp/sa-test/0'])
+  for (const flag of ['-M', '-N', '-T', 'ControlPersist=no', 'BatchMode=yes', 'ServerAliveInterval=15', 'ServerAliveCountMax=3', 'ConnectTimeout=15']) assert.ok(master.includes(flag), flag)
+  assert.deepEqual(master.slice(-2), ['--', 'contexory.devpod'])
+  const reads = calls.filter((c) => c.files[0] === 'ssh')
+  assert.equal(reads.length, 3)
+  for (const r of reads) {
+    assert.equal(control(r.args), 'ControlPath=/tmp/sa-test/0')
+    assert.ok(r.args.includes('ControlMaster=no'))
+    assert.deepEqual(r.args.slice(-2, -1), ['contexory.devpod'])
+  }
+  cli.stop()
+  assert.equal(spawned[0].killed, true)
+  await cli('gh', ['repo', 'view'], { environment: 'env_dev' })
+  assert.equal(spawned.length, 1, 'no master after stop')
+  assert.equal(control(calls.at(-1)!.args), undefined, 'a read after stop connects on its own')
+})
+
+test('a host with no folder for a master socket keeps the one-shot ssh', async () => {
+  const { calls, run } = runner(() => ({ ok: 1 }))
+  const { spawned, spawn } = masters()
+  const cli = createCli({ run, sshConfig: () => '', spawn, ...noMaster })
+  await cli('gh', ['repo', 'view'], { environment: 'env_dev' })
+  assert.equal(spawned.length, 0)
+  assert.equal(control(calls.at(-1)!.args), undefined)
+  assert.ok(!calls.at(-1)!.args.includes('ControlMaster=no'))
+})
+
+test('a master that exits is started again by the next read once its wait is over, the wait doubling per quick exit and starting over after one that held', async () => {
+  let t = 0
+  const { run } = runner(() => ({ ok: 1 }))
+  const { spawned, spawn } = masters()
+  const cli = createCli({ run, sshConfig: () => '', spawn, now: () => t, makeDir: () => '/tmp/sa-test' })
+  const read = () => cli('gh', ['repo', 'view'], { environment: 'env_dev' })
+  await read()
+  spawned[0].exit()
+  t += MASTER_RETRY_MS - 1
+  await read()
+  assert.equal(spawned.length, 1, 'not before the wait is over')
+  t += 1
+  await read()
+  assert.equal(spawned.length, 2)
+  spawned[1].exit()
+  t += MASTER_RETRY_MS
+  await read()
+  assert.equal(spawned.length, 2, 'the second wait is twice the first')
+  t += MASTER_RETRY_MS
+  await read()
+  assert.equal(spawned.length, 3)
+  t += MASTER_HELD_MS
+  spawned[2].exit()
+  t += MASTER_RETRY_MS
+  await read()
+  assert.equal(spawned.length, 4, 'a master that held starts the wait over')
+  cli.stop()
+})
+
+test('a read that ssh itself fails is tried once more on a connection of its own; the remote command\'s own failure is not', async () => {
+  const devpod = new CliError('failed', '01:37:24 fatal unexpected end of JSON input', { exit: 255 })
+  let fails = 1
+  const { calls, run } = runner(() => {
+    if (fails-- > 0) throw devpod
+    return { ok: 1 }
+  })
+  const { spawn } = masters()
+  const cli = createCli({ run, sshConfig: () => '', spawn, makeDir: () => '/tmp/sa-test' })
+  assert.deepEqual(await cli('gh', ['pr', 'list'], { environment: 'env_dev' }), { ok: 1 })
+  const ssh = calls.filter((c) => c.files[0] === 'ssh')
+  assert.equal(ssh.length, 2)
+  assert.ok(control(ssh[0].args))
+  assert.equal(control(ssh[1].args), undefined)
+  fails = 2
+  await assert.rejects(cli('gh', ['pr', 'list'], { environment: 'env_dev' }), (e: unknown) =>
+    e instanceof CliError && e.message === 'contexory.devpod: 01:37:24 fatal unexpected end of JSON input' && e.detail.command === 'gh pr list'
+  )
+  const gh = new CliError('failed', 'GraphQL: Could not resolve to a Repository', { exit: 1 })
+  const { run: run2, calls: calls2 } = runner(() => {
+    throw gh
+  })
+  const cli2 = createCli({ run: run2, sshConfig: () => '', spawn, makeDir: () => '/tmp/sa-test' })
+  await assert.rejects(cli2('gh', ['api'], { environment: 'env_dev' }))
+  assert.equal(calls2.filter((c) => c.files[0] === 'ssh').length, 1)
+  cli.stop()
+  cli2.stop()
+})
+
+test('the master socket\'s folder is short enough for a socket path on macOS, and stop removes it', async () => {
+  const { run } = runner(() => ({ ok: 1 }))
+  const { spawned, spawn } = masters()
+  const cli = createCli({ run, sshConfig: () => '', spawn })
+  await cli('gh', ['repo', 'view'], { environment: 'env_dev' })
+  const path = control(spawned[0].args)!.slice('ControlPath='.length)
+  // ssh binds `<path>.<16 random chars>` first, and sun_path holds 104 bytes on macOS.
+  assert.ok(path.length + 17 < 104, path)
+  const { existsSync } = await import('node:fs')
+  const { dirname } = await import('node:path')
+  assert.ok(existsSync(dirname(path)))
+  cli.stop()
+  assert.ok(!existsSync(dirname(path)))
+})
+
+test('runJson gives a failed process its exit code', async () => {
+  await assert.rejects(runJson(['sh'], ['-c', 'echo nope >&2; exit 255']), (e: unknown) => e instanceof CliError && e.detail.exit === 255 && e.message === 'nope')
 })

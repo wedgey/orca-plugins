@@ -46,12 +46,12 @@ const throws = (e: Error) => () => {
   throw e
 }
 
-async function mount(answers: Record<string, unknown> = recorded(), host: Parameters<typeof mockHost>[0] = {}, now = () => NOW) {
+async function mount(answers: Record<string, unknown> = recorded(), host: Parameters<typeof mockHost>[0] = {}, now = () => NOW, deps: { softMs?: number } = {}) {
   const cli = fakeCli(answers)
   let app: { stop(): void } | undefined
   const module = {
     default: (orca: Parameters<typeof start>[0]) => {
-      app = start(orca, { cli, now, isHere: (path) => path.startsWith('/repo/') || path === SPIKE_PATH })
+      app = start(orca, { cli, now, isHere: (path) => path.startsWith('/repo/') || path === SPIKE_PATH, ...deps })
     },
     deactivate: () => app?.stop()
   }
@@ -1168,14 +1168,14 @@ test('a run whose objective names another epic stays that epic\'s, whatever its 
   await w.deactivate()
 })
 
-test('the back-off starts at 60 s, doubles up to 10 min, and ignores an error that is not about reaching the runtime', () => {
+test('the back-off starts at 60 s, doubles up to 5 min, and ignores an error that is not about reaching the runtime', () => {
   assert.equal(nextBackoff('timed out', undefined), BACKOFF_MS)
   assert.equal(nextBackoff('Could not connect to the remote Orca runtime at ws://127.0.0.1:4000', BACKOFF_MS), 2 * BACKOFF_MS)
   assert.equal(nextBackoff('timed out', MAX_BACKOFF_MS), MAX_BACKOFF_MS)
   assert.equal(nextBackoff('connection lost', undefined), null)
 })
 
-test('a tracked environment that cannot be reached is skipped for its back-off, logged once per back-off, and asked again after', async () => {
+test('a tracked environment that cannot be reached is skipped for its back-off, logged once per back-off, and asked again after without the refresh waiting', async () => {
   const dead = { ok: false, error: { message: 'Could not connect to the remote Orca runtime at ws://127.0.0.1:4000: the host did not answer' } }
   const isDead = (value: unknown) => (args: string[]) => (envOf(args) === 'env_dead' ? dead : value)
   let t = NOW
@@ -1200,8 +1200,8 @@ test('a tracked environment that cannot be reached is skipped for its back-off, 
   t += BACKOFF_MS
   await event()
   assert.equal(asked(), 6, 'the second back-off is 120 s')
-  assert.equal(w.logs.filter((l) => l.includes('env_dead') && l.endsWith('skipped for 60 s')).length, 2)
-  assert.equal(w.logs.filter((l) => l.includes('env_dead') && l.endsWith('skipped for 120 s')).length, 2)
+  assert.equal(w.logs.filter((l) => l.includes('env_dead') && l.endsWith('skipped for 60 s')).length, 1)
+  assert.equal(w.logs.filter((l) => l.includes('env_dead') && l.endsWith('skipped for 120 s')).length, 1)
   assert.ok(((await w.request('epics.get', {})) as Model).epics.some((e) => e.id === SHOP))
   assert.deepEqual(w.refusals, [])
   await w.deactivate()
@@ -1710,5 +1710,158 @@ test('a switch while the first focus read is in flight still gets its refresh', 
   await emitted
   const shown = await postedWhen(w as never, (m) => m.epics.some((e) => e.id === EPIC))
   assert.equal(ticketOf(shown).state, 'Needs you')
+  await w.deactivate()
+})
+
+const unreachable = { ok: false, error: { message: 'Could not connect to the remote Orca runtime at ws://127.0.0.1:4000: the host did not answer' } }
+/** An answer that waits for `open()`. */
+function gated() {
+  let open!: () => void
+  const gate = new Promise<void>((r) => (open = r))
+  return { open, after: (value: (args: string[]) => unknown) => async (args: string[]) => (await gate, value(args)) }
+}
+const startedIn = (env: string) => ({ [SHOP]: { startedAt: '2026-12-06T01:30:00.000Z', startedBy: 'start-epic', environment: env } })
+const listsOf = (cli: { calls: string[][] }, env: string) => cli.calls.filter((c) => c[1] === 'worktree' && c[2] === 'list' && envOf(c) === env).length
+
+test('a saved environment slower than the wait does not hold up the refresh, its read is not asked twice, and its late answer is posted when it lands', async () => {
+  const { open, after } = gated()
+  const answers = jiraLinked({}, shopIn('env_slow'))
+  const list = answers['orca worktree list'] as unknown as (args: string[]) => unknown
+  let t = NOW
+  const { w, cli, model } = await mount(
+    { ...answers, 'orca worktree list': (args: string[]) => (envOf(args) === 'env_slow' ? after(list)(args) : list(args)) },
+    { storage: { environments: ['env_slow'], epics: startedIn('env_slow') } },
+    () => t,
+    { softMs: 20 }
+  )
+  assert.ok(!model.epics.some((e) => e.id === SHOP), 'posted before the slow host answered')
+  await statusEvent(w)
+  assert.equal(listsOf(cli, 'env_slow'), 1, 'one read out per host')
+  // Its link is checked once the GitHub wait is over.
+  t += GITHUB_MS
+  open()
+  const shown = await postedWhen(w, (m) => m.epics.some((e) => e.id === SHOP && e.tickets.length === 3))
+  assert.equal(shown.epics.find((e) => e.id === SHOP)!.readError, null)
+  assert.equal(listsOf(cli, 'env_slow'), 1, 'the refresh it started took the answer instead of asking again')
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+test('a late answer that lands after a workspace switch never posts the old workspace\'s work', async () => {
+  const { open, after } = gated()
+  const answers = jiraLinked({}, shopIn('env_slow'))
+  const list = answers['orca worktree list'] as unknown as (args: string[]) => unknown
+  let t = NOW
+  const { w } = await mount(
+    { ...answers, 'orca worktree list': (args: string[]) => (envOf(args) === 'env_slow' ? after(list)(args) : list(args)) },
+    { storage: { environments: ['env_slow'], epics: startedIn('env_slow') } },
+    () => t,
+    { softMs: 20 }
+  )
+  await switchTo(w, 'repo1::/w/other')
+  const since = w.posts.length
+  t += GITHUB_MS
+  open()
+  await statusEvent(w)
+  await statusEvent(w)
+  assert.ok(w.posts.slice(since).every((p) => !(p.payload as Model).epics?.some((e) => e.id === SHOP)))
+  await switchTo(w, SPIKE, SPIKE_PATH)
+  await postedWhen(w, (m) => m.epics.some((e) => e.id === SHOP))
+  await w.deactivate()
+})
+
+test('a host that never answers is asked once, not once per refresh, and holds up no refresh', async () => {
+  const answers = jiraLinked({}, shopIn('env_hung'))
+  const list = answers['orca worktree list'] as unknown as (args: string[]) => unknown
+  const hang = (value: unknown) => (args: string[]) => (envOf(args) === 'env_hung' ? new Promise(() => {}) : typeof value === 'function' ? value(args) : value)
+  const { w, cli } = await mount(
+    { ...answers, 'orca worktree list': hang(list), 'orca orchestration run-list': hang(noRuns) },
+    { storage: { environments: ['env_hung'], epics: startedIn('env_hung') } },
+    () => NOW,
+    { softMs: 20 }
+  )
+  const runLists = () => cli.calls.filter((c) => c[2] === 'run-list' && envOf(c) === 'env_hung').length
+  for (let i = 0; i < 3; i++) await statusEvent(w)
+  assert.equal(listsOf(cli, 'env_hung'), 1)
+  assert.equal(runLists(), 1)
+  await w.deactivate()
+})
+
+test('the back-off starts over at 60 s once the host answers again', async () => {
+  let t = NOW
+  let up = false
+  const answers = jiraLinked({}, shopIn('env_x'))
+  const list = answers['orca worktree list'] as unknown as (args: string[]) => unknown
+  const { w } = await mount(
+    { ...answers, 'orca worktree list': (args: string[]) => (!up && envOf(args) === 'env_x' ? unreachable : list(args)), 'orca orchestration run-list': (args: string[]) => (!up && envOf(args) === 'env_x' ? unreachable : noRuns) },
+    { storage: { environments: ['env_x'], epics: startedIn('env_x') } },
+    () => t
+  )
+  const sixty = () => w.logs.filter((l) => l.includes('env_x') && l.endsWith('skipped for 60 s')).length
+  assert.equal(sixty(), 1)
+  up = true
+  t += BACKOFF_MS
+  // The first refresh asks without waiting; the one its answer starts takes it.
+  await statusEvent(w)
+  await postedWhen(w, (m) => m.epics.some((e) => e.id === SHOP && e.tickets.length === 3))
+  up = false
+  t += 1
+  await statusEvent(w)
+  await statusEvent(w)
+  assert.equal(sixty(), 2)
+  assert.ok(!w.logs.some((l) => l.includes('env_x') && l.endsWith('skipped for 120 s')))
+  await w.deactivate()
+})
+
+test('a link check through a runtime that cannot connect holds up no refresh, puts the runtime in back-off, and is not asked through it again', async () => {
+  const { open, after } = gated()
+  const answers = jiraLinked({}, shopIn('env_x'))
+  const issue = (answers as Record<string, unknown>)['orca jira issue'] as (args: string[]) => unknown
+  const { w, cli } = await mount(
+    // The CLI exits non-zero on this error, so it arrives as a rejection.
+    { ...answers, 'orca jira issue': (args: string[]) => (envOf(args) === 'env_x' ? after(throws(new CliError('failed', unreachable.error.message)))(args) : issue(args)) },
+    { storage: { environments: ['env_x'] } },
+    () => NOW,
+    { softMs: 20 }
+  )
+  const jira = () => cli.calls.filter((c) => c[1] === 'jira' && envOf(c) === 'env_x').length
+  await statusEvent(w)
+  const asked = jira()
+  assert.ok(asked > 0)
+  open()
+  await statusEvent(w)
+  await statusEvent(w)
+  assert.equal(jira(), asked, 'no check starts while one is out, and none through a runtime in back-off')
+  assert.ok(w.logs.some((l) => l.includes('env_x') && l.includes('Could not connect') && l.endsWith('skipped for 60 s')))
+  await w.deactivate()
+})
+
+test('a failed PR read under a Jira epic is logged once with the remote command that failed', async () => {
+  const devpod = new CliError('failed', 'devbox: 01:37:24 fatal unexpected end of JSON input', { command: 'gh pr list' })
+  const { w } = await mount(jiraLinked({}, { 'gh pr list': throws(devpod) }))
+  await statusEvent(w)
+  assert.equal(w.logs.filter((l) => l === 'jira SHOP-40 (gh pr list): devbox: 01:37:24 fatal unexpected end of JSON input').length, 1)
+  await w.deactivate()
+})
+
+test('an epic read through a slow environment holds up no refresh, is not started again while out, and is posted when it lands', async () => {
+  const { open, after } = gated()
+  const answers = jiraLinked({}, shopIn('env_j'))
+  const search = (answers as Record<string, unknown>)['orca jira search']
+  let t = NOW
+  const { w, cli } = await mount(
+    { ...answers, 'orca jira search': (args: string[]) => (envOf(args) === 'env_j' ? after(() => search)(args) : search) },
+    { storage: { environments: ['env_j'], epics: startedIn('env_j') } },
+    () => t,
+    { softMs: 20 }
+  )
+  const searches = () => cli.calls.filter((c) => c[2] === 'search' && envOf(c) === 'env_j').length
+  t += GITHUB_MS
+  await statusEvent(w)
+  t += GITHUB_MS
+  await statusEvent(w)
+  assert.equal(searches(), 1)
+  open()
+  await postedWhen(w, (m) => m.epics.some((e) => e.id === SHOP && e.tickets.length === 3))
   await w.deactivate()
 })
