@@ -77,20 +77,21 @@ export function questionOf(run: OrcaRunState, worker: OrcaWorker): Question | nu
   return null
 }
 
-/** A ticket's top-level task in the run, by `#<n>` in its title, or a Jira ticket's key, one that starts with it first; its tries oldest first, and the current try. */
-export function laneOf(run: OrcaRunState, ticket: { id: string; number: number }): { task: OrcaTask | null; tries: OrcaWorker[]; worker: OrcaWorker | null } {
+/** A ticket's top-level task in the run, by `#<n>` in its title, or a Jira ticket's key, one that starts with it first; its tries oldest first, the current try, and its first dispatch. A dispatch Orca abandoned as interrupted (a crash) is no try. */
+export function laneOf(run: OrcaRunState, ticket: { id: string; number: number }): { task: OrcaTask | null; tries: OrcaWorker[]; worker: OrcaWorker | null; first: OrcaWorker | null } {
   const mine = isJiraKey(ticket.id) ? (title: string) => keyIn(ticket.id, title) : (title: string) => Number(TICKET_IN_TITLE.exec(title)?.[1]) === ticket.number
   // A child task (a review of the lane's diff) names the ticket too; it is the lane only when no top-level task is.
   const top = run.tasks.filter((x) => !x.parentId && mine(x.title))
   const task = top.find((x) => mine(x.title.trim().split(/\s+/)[0])) ?? top[0] ?? run.tasks.find((x) => mine(x.title)) ?? null
   const at = (w: OrcaWorker) => run.dispatches[w.dispatchId]?.dispatchedAt ?? ''
-  const tries = task ? run.workers.filter((w) => w.taskId === task.id).sort((a, b) => at(a).localeCompare(at(b))) : []
-  const worker = tries.find((w) => w.dispatchId === task?.dispatchId) ?? tries.at(-1) ?? null
-  return { task, tries, worker }
+  const all = task ? run.workers.filter((w) => w.taskId === task.id).sort((a, b) => at(a).localeCompare(at(b))) : []
+  const tries = all.filter((w) => !w.attention.includes('interruption'))
+  const worker = all.find((w) => w.dispatchId === task?.dispatchId) ?? tries.at(-1) ?? all.at(-1) ?? null
+  return { task, tries, worker, first: all[0] ?? null }
 }
 
 function buildTicket(t: TrackerTicket, run: OrcaRunState | null, sessions: ReadonlySet<string>, now: number): Ticket {
-  const { task, tries, worker } = run ? laneOf(run, t) : { task: null, tries: [], worker: null }
+  const { task, tries, worker, first } = run ? laneOf(run, t) : { task: null, tries: [], worker: null, first: null }
   const at = (w: OrcaWorker) => run?.dispatches[w.dispatchId]?.dispatchedAt ?? ''
   const dispatch = worker && run?.dispatches[worker.dispatchId]
   const question = run && worker ? questionOf(run, worker) : null
@@ -120,7 +121,7 @@ function buildTicket(t: TrackerTicket, run: OrcaRunState | null, sessions: Reado
     verdict: t.prs.find((p) => p.state !== 'Closed')?.verdict ?? null,
     blockers: t.blockers,
     branch: t.prs[0]?.branch ?? null,
-    startedAt: tries[0] ? at(tries[0]) || null : null,
+    startedAt: first ? at(first) || null : null,
     lastActivityAt: lastOut ? new Date(lastOut).toISOString() : null,
     error: state === 'Failed' ? task?.result || 'Failed' : null,
     hasSession: !!worker && ((!!worker.terminal && worker.terminal in run!.terminals) || (!!dispatch?.paneKey && sessions.has(dispatch.paneKey))),

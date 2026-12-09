@@ -120,6 +120,18 @@ test('a single stopped try shows the task result first, then the dispatch failur
   assert.equal(done.retry.firstError, null, 'a lane that finished its task and exited did not fail')
 })
 
+test('a try that Orca recovery abandoned after a crash is not a failed try', async () => {
+  const lost = { agent: 'haiku', failure: 'The assigned worker terminal is no longer live after orchestration recovery.', attention: ['failure', 'interruption', 'unverifiable'] }
+  const t = build(runOf([lost, { agent: 'sonnet', live: true }])).tickets[0]
+  assert.deepEqual(t.retry, { count: 0, max: 1, firstProfile: null, firstError: null })
+  assert.equal(t.state, 'Running')
+  assert.equal(t.startedAt, '2026-12-06T01:01:00.000Z', 'the lane started with the lost try')
+  const real = build(runOf([lost, { agent: 'haiku', failure: 'stopped' }, { agent: 'sonnet', live: true }])).tickets[0]
+  assert.deepEqual(real.retry, { count: 1, max: 1, firstProfile: { agent: 'haiku', model: null, effort: null }, firstError: 'stopped' })
+  const spent = build(runOf([lost, { agent: 'haiku', failure: 'stopped' }], 'failed', 'seed script timed out')).tickets[0]
+  assert.notEqual(spent.state, 'Failed', 'a lost try does not use up the retry')
+})
+
 test('hasSession: the lane terminal is open, or a session is stored for its pane', () => {
   const run = runOf([{ agent: 'a' }])
   delete run.terminals.term_0
