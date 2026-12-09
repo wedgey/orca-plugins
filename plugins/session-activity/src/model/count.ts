@@ -5,7 +5,8 @@ export function countEpic(tickets: readonly { state: LaneState; holdsLane: boole
   const n = (s: LaneState) => tickets.filter((t) => t.state === s).length
   return {
     merged: n('Merged'),
-    total: tickets.length,
+    // A canceled ticket is no longer work: out of the total, so the rest merged ends the epic.
+    total: tickets.length - n('Canceled'),
     mergeReady: n('Merge-ready'),
     needsYou: n('Needs you'),
     stuck: n('Stuck'),

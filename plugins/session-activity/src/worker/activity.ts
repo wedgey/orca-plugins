@@ -35,6 +35,7 @@ export function diffActivity(prev: Snapshot, epics: Epic[], at: string): { event
       if (t.state !== was?.state) {
         if (t.state === 'Needs you') add('Needs you')
         if (t.state === 'Merged') add('Merged', t.prs[0] ? { pr: { number: t.prs[0].number, url: t.prs[0].url } } : undefined)
+        if (t.state === 'Canceled') add('Canceled')
         if (t.state === 'Failed' && t.retry.count >= 1) add('Failed after retry', { retry: { count: t.retry.count, max: t.retry.max } })
       }
     }

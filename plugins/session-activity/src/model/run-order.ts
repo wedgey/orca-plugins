@@ -19,5 +19,6 @@ export const ATTENTION: Record<RunState, number> = {
   'PR open': 5,
   'In review': 5,
   Merged: 6,
-  Done: 6
+  Done: 6,
+  Canceled: 6
 }

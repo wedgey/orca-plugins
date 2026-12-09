@@ -16,6 +16,7 @@ const tickets = [
     prs: [{ number: 71, url: 'https://github.com/acme/shop/pull/71', state: 'Open', checks: { done: 2, total: 3, failing: 0, running: true }, review: null }]
   }),
   jira(42, 'Tax line', 'Queued', 'To Do'),
+  jira(44, 'Gift wrap option', 'Canceled', 'Closed - Canceled'),
   jira(43, 'Receipt email', 'Merged', 'Done', { prs: [{ number: 66, url: 'https://github.com/acme/shop/pull/66', state: 'Merged', checks: { done: 4, total: 4, failing: 0, running: false }, review: 'Approved' }] })
 ]
 
@@ -27,6 +28,7 @@ const model = (): Model => ({
   lanes: { inUse: 1, cap: 3 },
   activity: [
     act('PR opened', 'SHOP-41', 12, { pr: { number: 71, url: 'https://github.com/acme/shop/pull/71' } }),
+    act('Canceled', 'SHOP-44', 30),
     act('Merged', 'SHOP-43', 50, { pr: { number: 66, url: 'https://github.com/acme/shop/pull/66' } }),
     act('Epic started', null, 120)
   ]

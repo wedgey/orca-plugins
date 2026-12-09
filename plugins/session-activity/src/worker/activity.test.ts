@@ -57,3 +57,10 @@ test('an event keeps what the ticket showed at the time', () => {
   const [opened] = diffActivity(next, [epic(tk({ state: 'PR open', prs: [pr] }))], AT).events
   assert.deepEqual(opened.detail, { pr: { number: 10, url: '' } })
 })
+
+test('a ticket that turns Canceled logs Canceled once', () => {
+  const { next } = diffActivity({}, [epic(tk())], AT)
+  const { events, next: after } = diffActivity(next, [epic(tk({ state: 'Canceled' }))], AT)
+  assert.deepEqual(events.map((e) => [e.type, e.ticketId]), [['Canceled', 'acme/app#1']])
+  assert.equal(diffActivity(after, [epic(tk({ state: 'Canceled' }))], AT).events.length, 0)
+})

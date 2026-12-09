@@ -61,7 +61,7 @@ export function profileLine(p: Profile | null): string | undefined {
 }
 
 export const stateTone = (s: LaneState): Tone =>
-  ({ 'Needs you': 'warning', Failed: 'danger', Stuck: 'warning', Merged: 'success', 'Merge-ready': 'success', Running: 'accent', 'In review': 'accent', 'PR open': 'accent', Queued: 'neutral', Blocked: 'neutral' })[s] as Tone
+  ({ 'Needs you': 'warning', Failed: 'danger', Stuck: 'warning', Merged: 'success', Canceled: 'neutral', 'Merge-ready': 'success', Running: 'accent', 'In review': 'accent', 'PR open': 'accent', Queued: 'neutral', Blocked: 'neutral' })[s] as Tone
 
 /** A lane is stuck after this long without activity, so its line turns warning. */
 const STUCK_MS = 30 * 60_000
@@ -100,6 +100,8 @@ export function eventLine(ev: ActivityEvent): string {
       return id ? `PR #${d.pr.number} opened for ${id.trim()}` : `PR #${d.pr.number} opened`
     case 'Merged':
       return `${id}Merged${d?.pr ? ` (PR #${d.pr.number})` : ''}`
+    case 'Canceled':
+      return `${id}Canceled`
     case 'Needs you':
       return id ? `${id}needs you` : `Epic ${labelOf(ev.epicId)} needs you`
     case 'Lane started':

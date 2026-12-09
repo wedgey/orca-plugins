@@ -100,3 +100,19 @@ test('openIssues lists only issues without sub-issues; an error answer throws', 
   assert.deepEqual(await tm.openIssues('Wedgey/orca-plugins'), [{ id: 'wedgey/orca-plugins#30', title: 'Plain' }])
   await assert.rejects(gitHub(fakeCli({ 'gh api graphql': { errors: [{ message: 'boom' }] } })).openIssues('a/b'), /boom/)
 })
+
+test('an issue closed as not planned or duplicate is canceled; completed or no reason is not', () => {
+  const epic = parseEpic(fixture('gh-epic-handwritten.json'))
+  const sub = epic.tickets[0]
+  assert.equal(sub.canceled, false, 'a fixture without stateReason reads as before')
+  const answer = fixture('gh-epic-handwritten.json')
+  const nodes = answer.data.repository.issue.subIssues.nodes
+  const reasons = ['NOT_PLANNED', 'DUPLICATE', 'COMPLETED', null]
+  nodes.slice(0, 4).forEach((n: Record<string, unknown>, i: number) => Object.assign(n, { state: 'CLOSED', stateReason: reasons[i] }))
+  assert.deepEqual(parseEpic(answer).tickets.slice(0, 4).map((t) => [t.open, t.canceled]), [[false, true], [false, true], [false, false], [false, false]])
+  assert.match(EPIC_QUERY, /number title url state stateReason\n/)
+  assert.match(ISSUE_QUERY, /stateReason/)
+  const n = nodes[0].number
+  assert.equal(parseIssue(issueAnswer(n, { state: 'CLOSED', stateReason: 'NOT_PLANNED' }) as any).canceled, true)
+  assert.equal(parseIssue(issueAnswer(n, { state: 'CLOSED', stateReason: 'COMPLETED' }) as any).canceled, false)
+})

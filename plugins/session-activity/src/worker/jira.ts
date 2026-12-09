@@ -24,6 +24,9 @@ export const numberIn = (n: string, branch: string): boolean => new RegExp(`(?<=
 
 type JiraIssue = { key: string; title: string; url: string; issueType?: { name?: string }; status?: { name?: string; categoryKey?: string } }
 
+/** A done-category status name that says the work was not done. */
+const NOT_DONE = /cancel|won['’]?t (do|fix)|declined|rejected|duplicate|obsolete/i
+
 const fromJira = (e: unknown): Error => Object.assign(e instanceof Error ? e : new Error(String(e)), { source: 'jira' as const })
 
 /** The linked issue and its children, or null when it is neither an Epic nor has children. Tickets have no PRs yet: see `withPrs`. */
@@ -47,6 +50,7 @@ export async function jiraEpic(cli: Cli, key: string): Promise<TrackerEpic | nul
       title: c.title,
       url: c.url,
       open: c.status?.categoryKey !== 'done',
+      canceled: c.status?.categoryKey === 'done' && NOT_DONE.test(c.status.name ?? ''),
       blockers: [],
       prs: [],
       ...(c.status?.name ? { status: c.status.name } : {})

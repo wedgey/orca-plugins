@@ -6,7 +6,8 @@ function countEpic(tickets2, cap) {
   const n = (s) => tickets2.filter((t) => t.state === s).length;
   return {
     merged: n("Merged"),
-    total: tickets2.length,
+    // A canceled ticket is no longer work: out of the total, so the rest merged ends the epic.
+    total: tickets2.length - n("Canceled"),
     mergeReady: n("Merge-ready"),
     needsYou: n("Needs you"),
     stuck: n("Stuck"),
@@ -200,6 +201,7 @@ var tickets = [
     prs: [{ number: 71, url: "https://github.com/acme/shop/pull/71", state: "Open", checks: { done: 2, total: 3, failing: 0, running: true }, review: null }]
   }),
   jira(42, "Tax line", "Queued", "To Do"),
+  jira(44, "Gift wrap option", "Canceled", "Closed - Canceled"),
   jira(43, "Receipt email", "Merged", "Done", { prs: [{ number: 66, url: "https://github.com/acme/shop/pull/66", state: "Merged", checks: { done: 4, total: 4, failing: 0, running: false }, review: "Approved" }] })
 ];
 var act2 = (type, ticketId, m, detail) => ({ type, epicId: "SHOP-40", ticketId, at: ago(m), ...detail && { detail } });
@@ -209,6 +211,7 @@ var model = () => ({
   lanes: { inUse: 1, cap: 3 },
   activity: [
     act2("PR opened", "SHOP-41", 12, { pr: { number: 71, url: "https://github.com/acme/shop/pull/71" } }),
+    act2("Canceled", "SHOP-44", 30),
     act2("Merged", "SHOP-43", 50, { pr: { number: 66, url: "https://github.com/acme/shop/pull/66" } }),
     act2("Epic started", null, 120)
   ]
@@ -401,6 +404,7 @@ var taskFailed = () => taskRun({
   error: "Run the e2e spec failed: Spec times out after 120 s."
 });
 var taskStopped = () => taskRun({ state: "Stopped", steps: [step("Read the current README", "Done"), step("Write the new section", "To do"), step("Open the PR", "To do")], lastActivityAt: minsAgo2(2) });
+var canceledRun = () => issueRun({ state: "Canceled", prs: [], lastActivityAt: minsAgo2(5), hasSession: false });
 var taskDone = () => taskRun({ state: "Done", steps: [step("Read the current README", "Done"), step("Write the new section", "Done")], lastActivityAt: minsAgo2(2), hasSession: false });
 var taskDoneWithPr = () => taskRun({ state: "Merged", steps: taskSteps().map(done), prs: [pr3(1180, "Merged", { done: 4, total: 4, running: false })], lastActivityAt: minsAgo2(6), hasSession: false });
 var taskOther = () => taskRun({ id: "task:run_footer", title: "Tidy the footer styles", startedAt: minsAgo2(3) });
@@ -450,6 +454,7 @@ var tiles = {
   "run-done-steps": serve6(model2([merged()]), steps(merged())),
   "run-task-done-pr": serve6(model2([taskDoneWithPr()])),
   "run-stopped": serve6(model2([taskStopped()])),
+  "run-canceled": serve6(model2([canceledRun()])),
   "run-finished-folds": serve6(model2([merged(), taskRun()])),
   "run-issue-needs-you": serve6(model2([issueNeedsYou()])),
   "run-stuck": serve6(model2([stuck()])),

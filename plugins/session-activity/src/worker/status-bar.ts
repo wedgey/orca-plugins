@@ -29,12 +29,14 @@ function tooltipFor(lines: string[]): string {
 }
 
 type Tone = 'accent' | 'warning' | 'danger' | 'success'
+/** A Canceled run is finished but not done; the bar has no word for it, so it is left out. */
+type Shown = Run & { state: Exclude<RunState, 'Canceled'> }
 const isDone = (r: Run) => r.state === 'Merged' || r.state === 'Done'
 const runNeeds = (r: Run) => r.state === 'Needs you' || r.state === 'Stuck'
 const stepsDone = (r: Run) => `${r.steps.filter((s) => s.state === 'Done').length}/${r.steps.length} steps`
 
 /** A run's status words (canon §11, §11b, §12); Running, PR open and In review show the steps in the status bar. */
-const WORD: Record<RunState, [Tone, string]> = {
+const WORD: Record<Shown['state'], [Tone, string]> = {
   'Needs you': ['warning', 'needs you'],
   Stuck: ['warning', 'needs you'],
   Failed: ['danger', 'failed'],
@@ -47,13 +49,13 @@ const WORD: Record<RunState, [Tone, string]> = {
   Running: ['accent', 'running']
 }
 
-function runStatus(r: Run): [Tone, string] {
+function runStatus(r: Shown): [Tone, string] {
   const [tone, word] = WORD[r.state]
   return tone === 'accent' && r.steps.length ? [tone, stepsDone(r)] : [tone, word]
 }
 
 /** A tooltip line that leads with what needs the owner: `Issue #1171: PR open, 2/5 steps`. */
-function runLine(r: Run): string {
+function runLine(r: Shown): string {
   const name = r.kind === 'issue' ? `Issue ${shortName(r)}` : shortName(r)
   return `${name}: ${[r.state !== 'Running' && WORD[r.state][1], r.steps.length && !isDone(r) && stepsDone(r)].filter(Boolean).join(', ') || 'running'}`
 }
@@ -67,7 +69,7 @@ function epicLine(e: Epic): string {
 const epicRank = (e: Epic) => (e.counts.failed ? ATTENTION.Failed : needsYou(e) ? ATTENTION['Needs you'] : e.end === 'done' ? ATTENTION.Done : ATTENTION.Running)
 
 /** Epics and runs together: one run alone names itself, several read `2 runs · 1 needs you · 1 failed`. */
-function withRuns(epics: readonly Epic[], runs: readonly Run[]): StatusBarItem {
+function withRuns(epics: readonly Epic[], runs: readonly Shown[]): StatusBarItem {
   const lines = [...epics.map((e) => ({ rank: epicRank(e), line: epicLine(e) })), ...runs.map((r) => ({ rank: ATTENTION[r.state], line: runLine(r) }))]
     .sort((a, b) => a.rank - b.rank)
     .map((l) => l.line)
@@ -84,7 +86,8 @@ function withRuns(epics: readonly Epic[], runs: readonly Run[]): StatusBarItem {
 }
 
 /** The one status-bar item: the worst state wins (failed, needs you, merging, done). Counts come from `epic.counts`, never recounted. Epics alone keep their own wording. */
-export function statusBarFor(epics: readonly Epic[], runs: readonly Run[] = []): StatusBarItem {
+export function statusBarFor(epics: readonly Epic[], all: readonly Run[] = []): StatusBarItem {
+  const runs = all.filter((r): r is Shown => r.state !== 'Canceled')
   if (runs.length) return withRuns(epics, runs)
   if (!epics.length) return { visible: false }
   const several = epics.length > 1

@@ -42,6 +42,7 @@ function diffActivity(prev, epics, at) {
       if (t.state !== was?.state) {
         if (t.state === "Needs you") add("Needs you");
         if (t.state === "Merged") add("Merged", t.prs[0] ? { pr: { number: t.prs[0].number, url: t.prs[0].url } } : void 0);
+        if (t.state === "Canceled") add("Canceled");
         if (t.state === "Failed" && t.retry.count >= 1) add("Failed after retry", { retry: { count: t.retry.count, max: t.retry.max } });
       }
     }
@@ -56,7 +57,8 @@ function countEpic(tickets, cap) {
   const n = (s) => tickets.filter((t) => t.state === s).length;
   return {
     merged: n("Merged"),
-    total: tickets.length,
+    // A canceled ticket is no longer work: out of the total, so the rest merged ends the epic.
+    total: tickets.length - n("Canceled"),
     mergeReady: n("Merge-ready"),
     needsYou: n("Needs you"),
     stuck: n("Stuck"),
@@ -323,6 +325,7 @@ function parseJiraUrl(s) {
 }
 var keyIn = (key, text) => new RegExp(`(?<![A-Za-z0-9])${key}(?![A-Za-z0-9])`, "i").test(text);
 var numberIn = (n, branch) => new RegExp(`(?<=^|[/_-])(?<![A-Za-z][A-Za-z0-9_]*-)${n}(?=$|[/_-])`).test(branch);
+var NOT_DONE = /cancel|won['’]?t (do|fix)|declined|rejected|duplicate|obsolete/i;
 var fromJira = (e) => Object.assign(e instanceof Error ? e : new Error(String(e)), { source: "jira" });
 async function jiraEpic(cli, key) {
   const [issue, children] = await Promise.all([
@@ -344,6 +347,7 @@ async function jiraEpic(cli, key) {
       title: c.title,
       url: c.url,
       open: c.status?.categoryKey !== "done",
+      canceled: c.status?.categoryKey === "done" && NOT_DONE.test(c.status.name ?? ""),
       blockers: [],
       prs: [],
       ...c.status?.name ? { status: c.status.name } : {}
@@ -372,6 +376,7 @@ var plannedProfile = (spec) => {
   return m ? { agent: m[1], model: m[2], effort: m[3] } : null;
 };
 function laneState({ ticket, task, tries, live, needsYou: needsYou2, idleMs }) {
+  if (ticket.canceled && !ticket.prs.some((p) => p.state === "Merged")) return "Canceled";
   if (!ticket.open || ticket.prs.find((p) => p.state !== "Closed")?.state === "Merged") return "Merged";
   if (task?.status === "failed" && tries > MAX_RETRIES) return "Failed";
   if (needsYou2) return "Needs you";
@@ -494,7 +499,7 @@ var EPIC_QUERY = `query($owner: String!, $repo: String!, $n: Int!) {
       number title url state
       subIssues(first: 50) {
         nodes {
-          number title url state
+          number title url state stateReason
           blockedBy(first: 20) { nodes { number url state } }
           closedByPullRequestsReferences(first: 5, includeClosedPrs: true) {
             nodes {
@@ -520,7 +525,7 @@ var PR_FIELDS = `number url state isDraft createdAt headRefName reviewDecision
 var ISSUE_QUERY = `query($owner: String!, $repo: String!, $n: Int!) {
   repository(owner: $owner, name: $repo) {
     issue(number: $n) {
-      number title url state subIssuesSummary { total }
+      number title url state stateReason subIssuesSummary { total }
       closedByPullRequestsReferences(first: 5, includeClosedPrs: true) { nodes { ${PR_FIELDS} } }
     }
   }
@@ -542,6 +547,7 @@ var parseGitHubIssue = (s) => {
   return { owner, repo, n: Number(n), id: `${owner}/${repo}#${n}`.toLowerCase(), url: `https://github.com/${owner}/${repo}/issues/${n}` };
 };
 var VERDICT = /^Reviewer: (reviewing|changes requested|approved)(?: · (\d+) findings?)?/m;
+var canceled = (i) => i.state === "CLOSED" && (i.stateReason === "NOT_PLANNED" || i.stateReason === "DUPLICATE");
 var FAILED = /* @__PURE__ */ new Set(["FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "ERROR"]);
 function checksOf(contexts) {
   const done = contexts.filter((c) => c.__typename === "CheckRun" ? c.status === "COMPLETED" : c.state !== "PENDING" && c.state !== "EXPECTED");
@@ -589,6 +595,7 @@ function parseEpic(res) {
       title: t.title,
       url: t.url,
       open: t.state === "OPEN",
+      canceled: canceled(t),
       blockers: t.blockedBy.nodes.filter((b) => b.state === "OPEN").map((b) => idOf(b.url)),
       prs: t.closedByPullRequestsReferences.nodes.map(toPr).sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     }))
@@ -604,6 +611,7 @@ function parseIssue(res) {
     title: issue.title,
     url: issue.url,
     open: issue.state === "OPEN",
+    canceled: canceled(issue),
     epic: (issue.subIssuesSummary?.total ?? 0) > 0,
     prs: issue.closedByPullRequestsReferences.nodes.map(toPr).sort((a, b) => b.createdAt.localeCompare(a.createdAt))
   };
@@ -693,7 +701,8 @@ var ATTENTION = {
   "PR open": 5,
   "In review": 5,
   Merged: 6,
-  Done: 6
+  Done: 6,
+  Canceled: 6
 };
 
 // src/worker/runs.ts
@@ -709,12 +718,12 @@ function runOfObjective(objective, runId, parse) {
   return null;
 }
 var STEP_STATE = { pending: "To do", ready: "To do", dispatched: "Doing", completed: "Done", blocked: "Blocked", failed: "Failed" };
-function runState({ open, prs, steps, kind, hasRun, live, needsYou: needsYou2, idleMs }) {
+function runState({ open, canceled: canceled2, prs, steps, kind, hasRun, live, needsYou: needsYou2, idleMs }) {
   if (needsYou2) return "Needs you";
   if (!live && steps.some((s) => s.state === "Failed")) return "Failed";
   const pr = prs.find((p) => p.state !== "Closed");
   if (pr?.state === "Merged") return "Merged";
-  if (!open) return "Done";
+  if (!open) return canceled2 && !prs.some((p) => p.state === "Merged") ? "Canceled" : "Done";
   if (live && idleMs !== null && idleMs > STUCK_MS) return "Stuck";
   const gone = hasRun && !live;
   const left = !steps.length || steps.some((s) => s.state !== "Done");
@@ -768,7 +777,7 @@ function buildRun({ id, kind, title, issue, run: run2, stored, sessions, now, la
   const question = waiting ? { text: agent.message?.trim() || "The session is waiting for you.", askedAt: new Date(agent.updatedAt ?? Date.parse(run2.run.createdAt)).toISOString(), replySupported: false } : lanes.find((l) => l.question)?.question ?? null;
   const lastOut = handle && run2?.terminals[handle] || null;
   const trackerPrs = issue?.prs ?? [];
-  const state = runState({ open: issue?.open ?? true, prs: trackerPrs, steps, kind, hasRun: !!run2, live, needsYou: !!question, idleMs: lastOut === null ? null : now - lastOut });
+  const state = runState({ open: issue?.open ?? true, canceled: issue?.canceled, prs: trackerPrs, steps, kind, hasRun: !!run2, live, needsYou: !!question, idleMs: lastOut === null ? null : now - lastOut });
   const failed = steps.find((s) => s.state === "Failed");
   const folder = pane?.path?.split("/").filter(Boolean).at(-1);
   return {
@@ -818,7 +827,7 @@ function diffRuns(prev, runs, at) {
     }
     if (r.lanes.length >= 2 && r.lanes.length > before.lanes) add("Split into lanes", { lanes: r.lanes.length });
     if (r.state !== before.state) {
-      if (r.state === "Needs you" || r.state === "Failed" || r.state === "Stopped") add(r.state);
+      if (r.state === "Needs you" || r.state === "Failed" || r.state === "Stopped" || r.state === "Canceled") add(r.state);
       const merged = r.prs.find((p) => p.state === "Merged");
       if (r.state === "Merged" || r.state === "Done") add("Done", merged ? { pr: { number: merged.number, url: merged.url } } : {});
     }
@@ -973,7 +982,8 @@ function withRuns(epics, runs) {
   const text = [`${epics.length + runs.length} runs`, needs && `${needs} needs you`, failed && `${failed} failed`].filter(Boolean).join(" \xB7 ");
   return { visible: true, text, tone, tooltip: tooltipFor(lines) };
 }
-function statusBarFor(epics, runs = []) {
+function statusBarFor(epics, all = []) {
+  const runs = all.filter((r) => r.state !== "Canceled");
   if (runs.length) return withRuns(epics, runs);
   if (!epics.length) return { visible: false };
   const several = epics.length > 1;
