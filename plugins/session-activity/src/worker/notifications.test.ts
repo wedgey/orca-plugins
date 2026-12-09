@@ -130,3 +130,7 @@ test('a canceled ticket never notifies as merged; the epic is done when the rest
   assert.deepEqual(noticesFor([epicWith(1103, 3, 1, ['Canceled', 'Running'])]), [])
   assert.deepEqual(noticesFor([epicWith(1103, 4, 3, ['Canceled'], { end: 'done' })]).map(({ title, body }) => ({ title, body })), [{ title: 'Epic #1103 is done', body: 'All 3 tickets are merged.' }])
 })
+
+test('a canceled run makes no notice, never "is done"', () => {
+  assert.deepEqual(noticesFor([], [runWith('issue', 'Canceled', ['Done'])]), [])
+})

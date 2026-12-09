@@ -28,6 +28,7 @@ const tiles: Record<string, CheckScenario> = {
   'run-done-steps': serve(model([f.merged()]), steps(f.merged())),
   'run-task-done-pr': serve(model([f.taskDoneWithPr()])),
   'run-stopped': serve(model([f.taskStopped()])),
+  'run-canceled': serve(model([f.canceledRun()])),
   'run-finished-folds': serve(model([f.merged(), f.taskRun()])),
   'run-issue-needs-you': serve(model([f.issueNeedsYou()])),
   'run-stuck': serve(model([f.stuck()])),

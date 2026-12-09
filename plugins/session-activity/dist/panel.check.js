@@ -404,6 +404,7 @@ var taskFailed = () => taskRun({
   error: "Run the e2e spec failed: Spec times out after 120 s."
 });
 var taskStopped = () => taskRun({ state: "Stopped", steps: [step("Read the current README", "Done"), step("Write the new section", "To do"), step("Open the PR", "To do")], lastActivityAt: minsAgo2(2) });
+var canceledRun = () => issueRun({ state: "Canceled", prs: [], lastActivityAt: minsAgo2(5), hasSession: false });
 var taskDone = () => taskRun({ state: "Done", steps: [step("Read the current README", "Done"), step("Write the new section", "Done")], lastActivityAt: minsAgo2(2), hasSession: false });
 var taskDoneWithPr = () => taskRun({ state: "Merged", steps: taskSteps().map(done), prs: [pr3(1180, "Merged", { done: 4, total: 4, running: false })], lastActivityAt: minsAgo2(6), hasSession: false });
 var taskOther = () => taskRun({ id: "task:run_footer", title: "Tidy the footer styles", startedAt: minsAgo2(3) });
@@ -453,6 +454,7 @@ var tiles = {
   "run-done-steps": serve6(model2([merged()]), steps(merged())),
   "run-task-done-pr": serve6(model2([taskDoneWithPr()])),
   "run-stopped": serve6(model2([taskStopped()])),
+  "run-canceled": serve6(model2([canceledRun()])),
   "run-finished-folds": serve6(model2([merged(), taskRun()])),
   "run-issue-needs-you": serve6(model2([issueNeedsYou()])),
   "run-stuck": serve6(model2([stuck()])),

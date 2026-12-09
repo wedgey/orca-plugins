@@ -110,7 +110,7 @@ export type ActivityDetail = { verdict?: Verdict; pr?: { number: number; url: st
 
 export type ActivityEvent = { type: ActivityType; epicId: string; ticketId: string | null; at: string; detail?: ActivityDetail }
 
-export type RunState = 'Running' | 'Needs you' | 'PR open' | 'In review' | 'Merge-ready' | 'Merged' | 'Failed' | 'Stuck' | 'Stopped' | 'Done'
+export type RunState = 'Running' | 'Needs you' | 'PR open' | 'In review' | 'Merge-ready' | 'Merged' | 'Canceled' | 'Failed' | 'Stuck' | 'Stopped' | 'Done'
 
 export type StepState = 'To do' | 'Doing' | 'Done' | 'Blocked' | 'Failed'
 
@@ -171,7 +171,7 @@ export type Run = {
   error: string | null
 }
 
-export type RunActivityType = 'Step started' | 'Step done' | 'Split into lanes' | 'Needs you' | 'Failed' | 'Stopped' | 'Done'
+export type RunActivityType = 'Step started' | 'Step done' | 'Split into lanes' | 'Needs you' | 'Failed' | 'Stopped' | 'Canceled' | 'Done'
 
 /** A run's line in the log; `step` is the step title, `lanes` the lane count of a split, `pr` the merged PR of a Done. */
 export type RunActivityEvent = { type: RunActivityType; runId: string; at: string; step?: string; lanes?: number; pr?: { number: number; url: string } }

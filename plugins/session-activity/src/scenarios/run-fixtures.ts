@@ -92,6 +92,8 @@ export const taskFailed = (): Run =>
     error: 'Run the e2e spec failed: Spec times out after 120 s.'
   })
 export const taskStopped = (): Run => taskRun({ state: 'Stopped', steps: [step('Read the current README', 'Done'), step('Write the new section', 'To do'), step('Open the PR', 'To do')], lastActivityAt: minsAgo(2) })
+/** The issue was closed as not planned before any PR merged. */
+export const canceledRun = (): Run => issueRun({ state: 'Canceled', prs: [], lastActivityAt: minsAgo(5), hasSession: false })
 export const taskDone = (): Run => taskRun({ state: 'Done', steps: [step('Read the current README', 'Done'), step('Write the new section', 'Done')], lastActivityAt: minsAgo(2), hasSession: false })
 export const taskDoneWithPr = (): Run => taskRun({ state: 'Merged', steps: taskSteps().map(done), prs: [pr(1180, 'Merged', { done: 4, total: 4, running: false })], lastActivityAt: minsAgo(6), hasSession: false })
 export const taskOther = (): Run => taskRun({ id: 'task:run_footer', title: 'Tidy the footer styles', startedAt: minsAgo(3) })

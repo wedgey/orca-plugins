@@ -16,6 +16,7 @@ const TONE: Record<RunState, Tone> = {
   'Merge-ready': 'success',
   Merged: 'success',
   Done: 'success',
+  Canceled: 'neutral',
   'Needs you': 'warning',
   Stuck: 'warning',
   Stopped: 'warning',
@@ -24,7 +25,7 @@ const TONE: Record<RunState, Tone> = {
 /** A finished issue reads "Done" everywhere (canon §11b); its PR keeps "merged". */
 export const badgeOf = (r: Run): { text: string; tone: Tone } => ({ text: r.state === 'Merged' ? 'Done' : r.state, tone: TONE[r.state] })
 
-const finished = (r: Run) => r.state === 'Merged' || r.state === 'Done'
+const finished = (r: Run) => r.state === 'Merged' || r.state === 'Done' || r.state === 'Canceled'
 const merged = (r: Run): PullRequest | undefined => (finished(r) ? r.prs.find((p) => p.state === 'Merged') : undefined)
 
 /** The Done card's line: "PR #1176" (a Link) and "merged · 12 min ago". */
@@ -39,7 +40,7 @@ export function ageLine(r: Run, now: number): string | null {
   if (r.state === 'Needs you') return r.question ? `asked ${ago(r.question.askedAt, now)} ago` : null
   if (r.state === 'Stuck' || merged(r) || !r.lastActivityAt) return null
   const at = `${ago(r.lastActivityAt, now)} ago`
-  return ['Failed', 'Stopped', 'Done', 'Merged'].includes(r.state) ? at : `active ${at}`
+  return ['Failed', 'Stopped', 'Done', 'Merged', 'Canceled'].includes(r.state) ? at : `active ${at}`
 }
 
 const left = (r: Run) => r.steps.filter((s) => s.state !== 'Done').length

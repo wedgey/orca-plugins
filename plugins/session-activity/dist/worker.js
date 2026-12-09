@@ -701,7 +701,8 @@ var ATTENTION = {
   "PR open": 5,
   "In review": 5,
   Merged: 6,
-  Done: 6
+  Done: 6,
+  Canceled: 6
 };
 
 // src/worker/runs.ts
@@ -717,12 +718,12 @@ function runOfObjective(objective, runId, parse) {
   return null;
 }
 var STEP_STATE = { pending: "To do", ready: "To do", dispatched: "Doing", completed: "Done", blocked: "Blocked", failed: "Failed" };
-function runState({ open, prs, steps, kind, hasRun, live, needsYou: needsYou2, idleMs }) {
+function runState({ open, canceled: canceled2, prs, steps, kind, hasRun, live, needsYou: needsYou2, idleMs }) {
   if (needsYou2) return "Needs you";
   if (!live && steps.some((s) => s.state === "Failed")) return "Failed";
   const pr = prs.find((p) => p.state !== "Closed");
   if (pr?.state === "Merged") return "Merged";
-  if (!open) return "Done";
+  if (!open) return canceled2 && !prs.some((p) => p.state === "Merged") ? "Canceled" : "Done";
   if (live && idleMs !== null && idleMs > STUCK_MS) return "Stuck";
   const gone = hasRun && !live;
   const left = !steps.length || steps.some((s) => s.state !== "Done");
@@ -776,7 +777,7 @@ function buildRun({ id, kind, title, issue, run: run2, stored, sessions, now, la
   const question = waiting ? { text: agent.message?.trim() || "The session is waiting for you.", askedAt: new Date(agent.updatedAt ?? Date.parse(run2.run.createdAt)).toISOString(), replySupported: false } : lanes.find((l) => l.question)?.question ?? null;
   const lastOut = handle && run2?.terminals[handle] || null;
   const trackerPrs = issue?.prs ?? [];
-  const state = runState({ open: issue?.open ?? true, prs: trackerPrs, steps, kind, hasRun: !!run2, live, needsYou: !!question, idleMs: lastOut === null ? null : now - lastOut });
+  const state = runState({ open: issue?.open ?? true, canceled: issue?.canceled, prs: trackerPrs, steps, kind, hasRun: !!run2, live, needsYou: !!question, idleMs: lastOut === null ? null : now - lastOut });
   const failed = steps.find((s) => s.state === "Failed");
   const folder = pane?.path?.split("/").filter(Boolean).at(-1);
   return {
@@ -826,7 +827,7 @@ function diffRuns(prev, runs, at) {
     }
     if (r.lanes.length >= 2 && r.lanes.length > before.lanes) add("Split into lanes", { lanes: r.lanes.length });
     if (r.state !== before.state) {
-      if (r.state === "Needs you" || r.state === "Failed" || r.state === "Stopped") add(r.state);
+      if (r.state === "Needs you" || r.state === "Failed" || r.state === "Stopped" || r.state === "Canceled") add(r.state);
       const merged = r.prs.find((p) => p.state === "Merged");
       if (r.state === "Merged" || r.state === "Done") add("Done", merged ? { pr: { number: merged.number, url: merged.url } } : {});
     }
@@ -981,7 +982,8 @@ function withRuns(epics, runs) {
   const text = [`${epics.length + runs.length} runs`, needs && `${needs} needs you`, failed && `${failed} failed`].filter(Boolean).join(" \xB7 ");
   return { visible: true, text, tone, tooltip: tooltipFor(lines) };
 }
-function statusBarFor(epics, runs = []) {
+function statusBarFor(epics, all = []) {
+  const runs = all.filter((r) => r.state !== "Canceled");
   if (runs.length) return withRuns(epics, runs);
   if (!epics.length) return { visible: false };
   const several = epics.length > 1;

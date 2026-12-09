@@ -169,7 +169,8 @@ var ATTENTION = {
   "PR open": 5,
   "In review": 5,
   Merged: 6,
-  Done: 6
+  Done: 6,
+  Canceled: 6
 };
 
 // src/panel/epic-end.tsx
@@ -783,13 +784,14 @@ var TONE = {
   "Merge-ready": "success",
   Merged: "success",
   Done: "success",
+  Canceled: "neutral",
   "Needs you": "warning",
   Stuck: "warning",
   Stopped: "warning",
   Failed: "danger"
 };
 var badgeOf = (r) => ({ text: r.state === "Merged" ? "Done" : r.state, tone: TONE[r.state] });
-var finished = (r) => r.state === "Merged" || r.state === "Done";
+var finished = (r) => r.state === "Merged" || r.state === "Done" || r.state === "Canceled";
 var merged = (r) => finished(r) ? r.prs.find((p) => p.state === "Merged") : void 0;
 function outcomeOf(r, now) {
   const pr = merged(r);
@@ -800,7 +802,7 @@ function ageLine(r, now) {
   if (r.state === "Needs you") return r.question ? `asked ${ago(r.question.askedAt, now)} ago` : null;
   if (r.state === "Stuck" || merged(r) || !r.lastActivityAt) return null;
   const at = `${ago(r.lastActivityAt, now)} ago`;
-  return ["Failed", "Stopped", "Done", "Merged"].includes(r.state) ? at : `active ${at}`;
+  return ["Failed", "Stopped", "Done", "Merged", "Canceled"].includes(r.state) ? at : `active ${at}`;
 }
 var left = (r) => r.steps.filter((s) => s.state !== "Done").length;
 function calloutOf(r, now) {

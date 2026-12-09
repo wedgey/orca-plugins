@@ -87,3 +87,11 @@ test('a canceled ticket is out of the progress: 3 merged and 1 canceled read all
   shows('#1103 · all 3 merged', 'success', undefined, epicWith(1103, 4, 3, ['Canceled'], { end: 'done' }))
   shows('#1103 · 1 of 3 merged', 'accent', undefined, epicWith(1103, 4, 1, ['Canceled', 'Running']))
 })
+
+test('a canceled run never reads done: it is left out of the status bar', () => {
+  assert.deepEqual(statusBarFor([], [runWith('issue', 'Canceled', ['Done'])]), { visible: false })
+  const got = statusBarFor([], [runWith('issue', 'Canceled', ['Done']), runWith('task', 'Running', ['Doing'])]) as any
+  assert.equal(got.text, 'README task · 0/1 steps')
+  assert.equal(/#1171|done/.test(got.tooltip), false)
+  assert.equal((statusBarFor([epicWith(1103, 9, 1, ['Running'])], [runWith('issue', 'Canceled')]) as any).text, '#1103 · 1 of 9 merged')
+})
