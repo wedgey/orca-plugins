@@ -1220,14 +1220,9 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
       if (id && (!newest.has(id) || newest.get(id).run.createdAt < r.createdAt)) newest.set(id, { run: r, kind: named?.kind });
     }
     for (const [id, n] of newest) if (removedBefore(id, n)) newest.delete(id);
-    const agents = newest.size ? await (earlyAgents ?? readAgents(c)).catch((e) => (orca2.log(`agent list: ${message(e)}`), {})) : {};
-    const states = await Promise.all(
-      [...newest].map(async ([id, { run: run2, kind }]) => {
-        const state = await (early.get(run2.id) ?? readRun(c, run2, terminals, dispatchCache));
-        return [id, { ...state, run: run2, terminals, environment, agents, ...kind && { kind, panes } }];
-      })
-    );
-    return new Map(states);
+    const agentsRead = newest.size ? (earlyAgents ?? readAgents(c)).catch((e) => (orca2.log(`agent list: ${message(e)}`), {})) : {};
+    const [agents, reads] = await Promise.all([agentsRead, Promise.all([...newest].map(([, { run: run2 }]) => early.get(run2.id) ?? readRun(c, run2, terminals, dispatchCache)))]);
+    return new Map([...newest].map(([id, { run: run2, kind }], i) => [id, { ...reads[i], run: run2, terminals, environment, agents, ...kind && { kind, panes } }]));
   }
   const idOf = (r) => {
     const named = runOfObjective(r.objective, r.id, tm.parse);

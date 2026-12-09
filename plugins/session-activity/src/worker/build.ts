@@ -74,6 +74,7 @@ const pastApproval = (run: OrcaRunState, worker: OrcaWorker, at: string): boolea
   const pane = run.dispatches[worker.dispatchId]?.paneKey
   const agent = pane ? run.agents?.[pane] : undefined
   if (!agent) return false
+  // A missing `updatedAt` reads as 0, so a waiting agent with no entry time keeps the approval.
   return (agent.state !== 'waiting' && agent.state !== 'blocked') || (agent.updatedAt ?? 0) > Date.parse(at) + APPROVAL_SLACK_MS
 }
 

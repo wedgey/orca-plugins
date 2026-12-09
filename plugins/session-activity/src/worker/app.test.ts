@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { assert, hostError, mockHost, mountWorker, test } from 'orca/testing'
 import type { Model } from '../model/types'
 import { BACKOFF_MS, GITHUB_MS, MAX_BACKOFF_MS, MAX_POLL_MS, nextBackoff, nextDelay, promptFor, start, SWEEP_MS } from './app'
+import { APPROVAL_SLACK_MS } from './build'
 import { CliError } from './cli'
 import { CONTRACT } from './contract-copy'
 import { fakeCli, fixture, terminalsWithout } from './fixtures'
@@ -654,16 +655,20 @@ test("an epic lane's open approval is Needs you while its agent waits on it, and
   const worker = fixture('orca-worker-list-asking.json')
   worker.result.workers[0].attention = []
   let state = 'waiting'
+  let updatedAt = 1796520964531
   const answers = {
     ...recorded(),
     'orca orchestration inbox': inbox,
     'orca orchestration worker-list': worker,
-    'orca agent list': () => ({ ok: true, result: { agents: [{ paneKey: PANE, state, updatedAt: 1796520964531 }] } })
+    'orca agent list': () => ({ ok: true, result: { agents: [{ paneKey: PANE, state, updatedAt }] } })
   }
   const { w, model } = await mount(answers)
   assert.equal(ticketOf(model).state, 'Needs you')
   state = 'working'
   assert.notEqual(ticketOf((await w.request('epics.refresh', {})) as Model).state, 'Needs you')
+  state = 'waiting'
+  updatedAt = 1796520964000 + APPROVAL_SLACK_MS + 1
+  assert.notEqual(ticketOf((await w.request('epics.refresh', {})) as Model).state, 'Needs you', 'a later wait than the one the approval raised')
   assert.deepEqual(w.refusals, [])
   await w.deactivate()
 })

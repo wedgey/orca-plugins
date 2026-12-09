@@ -270,15 +270,11 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
       if (id && (!newest.has(id) || newest.get(id)!.run.createdAt < r.createdAt)) newest.set(id, { run: r, kind: named?.kind })
     }
     for (const [id, n] of newest) if (removedBefore(id, n)) newest.delete(id)
-    const agents = newest.size ? await (earlyAgents ?? readAgents(c)).catch((e) => (orca.log(`agent list: ${message(e)}`), {})) : {}
-    const states = await Promise.all(
-      [...newest].map(async ([id, { run, kind }]) => {
-        const state = await (early.get(run.id) ?? readRun(c, run, terminals, dispatchCache))
-        // An early read holds the last list's run and no terminals; this refresh's replace them.
-        return [id, { ...state, run, terminals, environment, agents, ...(kind && { kind, panes }) }] as const
-      })
-    )
-    return new Map(states)
+    // Beside the run reads, not before them: awaiting it first adds a round trip to every refresh.
+    const agentsRead = newest.size ? (earlyAgents ?? readAgents(c)).catch((e) => (orca.log(`agent list: ${message(e)}`), {})) : {}
+    const [agents, reads] = await Promise.all([agentsRead, Promise.all([...newest].map(([, { run }]) => early.get(run.id) ?? readRun(c, run, terminals, dispatchCache)))])
+    // An early read holds the last list's run and no terminals; this refresh's replace them.
+    return new Map([...newest].map(([id, { run, kind }], i) => [id, { ...reads[i], run, terminals, environment, agents, ...(kind && { kind, panes }) }] as const))
   }
 
   /** The epic, issue or task a run's objective names; the run prefix comes first, as a task's text can hold an issue link that the epic parse would take. */
