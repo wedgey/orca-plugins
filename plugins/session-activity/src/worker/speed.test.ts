@@ -1,5 +1,8 @@
 // The speed benchmark: `npm run bench` (SPEED_BENCH=1). Skipped in `npm test`, whose box is too loaded for timings.
 import { EventEmitter } from 'node:events'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import type { Model } from '../model/types'
 import { start } from './app'
@@ -102,7 +105,7 @@ function fakeProcesses(cli: Cli, dead: (env: string | null, args: string[]) => b
     setTimeout(() => !child.killed && sockets.add(path), SSH_MS * scale).unref()
     return child
   }
-  return { real: createCli({ run, sshConfig: () => 'Host devbox\n', spawn } as never), masters }
+  return { real: createCli({ run, sshConfig: () => 'Host devbox\n', spawn, makeDir: () => mkdtempSync(join(tmpdir(), 'sa-bench-')) }), masters }
 }
 
 const timed = async (go: () => Promise<unknown>) => {
@@ -122,7 +125,7 @@ const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.len
 /** The per-phase lines a refresh logs (`slowTickMs: 0` logs every refresh). */
 const phases = (logs: readonly string[]) => logs.filter((l) => l.startsWith('slow refresh')).map((l) => l.replace('slow refresh ', ''))
 
-async function mountApp(cli: Cli, storage: Record<string, unknown>, now: () => number = Date.now) {
+async function mountApp(cli: ReturnType<typeof createCli>, storage: Record<string, unknown>, now: () => number = Date.now) {
   let app: { stop(): void } | undefined
   const module = {
     default: (orca: Parameters<typeof start>[0]) => {
@@ -130,7 +133,7 @@ async function mountApp(cli: Cli, storage: Record<string, unknown>, now: () => n
     },
     deactivate: () => {
       app?.stop()
-      ;(cli as { stop?: () => void }).stop?.()
+      cli.stop()
     }
   }
   return mountWorker(module as never, { host: mockHost({ storage: storage as never, results: focusShop }), events: ['agent.status.changed', 'workspace.changed'] })

@@ -1,5 +1,5 @@
 import { execFile, spawn as nodeSpawn } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
@@ -107,7 +107,53 @@ const SSH_FAILED = 255
 type Child = { on(event: 'exit' | 'error', listener: () => void): unknown; kill(): unknown }
 type Spawn = (file: string, args: string[], options: { stdio: 'ignore' }) => Child
 // A socket path is capped near 104 bytes and macOS's tmpdir is long, so the folder sits in /tmp.
-const controlDir = () => mkdtempSync('/tmp/sa-ssh-')
+const ROOT = '/tmp'
+const PREFIX = 'sa-ssh-'
+const controlDir = () => mkdtempSync(join(ROOT, PREFIX))
+/** A master folder with no pid file (a crash between making it and writing the pid) is removed once this old. */
+const ORPHAN_MS = 86_400_000
+
+const pidAlive = (pid: number) => {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (e) {
+    // EPERM: alive, someone else's process.
+    return (e as NodeJS.ErrnoException).code === 'EPERM'
+  }
+}
+const exitMaster = (socket: string) =>
+  new Promise<void>((resolve) => execFile('ssh', ['-O', 'exit', '-o', `ControlPath=${socket}`, 'orphan'], { timeout: 5_000 }, () => resolve()))
+
+/**
+ * Masters a worker left when it was killed hard: each of this user's folders whose worker is gone has every master told to exit and is removed.
+ * A folder whose worker is alive is never touched. Errors are ignored: this only tidies.
+ */
+export async function reapMasters({ root = ROOT, alive = pidAlive, exit = exitMaster, now = Date.now }: { root?: string; alive?: (pid: number) => boolean; exit?: (socket: string) => Promise<void>; now?: () => number } = {}): Promise<void> {
+  let names: string[] = []
+  try {
+    names = readdirSync(root).filter((n) => n.startsWith(PREFIX))
+  } catch {
+    return
+  }
+  const uid = process.getuid?.()
+  await Promise.all(
+    names.map(async (name) => {
+      const dir = join(root, name)
+      try {
+        const stat = statSync(dir)
+        if (!stat.isDirectory() || (uid !== undefined && stat.uid !== uid)) return
+        let pid: number | null = null
+        try {
+          pid = Number(readFileSync(join(dir, 'pid'), 'utf8')) || null
+        } catch {}
+        if (pid ? alive(pid) : now() - stat.mtimeMs < ORPHAN_MS) return
+        await Promise.all(readdirSync(dir).filter((f) => f !== 'pid').map((f) => exit(join(dir, f)).catch(() => {})))
+        rmSync(dir, { recursive: true, force: true })
+      } catch {}
+    })
+  )
+}
 
 /** The CLI the worker uses. `run`, `spawn` and `sshConfig` are injected so tests cover the SSH path without ssh. `stop` ends every master. */
 export function createCli({
@@ -142,6 +188,8 @@ export function createCli({
     if (dir === undefined) {
       try {
         dir = makeDir()
+        // The worker's pid, so a later worker can tell this folder's masters were orphaned by a crash.
+        writeFileSync(join(dir, 'pid'), String(process.pid))
         process.once('exit', stop)
       } catch {
         dir = null
@@ -152,6 +200,8 @@ export function createCli({
     if (!m) masters.set(alias, (m = { path: join(dir, String(masters.size)), child: null, exits: 0, next: 0 }))
     if (!m.child && now() >= m.next) {
       const master = m
+      // A socket a killed master left would stop the new one from binding its path.
+      rmSync(master.path, { force: true })
       const child = spawn('ssh', ['-o', `ControlPath=${master.path}`, ...MASTER_OPTIONS, '--', alias], { stdio: 'ignore' })
       const started = now()
       master.child = child
@@ -180,10 +230,11 @@ export function createCli({
     const command = argv.slice(0, 3).join(' ')
     try {
       alias = await aliasOf(environment)
-      const oneShot = [...SSH_OPTIONS, '--', alias, remoteCommand(argv, cwd)]
+      // ControlMaster=no on every read: a user's `ControlMaster auto` with ControlPersist would fork a master that holds the read's stderr open.
+      const oneShot = [...SSH_OPTIONS, '-o', 'ControlMaster=no', '--', alias, remoteCommand(argv, cwd)]
       const path = socketOf(alias)
       try {
-        return await run(['ssh'], path ? ['-o', `ControlPath=${path}`, '-o', 'ControlMaster=no', ...oneShot] : oneShot)
+        return await run(['ssh'], path ? ['-o', `ControlPath=${path}`, ...oneShot] : oneShot)
       } catch (e) {
         // ssh's own failure, such as a ProxyCommand that died or a session the master refused: one more try on a connection of its own.
         if (!(e instanceof CliError) || e.detail.exit !== SSH_FAILED) throw e

@@ -1,6 +1,6 @@
 import type { OrcaWorkerApi } from 'orca/worker'
 import { start } from './worker/app'
-import { createCli } from './worker/cli'
+import { createCli, reapMasters } from './worker/cli'
 import { removeSkill, syncSkill } from './worker/skill-install'
 
 let app: { stop(): void } | undefined
@@ -8,6 +8,7 @@ let cli: ReturnType<typeof createCli> | undefined
 let skill: { installing: Promise<void>; log(message: string): void } | undefined
 
 export default function activate(orca: OrcaWorkerApi): void {
+  void reapMasters()
   cli = createCli()
   app = start(orca, { cli, now: Date.now })
   // `orca plugin check`, `shot` and dev-watch mount this worker on the real home folder and set this variable.

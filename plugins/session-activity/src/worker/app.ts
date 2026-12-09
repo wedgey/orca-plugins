@@ -160,6 +160,8 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
       if (wait) await settles(settled, wait)
       if (!mine.done)
         void settled.then((r) => {
+          // A newer read for this host replaced it: its answer is older than what is shown.
+          if (m.get(env) !== mine) return
           if (r.status === 'fulfilled') return void (!stopped && refresh())
           // Dropped, or a refresh after the back-off would take this old failure instead of asking the host again.
           m.delete(env)
@@ -317,6 +319,8 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
       const read = await Promise.all(
         runtimes.map(async (env) => {
           if (down(env)) return dropDone(pendingRuns, env), { env, skip: true as const }
+          // A sweep's lists are newer than a read still out: the read below starts from them.
+          if (env && sweptRuns.has(env)) pendingRuns.delete(env)
           if (!env) return readRuntime(env).then((states) => ({ env, states }), (e: unknown) => ({ env, error: e }))
           const r = await envRead(pendingRuns, env, () => within(READ_MS, readRuntime(env)), (e) => lostRuns(env, e))
           return !r ? { env, skip: true as const } : r.status === 'fulfilled' ? { env, states: r.value } : { env, error: r.reason }
@@ -464,7 +468,11 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
         const swept = take(sweptLinks, env)
         let links: WorktreeLinks[] | null = null
         if (down(env)) dropDone(pendingLinks, env)
-        else if (swept) links = swept
+        else if (swept) {
+          // Newer than a read still out, whose answer must not replace it later.
+          if (env) pendingLinks.delete(env)
+          links = swept
+        }
         else if (!env) links = await readLinks(cli).catch((e: unknown) => (lostLinks(env, e), null))
         else {
           const r = await envRead(pendingLinks, env, () => within(READ_MS, readLinks(cliFor(env))), (e) => lostLinks(env, e))
@@ -906,7 +914,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
 
   const where = async (workspaceId: string): Promise<Location> => {
     await loaded
-    const found = located.get(workspaceId) ?? (await locate(cli, workspaceId, undefined, suspect))
+    const found = located.get(workspaceId) ?? (await locate(cli, workspaceId, undefined, down))
     located.set(workspaceId, found)
     lostUntil.delete(workspaceId)
     if (found.environment && !environments.includes(found.environment)) {

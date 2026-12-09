@@ -1,6 +1,12 @@
 import { EventEmitter } from 'node:events'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { assert, test } from 'orca/testing'
-import { CliError, createCli, MASTER_HELD_MS, MASTER_RETRY_MS, remoteCommand, runJson, sshAlias } from './cli'
+import { CliError, createCli, MASTER_HELD_MS, MASTER_RETRY_MS, reapMasters, remoteCommand, runJson, sshAlias } from './cli'
+
+/** A real, empty folder for a test's master sockets. */
+const scratch = () => mkdtempSync(join(tmpdir(), 'sa-test-'))
 
 test('runJson says the folder is missing, not the CLI, when its folder is not on this computer', async () => {
   await assert.rejects(runJson(['gh'], ['--version'], '/no/such/dir'), (e: unknown) => e instanceof CliError && e.code === 'failed' && /\/no\/such\/dir/.test(e.message))
@@ -112,18 +118,20 @@ const control = (args: string[]) => args.find((a) => a.startsWith('ControlPath='
 test('every gh read on one host rides one master that the worker owns, and stop kills it', async () => {
   const { calls, run } = runner(() => ({ ok: 1 }))
   const { spawned, spawn } = masters()
-  const cli = createCli({ run, sshConfig: () => 'Host contexory.devpod\n', spawn, makeDir: () => '/tmp/sa-test' })
+  const dir = scratch()
+  const cli = createCli({ run, sshConfig: () => 'Host contexory.devpod\n', spawn, makeDir: () => dir })
   await Promise.all([cli('gh', ['pr', 'list'], { environment: 'env_dev' }), cli('gh', ['api', 'graphql'], { environment: 'env_dev' })])
   await cli('gh', ['repo', 'view'], { environment: 'env_dev' })
   assert.equal(spawned.length, 1)
   const master = spawned[0].args
-  assert.deepEqual(master.slice(0, 2), ['-o', 'ControlPath=/tmp/sa-test/0'])
+  assert.deepEqual(master.slice(0, 2), ['-o', `ControlPath=${dir}/0`])
+  assert.equal(readFileSync(join(dir, 'pid'), 'utf8'), String(process.pid), 'the folder names the worker that owns it')
   for (const flag of ['-M', '-N', '-T', 'ControlPersist=no', 'BatchMode=yes', 'ServerAliveInterval=15', 'ServerAliveCountMax=3', 'ConnectTimeout=15']) assert.ok(master.includes(flag), flag)
   assert.deepEqual(master.slice(-2), ['--', 'contexory.devpod'])
   const reads = calls.filter((c) => c.files[0] === 'ssh')
   assert.equal(reads.length, 3)
   for (const r of reads) {
-    assert.equal(control(r.args), 'ControlPath=/tmp/sa-test/0')
+    assert.equal(control(r.args), `ControlPath=${dir}/0`)
     assert.ok(r.args.includes('ControlMaster=no'))
     assert.deepEqual(r.args.slice(-2, -1), ['contexory.devpod'])
   }
@@ -141,14 +149,15 @@ test('a host with no folder for a master socket keeps the one-shot ssh', async (
   await cli('gh', ['repo', 'view'], { environment: 'env_dev' })
   assert.equal(spawned.length, 0)
   assert.equal(control(calls.at(-1)!.args), undefined)
-  assert.ok(!calls.at(-1)!.args.includes('ControlMaster=no'))
+  // A user's `ControlMaster auto` with ControlPersist would fork a master that holds the read's stderr open.
+  assert.ok(calls.at(-1)!.args.includes('ControlMaster=no'))
 })
 
 test('a master that exits is started again by the next read once its wait is over, the wait doubling per quick exit and starting over after one that held', async () => {
   let t = 0
   const { run } = runner(() => ({ ok: 1 }))
   const { spawned, spawn } = masters()
-  const cli = createCli({ run, sshConfig: () => '', spawn, now: () => t, makeDir: () => '/tmp/sa-test' })
+  const cli = createCli({ run, sshConfig: () => '', spawn, now: () => t, makeDir: scratch })
   const read = () => cli('gh', ['repo', 'view'], { environment: 'env_dev' })
   await read()
   spawned[0].exit()
@@ -181,7 +190,7 @@ test('a read that ssh itself fails is tried once more on a connection of its own
     return { ok: 1 }
   })
   const { spawn } = masters()
-  const cli = createCli({ run, sshConfig: () => '', spawn, makeDir: () => '/tmp/sa-test' })
+  const cli = createCli({ run, sshConfig: () => '', spawn, makeDir: scratch })
   assert.deepEqual(await cli('gh', ['pr', 'list'], { environment: 'env_dev' }), { ok: 1 })
   const ssh = calls.filter((c) => c.files[0] === 'ssh')
   assert.equal(ssh.length, 2)
@@ -195,7 +204,7 @@ test('a read that ssh itself fails is tried once more on a connection of its own
   const { run: run2, calls: calls2 } = runner(() => {
     throw gh
   })
-  const cli2 = createCli({ run: run2, sshConfig: () => '', spawn, makeDir: () => '/tmp/sa-test' })
+  const cli2 = createCli({ run: run2, sshConfig: () => '', spawn, makeDir: scratch })
   await assert.rejects(cli2('gh', ['api'], { environment: 'env_dev' }))
   assert.equal(calls2.filter((c) => c.files[0] === 'ssh').length, 1)
   cli.stop()
@@ -219,4 +228,54 @@ test('the master socket\'s folder is short enough for a socket path on macOS, an
 
 test('runJson gives a failed process its exit code', async () => {
   await assert.rejects(runJson(['sh'], ['-c', 'echo nope >&2; exit 255']), (e: unknown) => e instanceof CliError && e.detail.exit === 255 && e.message === 'nope')
+})
+
+test('a stale socket left at the master\'s path is removed before the master starts, so the new one can bind it', async () => {
+  const { run } = runner(() => ({ ok: 1 }))
+  const { spawned, spawn } = masters()
+  const dir = scratch()
+  writeFileSync(join(dir, '0'), '')
+  const cli = createCli({ run, sshConfig: () => '', spawn: (file, args) => (assert.ok(!existsSync(join(dir, '0'))), spawn(file, args)), makeDir: () => dir })
+  await cli('gh', ['repo', 'view'], { environment: 'env_dev' })
+  assert.equal(spawned.length, 1)
+  cli.stop()
+})
+
+/** A root holding master folders as a crashed worker leaves them: `pid` names the owner, other files are sockets. */
+function leftovers() {
+  const root = scratch()
+  const folder = (name: string, pid: number | null, sockets: string[]) => {
+    const dir = join(root, name)
+    mkdirSync(dir)
+    if (pid !== null) writeFileSync(join(dir, 'pid'), String(pid))
+    for (const s of sockets) writeFileSync(join(dir, s), '')
+    return dir
+  }
+  return { root, folder }
+}
+
+test('at start, a master folder whose worker died has each master told to exit and is removed; a live worker\'s folder is kept', async () => {
+  const { root, folder } = leftovers()
+  const dead = folder('sa-ssh-dead', 111, ['0', '1'])
+  const live = folder('sa-ssh-live', 222, ['0'])
+  const other = folder('not-ours', 111, ['0'])
+  const exited: string[] = []
+  await reapMasters({ root, alive: (pid) => pid === 222, exit: async (socket) => void exited.push(socket) })
+  assert.deepEqual(exited.sort(), [join(dead, '0'), join(dead, '1')])
+  assert.ok(!existsSync(dead))
+  assert.ok(existsSync(live))
+  assert.ok(existsSync(other), 'only sa-ssh- folders are ours')
+  rmSync(root, { recursive: true, force: true })
+})
+
+test('a master folder with no pid file is removed once it is a day old, and kept while younger; a failing exit is ignored', async () => {
+  const { root, folder } = leftovers()
+  const old = folder('sa-ssh-old', null, ['0'])
+  const young = folder('sa-ssh-young', null, [])
+  const day = Date.now() / 1000 - 2 * 86_400
+  utimesSync(old, day, day)
+  await reapMasters({ root, alive: () => false, exit: () => Promise.reject(new Error('no master')) })
+  assert.ok(!existsSync(old))
+  assert.ok(existsSync(young))
+  rmSync(root, { recursive: true, force: true })
 })

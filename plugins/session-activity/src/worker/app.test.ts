@@ -1878,3 +1878,60 @@ test('a Jira read through an environment that only ran long puts it in no back-o
   assert.ok(!w.logs.some((l) => l.includes('skipped for')))
   await w.deactivate()
 })
+
+test('a list read still out when a sweep reads the host anew never replaces the newer list when it lands', async () => {
+  let t = NOW
+  let lists = 0
+  const { open, after } = gated()
+  const linked = { ok: true, result: { worktrees: [{ ...FOCUSED, path: '/w/shop', projectId: 'github:acme/shop', linkedItems: [jiraLink] }] } }
+  const answers = jiraLinked({}, shopIn('env_s'))
+  const list = answers['orca worktree list'] as unknown as (args: string[]) => unknown
+  const { w } = await mount(
+    {
+      ...answers,
+      // The first read through env_s is slow and older: it links nothing. Every later one links SHOP-40.
+      'orca worktree list': (args: string[]) => (envOf(args) !== 'env_s' ? list(args) : ++lists === 1 ? after(() => noWorktrees)(args) : linked)
+    },
+    { storage: { environments: ['env_s'], epics: { 'GONE-1': { startedAt: '2026-12-06T01:30:00.000Z', startedBy: 'start-epic', environment: 'env_s' } } } },
+    () => t,
+    { softMs: 20 }
+  )
+  // Removing the only epic that tracked env_s leaves it to the sweep, which reads it anew.
+  await w.request('epic.remove', { epicId: 'GONE-1' })
+  t += SWEEP_MS
+  await statusEvent(w)
+  await postedWhen(w, (m) => m.epics.some((e) => e.id === SHOP))
+  open()
+  await new Promise((r) => setTimeout(r, 20))
+  await statusEvent(w)
+  assert.ok(lastPosted(w).epics.some((e) => e.id === SHOP), 'the late, older list did not replace the newer one')
+  await w.deactivate()
+})
+
+test('a host whose back-off has ended is probed when a workspace is located, not skipped until it answers a list', async () => {
+  let t = NOW
+  const answers = jiraLinked({}, shopIn('env_x'))
+  const list = answers['orca worktree list'] as unknown as (args: string[]) => unknown
+  let up = false
+  const { w, cli } = await mount(
+    {
+      ...answers,
+      'orca worktree list': (args: string[]) => (!up && envOf(args) === 'env_x' ? unreachable : list(args)),
+      'orca orchestration run-list': (args: string[]) => (!up && envOf(args) === 'env_x' ? unreachable : noRuns),
+      'orca environment list': { ok: true, result: { environments: [{ id: 'env_x' }] } },
+      'orca worktree show': (args: string[]) => (envOf(args) === 'env_x' ? { ok: true, result: { worktree: { projectId: 'github:acme/shop' } } } : { ok: false, error: { message: 'selector_not_found' } })
+    },
+    { storage: { environments: ['env_x'], epics: startedIn('env_x') } },
+    () => t
+  )
+  assert.ok(w.logs.some((l) => l.includes('env_x') && l.endsWith('skipped for 60 s')))
+  up = true
+  t += BACKOFF_MS
+  const before = cli.calls.length
+  w.host.respond('workspace.readContext', focusOn('repo2::/w/far', '/w/far', 'ssh:far')['workspace.readContext'])
+  w.host.respond('workspace.list', focusOn('repo2::/w/far', '/w/far', 'ssh:far')['workspace.list'])
+  await w.emit('workspace.changed', { context: { workspaceId: 'repo2::/w/far', branch: 'main', displayName: 'repo', terminals: [] } })
+  await statusEvent(w)
+  assert.ok(cli.calls.slice(before).some((c) => c[1] === 'worktree' && c[2] === 'show' && envOf(c) === 'env_x'))
+  await w.deactivate()
+})

@@ -70,7 +70,7 @@ function countEpic(tickets, cap) {
 
 // src/worker/cli.ts
 import { execFile, spawn as nodeSpawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 var CliError = class extends Error {
@@ -146,7 +146,47 @@ var MASTER_RETRY_MS = 5e3;
 var MAX_MASTER_RETRY_MS = 3e5;
 var MASTER_HELD_MS = 6e4;
 var SSH_FAILED = 255;
-var controlDir = () => mkdtempSync("/tmp/sa-ssh-");
+var ROOT = "/tmp";
+var PREFIX = "sa-ssh-";
+var controlDir = () => mkdtempSync(join(ROOT, PREFIX));
+var ORPHAN_MS = 864e5;
+var pidAlive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code === "EPERM";
+  }
+};
+var exitMaster = (socket) => new Promise((resolve) => execFile("ssh", ["-O", "exit", "-o", `ControlPath=${socket}`, "orphan"], { timeout: 5e3 }, () => resolve()));
+async function reapMasters({ root = ROOT, alive = pidAlive, exit = exitMaster, now = Date.now } = {}) {
+  let names = [];
+  try {
+    names = readdirSync(root).filter((n) => n.startsWith(PREFIX));
+  } catch {
+    return;
+  }
+  const uid = process.getuid?.();
+  await Promise.all(
+    names.map(async (name) => {
+      const dir = join(root, name);
+      try {
+        const stat = statSync(dir);
+        if (!stat.isDirectory() || uid !== void 0 && stat.uid !== uid) return;
+        let pid = null;
+        try {
+          pid = Number(readFileSync(join(dir, "pid"), "utf8")) || null;
+        } catch {
+        }
+        if (pid ? alive(pid) : now() - stat.mtimeMs < ORPHAN_MS) return;
+        await Promise.all(readdirSync(dir).filter((f) => f !== "pid").map((f) => exit(join(dir, f)).catch(() => {
+        })));
+        rmSync(dir, { recursive: true, force: true });
+      } catch {
+      }
+    })
+  );
+}
 function createCli({
   run: run2 = runJson,
   sshConfig = readSshConfig,
@@ -177,6 +217,7 @@ function createCli({
     if (dir === void 0) {
       try {
         dir = makeDir();
+        writeFileSync(join(dir, "pid"), String(process.pid));
         process.once("exit", stop);
       } catch {
         dir = null;
@@ -187,6 +228,7 @@ function createCli({
     if (!m) masters.set(alias, m = { path: join(dir, String(masters.size)), child: null, exits: 0, next: 0 });
     if (!m.child && now() >= m.next) {
       const master = m;
+      rmSync(master.path, { force: true });
       const child = spawn("ssh", ["-o", `ControlPath=${master.path}`, ...MASTER_OPTIONS, "--", alias], { stdio: "ignore" });
       const started = now();
       master.child = child;
@@ -213,10 +255,10 @@ function createCli({
     const command = argv.slice(0, 3).join(" ");
     try {
       alias = await aliasOf(environment);
-      const oneShot = [...SSH_OPTIONS, "--", alias, remoteCommand(argv, cwd)];
+      const oneShot = [...SSH_OPTIONS, "-o", "ControlMaster=no", "--", alias, remoteCommand(argv, cwd)];
       const path = socketOf(alias);
       try {
-        return await run2(["ssh"], path ? ["-o", `ControlPath=${path}`, "-o", "ControlMaster=no", ...oneShot] : oneShot);
+        return await run2(["ssh"], path ? ["-o", `ControlPath=${path}`, ...oneShot] : oneShot);
       } catch (e) {
         if (!(e instanceof CliError) || e.detail.exit !== SSH_FAILED) throw e;
         return await run2(["ssh"], oneShot);
@@ -1232,6 +1274,7 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
       if (wait) await settles(settled, wait);
       if (!mine.done)
         void settled.then((r) => {
+          if (m.get(env) !== mine) return;
           if (r.status === "fulfilled") return void (!stopped && refresh());
           m.delete(env);
           lost(r.reason);
@@ -1353,6 +1396,7 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
       const read = await Promise.all(
         runtimes.map(async (env) => {
           if (down(env)) return dropDone(pendingRuns, env), { env, skip: true };
+          if (env && sweptRuns.has(env)) pendingRuns.delete(env);
           if (!env) return readRuntime(env).then((states) => ({ env, states }), (e) => ({ env, error: e }));
           const r = await envRead(pendingRuns, env, () => within(READ_MS, readRuntime(env)), (e) => lostRuns(env, e));
           return !r ? { env, skip: true } : r.status === "fulfilled" ? { env, states: r.value } : { env, error: r.reason };
@@ -1474,8 +1518,10 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
         const swept = take(sweptLinks, env);
         let links2 = null;
         if (down(env)) dropDone(pendingLinks, env);
-        else if (swept) links2 = swept;
-        else if (!env) links2 = await readLinks(cli2).catch((e) => (lostLinks(env, e), null));
+        else if (swept) {
+          if (env) pendingLinks.delete(env);
+          links2 = swept;
+        } else if (!env) links2 = await readLinks(cli2).catch((e) => (lostLinks(env, e), null));
         else {
           const r = await envRead(pendingLinks, env, () => within(READ_MS, readLinks(cliFor(env))), (e) => lostLinks(env, e));
           if (r?.status === "fulfilled") links2 = r.value;
@@ -1851,7 +1897,7 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
   };
   const where = async (workspaceId) => {
     await loaded;
-    const found = located.get(workspaceId) ?? await locate(cli2, workspaceId, void 0, suspect);
+    const found = located.get(workspaceId) ?? await locate(cli2, workspaceId, void 0, down);
     located.set(workspaceId, found);
     lostUntil.delete(workspaceId);
     if (found.environment && !environments.includes(found.environment)) {
@@ -2143,7 +2189,7 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
 
 // src/worker/skill-install.ts
 import { createHash } from "node:crypto";
-import { existsSync as existsSync3, lstatSync, mkdirSync, readdirSync, readFileSync as readFileSync2, realpathSync, renameSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync as existsSync3, lstatSync, mkdirSync, readdirSync as readdirSync2, readFileSync as readFileSync2, realpathSync, renameSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync as writeFileSync2 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
 import { dirname, isAbsolute, join as join2, relative } from "node:path";
 var NAME = "run-epic";
@@ -2187,13 +2233,13 @@ async function syncSkill(host, home, text = SKILL_MD, env = process.env) {
     const current = existsSync3(file) ? readFileSync2(file, "utf8") : null;
     if (current !== text) {
       const stored = await host.storage.get(HASH_KEY);
-      const foreign = current === null ? stored == null && existsSync3(dir) && readdirSync(dir).some((f) => f !== "SKILL.md.tmp" && !f.startsWith(".")) : sha(current) !== stored;
+      const foreign = current === null ? stored == null && existsSync3(dir) && readdirSync2(dir).some((f) => f !== "SKILL.md.tmp" && !f.startsWith(".")) : sha(current) !== stored;
       if (foreign) {
         host.log(`run-epic skill: ${dir} is not the copy this plugin wrote, so it stays as it is`);
         return;
       }
       mkdirSync(dir, { recursive: true });
-      writeFileSync(`${file}.tmp`, text);
+      writeFileSync2(`${file}.tmp`, text);
       renameSync(`${file}.tmp`, file);
     }
     await host.storage.set(HASH_KEY, sha(text));
@@ -2228,7 +2274,7 @@ function removeSkill(host, home, text = SKILL_MD, env = process.env) {
       }
     }
     unlinkSync(file);
-    if (readdirSync(dir).length === 0) rmdirSync(dir);
+    if (readdirSync2(dir).length === 0) rmdirSync(dir);
   } catch (e) {
     host.log(`run-epic skill: ${message2(e)}`);
   }
@@ -2239,6 +2285,7 @@ var app;
 var cli;
 var skill;
 function activate(orca2) {
+  void reapMasters();
   cli = createCli();
   app = start(orca2, { cli, now: Date.now });
   if (!process.env.ORCA_PLUGIN_CHECK_PANELS) skill = { installing: syncSkill(orca2).catch(() => {
