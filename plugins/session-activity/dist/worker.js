@@ -1148,6 +1148,7 @@ var BACKOFF_MS = 6e4;
 var MAX_BACKOFF_MS = 3e5;
 var SOFT_MS = 5e3;
 var UNREACHABLE = /timed out|could not connect/i;
+var CANNOT_CONNECT = /could not connect/i;
 var SWEEP_MS = 5 * 6e4;
 var LINK_RECHECK_MS = 5 * 6e4;
 var PROBE_MS2 = 5e3;
@@ -1213,6 +1214,8 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
     orca2.log(`${what} (${env}): ${message(e)}; skipped for ${ms / 1e3} s`);
     return true;
   };
+  let budgetEnd = 0;
+  const budget = () => Math.max(0, budgetEnd - Date.now());
   const pendingRuns = /* @__PURE__ */ new Map();
   const pendingLinks = /* @__PURE__ */ new Map();
   async function envRead(m, env, read, lost) {
@@ -1225,7 +1228,7 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
         (value) => (mine.done = true, mine.result = { status: "fulfilled", value }),
         (reason) => (mine.done = true, mine.result = { status: "rejected", reason })
       );
-      const wait = suspect(env) ? 0 : softMs;
+      const wait = suspect(env) ? 0 : budget();
       if (wait) await settles(settled, wait);
       if (!mine.done)
         void settled.then((r) => {
@@ -1238,7 +1241,22 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
     m.delete(env);
     return entry.result;
   }
+  const dropDone = (m, env) => {
+    if (env && m.get(env)?.done) m.delete(env);
+  };
   const checking = /* @__PURE__ */ new Map();
+  const repoReads = /* @__PURE__ */ new Map();
+  async function repoRead(env, key, path) {
+    let asked = repoReads.get(key);
+    const out = !!asked;
+    if (!asked) {
+      asked = viaEnv(env, tmFor(env).repoOf(path)).then((repo) => (repo && repoAt.set(key, repo), repo), () => null).finally(() => repoReads.delete(key));
+      repoReads.set(key, asked);
+    }
+    if (!env || await settles(asked, out ? 0 : budget())) return asked;
+    void asked.then((repo) => void (repo && !stopped && refresh()));
+    return null;
+  }
   const trackerReads = /* @__PURE__ */ new Map();
   let focusEnv = null;
   const discovered = /* @__PURE__ */ new Set();
@@ -1258,10 +1276,10 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
     return environments.filter((e) => held.has(e));
   };
   const lineage = /* @__PURE__ */ new Map();
-  const cliFor = (environment) => environment ? (tool, args, options) => (tool === "orca" ? cli2(tool, [...args, "--environment", environment], options) : cli2(tool, args, { ...options, environment })).catch((e) => {
-    failed(environment, e, `${tool} ${args.slice(0, 2).join(" ")}`);
+  const cliFor = (environment) => environment ? (tool, args, options) => tool === "orca" ? cli2(tool, [...args, "--environment", environment], options).catch((e) => {
+    if (CANNOT_CONNECT.test(message(e))) failed(environment, e, `orca ${args.slice(0, 2).join(" ")}`);
     throw e;
-  }) : cli2;
+  }) : cli2(tool, args, { ...options, environment }) : cli2;
   const tmFor = (environment) => environment ? gitHub(cliFor(environment)) : tm;
   const viaEnv = (env, p) => env ? within(READ_MS, p) : p;
   const jiraOf = (reads, env, id) => shared(reads.jira, `${env}|${id}`, () => env ? within(JIRA_MS, jiraEpic(cliFor(env), id)) : jiraEpic(cli2, id));
@@ -1334,7 +1352,7 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
       const runtimes = [null, ...envs];
       const read = await Promise.all(
         runtimes.map(async (env) => {
-          if (down(env)) return { env, skip: true };
+          if (down(env)) return dropDone(pendingRuns, env), { env, skip: true };
           if (!env) return readRuntime(env).then((states) => ({ env, states }), (e) => ({ env, error: e }));
           const r = await envRead(pendingRuns, env, () => within(READ_MS, readRuntime(env)), (e) => lostRuns(env, e));
           return !r ? { env, skip: true } : r.status === "fulfilled" ? { env, states: r.value } : { env, error: r.reason };
@@ -1455,7 +1473,7 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
       [null, ...envs].map(async (env) => {
         const swept = take(sweptLinks, env);
         let links2 = null;
-        if (down(env)) links2 = null;
+        if (down(env)) dropDone(pendingLinks, env);
         else if (swept) links2 = swept;
         else if (!env) links2 = await readLinks(cli2).catch((e) => (lostLinks(env, e), null));
         else {
@@ -1474,7 +1492,8 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
         const parents = /* @__PURE__ */ new Map();
         const epicsAt = /* @__PURE__ */ new Map();
         const check = async (id, isEpic) => {
-          if (!checking.has(id) && due(id, env) && !suspect(env)) {
+          const out = checking.has(id);
+          if (!out && due(id, env) && !suspect(env)) {
             const asked2 = (async () => {
               try {
                 linkCheck.set(id, { epic: await isEpic(), next: now() + LINK_RECHECK_MS });
@@ -1490,13 +1509,12 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
             checking.set(id, asked2);
           }
           const asked = checking.get(id);
-          if (asked && !(env ? await settles(asked, softMs) : (await asked, true))) void asked.then(() => void (!stopped && refresh()));
+          if (asked && !(env ? await settles(asked, out ? 0 : budget()) : (await asked, true))) void asked.then(() => void (!stopped && refresh()));
           if (linkCheck.get(id)?.epic) found.set(id, env);
         };
         await Promise.all(links2.filter(links).map(async (l) => {
           const key = `${env}|${l.path}`;
-          const repo = repoAt.get(key) ?? (l.projectId && tm.repoOfProject(l.projectId) || (suspect(env) ? null : await viaEnv(env, tmFor(env).repoOf(l.path)).catch(() => null)));
-          if (repo) repoAt.set(key, repo);
+          const repo = repoAt.get(key) ?? (l.projectId && tm.repoOfProject(l.projectId) || (suspect(env) ? null : await repoRead(env, key, l.path)));
           for (const j of l.jira) {
             if (j.url) jiraUrls.set(j.key, j.url);
             if (repo) jiraRepos.set(j.key, /* @__PURE__ */ new Set([...jiraRepos.get(j.key) ?? [], repo]));
@@ -1623,6 +1641,7 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
       };
       const locateMs = await timed(() => within(2 * PROBE_MS2, locateFocus()).catch(() => {
       }));
+      budgetEnd = Date.now() + softMs;
       if (forceGh || sweepNext === 0 || now() >= sweepNext) void sweep().catch((e) => orca2.log(`sweep: ${message(e)}`));
       const envs = tracked();
       if (forceGh) for (const env of envs) backoff.delete(env);

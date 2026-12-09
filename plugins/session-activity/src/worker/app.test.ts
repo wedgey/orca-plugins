@@ -1865,3 +1865,16 @@ test('an epic read through a slow environment holds up no refresh, is not starte
   await postedWhen(w, (m) => m.epics.some((e) => e.id === SHOP && e.tickets.length === 3))
   await w.deactivate()
 })
+
+test('a Jira read through an environment that only ran long puts it in no back-off: its lists are asked on the next refresh', async () => {
+  const answers = jiraLinked({}, shopIn('env_x'))
+  const { w, cli } = await mount(
+    { ...answers, 'orca jira issue': throws(new CliError('failed', 'orca timed out')) },
+    { storage: { environments: ['env_x'], epics: startedIn('env_x') } }
+  )
+  const before = listsOf(cli, 'env_x')
+  await statusEvent(w)
+  assert.equal(listsOf(cli, 'env_x'), before + 1)
+  assert.ok(!w.logs.some((l) => l.includes('skipped for')))
+  await w.deactivate()
+})
