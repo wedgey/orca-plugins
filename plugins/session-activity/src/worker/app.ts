@@ -11,7 +11,7 @@ import { gitHub, listPrHeads, readPrs, type PrHead, type TaskManager, type Title
 import { isJiraKey, jiraEpic, parseJiraUrl, prMatches, withPrs } from './jira'
 import { notifier } from './notifications'
 import { homesOf, owned, resolved, type Focus, type Home, type Tree } from './focus'
-import { links as linksAny, locate, within, orca as orcaCli, readAgents, readLinks, readRun, readRuns, readTerminalList, type Location, type OrcaDispatch, type OrcaRunState, type OrcaWorker } from './orca'
+import { links as linksAny, locate, within, orca as orcaCli, readAgents, readLinks, readRun, readRuns, readTerminalList, type Location, type OrcaDispatch, type OrcaRunState, type OrcaWorker, type WorktreeLinks } from './orca'
 import { buildRun, diffRuns, runOfObjective, runPromptFor, withStepStarts, type RunSnapshot, type StoredRun } from './runs'
 import { statusBar } from './status-bar'
 
@@ -24,8 +24,12 @@ const READ_MS = 15_000
 const JIRA_MS = 30_000
 /** A runtime that times out or cannot be reached is skipped this long, doubled per failure up to the max, so it never holds up a refresh. */
 export const BACKOFF_MS = 60_000
-export const MAX_BACKOFF_MS = 600_000
+export const MAX_BACKOFF_MS = 300_000
+/** How long, from when its reads start, a refresh waits for reads through saved environments; a later answer is kept for the refresh it starts. */
+export const SOFT_MS = 5_000
 const UNREACHABLE = /timed out|could not connect/i
+/** Orca's own word that it cannot reach a runtime; a read that only ran long says nothing about the host. */
+const CANNOT_CONNECT = /could not connect/i
 /** How often every saved environment is asked whether it holds a new link or run; a refresh reads only the ones that hold something. */
 export const SWEEP_MS = 5 * 60_000
 /** How often a linked issue that is not an epic is asked again, in case it gains sub-issues. */
@@ -54,9 +58,14 @@ export const promptFor = (url: string, { skill, cap, notes }: { skill: string | 
 type Out<K extends keyof PluginRequests> = Promise<PluginRequests[K]['output']>
 type Session = { sessionId: string; workspaceId: string | null }
 /** `isHere` says whether a folder is on this computer; tests fake it. */
-type Deps = { cli: Cli; now: () => number; tm?: TaskManager; isHere?: (path: string) => boolean }
+type Deps = { cli: Cli; now: () => number; tm?: TaskManager; isHere?: (path: string) => boolean; slowTickMs?: number; softMs?: number }
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
+const delay = (ms: number) => new Promise<void>((r) => (setTimeout(r, ms) as { unref?: () => void }).unref?.())
+/** Whether `p` settles within `ms`; it never rejects. */
+const settles = (p: Promise<unknown>, ms: number) => Promise.race([p.then(() => true, () => true), delay(ms).then(() => false)])
+/** A read that may outlive the refresh that started it; `result` once it settles. */
+type Pending<T> = { done: boolean; result?: PromiseSettledResult<T> }
 
 /** One refresh's tracker reads by environment and target, so the steps that need the same answer share one read. */
 type Reads = { jira: Map<string, Promise<TrackerEpic | null>>; heads: Map<string, Promise<PrHead[]>>; prs: Map<string, Promise<TitledPr[]>> }
@@ -72,7 +81,7 @@ function shared<T>(m: Map<string, Promise<T>>, key: string, read: () => Promise<
   return p
 }
 
-export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere = existsSync }: Deps): { stop(): void } {
+export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere = existsSync, slowTickMs = SLOW_TICK_MS, softMs = SOFT_MS }: Deps): { stop(): void } {
   const iso = () => new Date(now()).toISOString()
   let stored: Record<string, StoredEpic> = {}
   let storedRuns: Record<string, StoredRun> = {}
@@ -110,19 +119,82 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
   let environments: string[] = []
   /** When a lookup that no Orca answered may run again, so a poll does not probe on every tick. */
   const lostUntil = new Map<string, number>()
-  /** A saved environment's back-off per read (`runs|env`, `worktrees|env`): skipped until `until`, keeping its last data and error. */
+  /**
+   * A saved environment's back-off, fed by every read through it: skipped until `until`, keeping its last data and error. Once that passes,
+   * its lists are asked again without holding up a refresh, and its tracker reads and link checks wait until one answers and clears it.
+   */
   const backoff = new Map<string, { until: number; ms: number }>()
-  const skipped = (read: 'runs' | 'worktrees', env: string | null) => !!env && now() < (backoff.get(`${read}|${env}`)?.until ?? 0)
-  const down = (env: string | null) => skipped('runs', env) || skipped('worktrees', env)
-  /** Starts or doubles a back-off when a runtime cannot be reached, logging it once; true when it did. */
-  const failed = (read: 'runs' | 'worktrees', env: string | null, e: unknown): boolean => {
-    const key = `${read}|${env}`
-    const ms = env ? nextBackoff(message(e), backoff.get(key)?.ms) : null
+  const down = (env: string | null | undefined) => !!env && now() < (backoff.get(env)?.until ?? 0)
+  const suspect = (env: string | null | undefined) => !!env && backoff.has(env)
+  /** Starts or doubles a back-off when a runtime cannot be reached, logging it once; true when it is in one. Reads that fail together count once. */
+  const failed = (env: string | null, e: unknown, what: string): boolean => {
+    if (!env) return false
+    if (down(env)) return true
+    const ms = nextBackoff(message(e), backoff.get(env)?.ms)
     if (!ms) return false
-    backoff.set(key, { until: now() + ms, ms })
-    orca.log(`${read === 'runs' ? 'run list' : 'worktree list'} (${env}): ${message(e)}; skipped for ${ms / 1000} s`)
+    backoff.set(env, { until: now() + ms, ms })
+    orca.log(`${what} (${env}): ${message(e)}; skipped for ${ms / 1000} s`)
     return true
   }
+  /** When this refresh stops waiting for environments, on the wall clock: every wait through one shares it. */
+  let budgetEnd = 0
+  const budget = () => Math.max(0, budgetEnd - Date.now())
+  /** Each environment's list read still out after its refresh stopped waiting. */
+  const pendingRuns = new Map<string, Pending<Map<string, OrcaRunState>>>()
+  const pendingLinks = new Map<string, Pending<WorktreeLinks[]>>()
+  /**
+   * An environment's read, waited for until the refresh's budget runs out, or not at all while its back-off is on record. One that misses the wait stays out, one per
+   * environment: an answer is kept for the refresh it starts, a failure goes to `lost` at once. Undefined while it is out.
+   */
+  async function envRead<T>(m: Map<string, Pending<T>>, env: string, read: () => Promise<T>, lost: (e: unknown) => void): Promise<PromiseSettledResult<T> | undefined> {
+    let entry = m.get(env)
+    if (!entry) {
+      const mine: Pending<T> = { done: false }
+      entry = mine
+      m.set(env, mine)
+      const settled = read().then(
+        (value) => ((mine.done = true), (mine.result = { status: 'fulfilled', value })),
+        (reason: unknown) => ((mine.done = true), (mine.result = { status: 'rejected', reason }))
+      )
+      const wait = suspect(env) ? 0 : budget()
+      if (wait) await settles(settled, wait)
+      if (!mine.done)
+        void settled.then((r) => {
+          // A newer read for this host replaced it: its answer is older than what is shown.
+          if (m.get(env) !== mine) return
+          if (r.status === 'fulfilled') return void (!stopped && refresh())
+          // Dropped, or a refresh after the back-off would take this old failure instead of asking the host again.
+          m.delete(env)
+          lost(r.reason)
+        })
+    }
+    if (!entry.done) return undefined
+    m.delete(env)
+    return entry.result
+  }
+  /** An answer parked before a back-off is not taken after it as news of the host. */
+  const dropDone = (m: Map<string, Pending<unknown>>, env: string | null) => {
+    if (env && m.get(env)?.done) m.delete(env)
+  }
+  /** Link checks still out, by link id, so a refresh never starts a second one. */
+  const checking = new Map<string, Promise<void>>()
+  /** Repo lookups by `env|path` still out; one through an environment that misses the budget is learnt by a later refresh. */
+  const repoReads = new Map<string, Promise<string | null>>()
+  async function repoRead(env: string | null, key: string, path: string): Promise<string | null> {
+    let asked = repoReads.get(key)
+    const out = !!asked
+    if (!asked) {
+      asked = viaEnv(env, tmFor(env).repoOf(path))
+        .then((repo) => (repo && repoAt.set(key, repo), repo), () => null)
+        .finally(() => repoReads.delete(key))
+      repoReads.set(key, asked)
+    }
+    if (!env || (await settles(asked, out ? 0 : budget()))) return asked
+    void asked.then((repo) => void (repo && !stopped && refresh()))
+    return null
+  }
+  /** Epic and issue reads through an environment still out, by `ghKey`. */
+  const trackerReads = new Map<string, Promise<void>>()
   /** The focused workspace's environment, null for this computer's; read at once, like the ones that hold an epic or run. */
   let focusEnv: string | null = null
   /** Environments a sweep found holding a link or run; read by the next refresh, which then tracks what they hold. */
@@ -147,8 +219,17 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
   }
   /** `env|runId` to the epic whose linking worktree (`path`) the run's lane worktrees were made from. Kept while a runtime is down or that worktree still may link an epic. */
   const lineage = new Map<string, { epic: string; path: string }>()
+  /** Any orca read through an environment that Orca says cannot connect puts it in back-off; a slow Jira or gh read does not. */
   const cliFor = (environment: string | null | undefined): Cli =>
-    environment ? (tool, args, options) => (tool === 'orca' ? cli(tool, [...args, '--environment', environment], options) : cli(tool, args, { ...options, environment })) : cli
+    environment
+      ? (tool, args, options) =>
+          tool === 'orca'
+            ? cli(tool, [...args, '--environment', environment], options).catch((e: unknown) => {
+                if (CANNOT_CONNECT.test(message(e))) failed(environment, e, `orca ${args.slice(0, 2).join(' ')}`)
+                throw e
+              })
+            : cli(tool, args, { ...options, environment })
+      : cli
   const tmFor = (environment: string | null | undefined): TaskManager => (environment ? gitHub(cliFor(environment)) : tm)
   const viaEnv = <T>(env: string | null, p: Promise<T>) => (env ? within(READ_MS, p) : p)
   const jiraOf = (reads: Reads, env: string | null, id: string) =>
@@ -236,11 +317,14 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     try {
       const runtimes = [null, ...envs]
       const read = await Promise.all(
-        runtimes.map((env) =>
-          skipped('runs', env)
-            ? { env, skip: true as const }
-            : (env ? within(READ_MS, readRuntime(env)) : readRuntime(env)).then((states) => ({ env, states }), (e: unknown) => ({ env, error: e }))
-        )
+        runtimes.map(async (env) => {
+          if (down(env)) return dropDone(pendingRuns, env), { env, skip: true as const }
+          // A sweep's lists are newer than a read still out: the read below starts from them.
+          if (env && sweptRuns.has(env)) pendingRuns.delete(env)
+          if (!env) return readRuntime(env).then((states) => ({ env, states }), (e: unknown) => ({ env, error: e }))
+          const r = await envRead(pendingRuns, env, () => within(READ_MS, readRuntime(env)), (e) => lostRuns(env, e))
+          return !r ? { env, skip: true as const } : r.status === 'fulfilled' ? { env, states: r.value } : { env, error: r.reason }
+        })
       )
       const newest = new Map<string, OrcaRunState>()
       const keep = (id: string, state: OrcaRunState) => {
@@ -250,15 +334,12 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
         if ('states' in r) {
           for (const [id, state] of r.states) keep(id, state)
           orcaErrors.delete(r.env)
-          backoff.delete(`runs|${r.env}`)
+          if (r.env) backoff.delete(r.env)
           ok.add(`runs|${r.env}`)
         } else {
           // A runtime that fails keeps its last runs, so its epics do not lose their lanes while it is down.
           for (const [id, state] of runs) if ((state.environment ?? null) === r.env) keep(id, state)
-          if ('error' in r) {
-            orcaErrors.set(r.env, { source: 'orca', message: message(r.error) })
-            failed('runs', r.env, r.error)
-          }
+          if ('error' in r) lostRuns(r.env, r.error)
         }
       }
       // A runtime this refresh does not read keeps its runs.
@@ -268,6 +349,15 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     } catch (e) {
       orcaErrors.set(null, { source: 'orca', message: message(e) })
     }
+  }
+
+  const lostLinks = (env: string | null, e: unknown) => {
+    if (!failed(env, e, 'worktree list') && linkErrors.get(env) !== message(e)) orca.log(`worktree list${env ? ` (${env})` : ''}: ${message(e)}`)
+    linkErrors.set(env, message(e))
+  }
+  const lostRuns = (env: string | null, e: unknown) => {
+    orcaErrors.set(env, { source: 'orca', message: message(e) })
+    failed(env, e, 'run list')
   }
 
   /** One Orca runtime's runs, each epic's, issue's and task's newest, tagged with the runtime. */
@@ -323,14 +413,14 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
           const c = cliFor(env)
           const answered = new Set<string>()
           const read = <T>(what: 'runs' | 'worktrees', p: () => Promise<T[]>): Promise<T[]> =>
-            skipped(what, env)
+            down(env)
               ? Promise.resolve([])
               : within(READ_MS, p()).then(
-                  (x) => (backoff.delete(`${what}|${env}`), answered.add(what), x),
-                  (e: unknown) => (failed(what, env, e), [])
+                  (x) => (backoff.delete(env), answered.add(what), x),
+                  (e: unknown) => (failed(env, e, what === 'runs' ? 'run list' : 'worktree list'), [])
                 )
           // Beside the run list, so the refresh a find starts has all its first reads.
-          const terminals = skipped('runs', env) ? null : within(READ_MS, readTerminalList(c))
+          const terminals = down(env) ? null : within(READ_MS, readTerminalList(c))
           terminals?.catch(() => {})
           const [links, all] = await Promise.all([read('worktrees', () => readLinks(c)), read('runs', () => readRuns(c))])
           // A worktree that links a known plain issue holds nothing to show, or the host would be read on every refresh.
@@ -376,45 +466,58 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     await Promise.all(
       [null, ...envs].map(async (env) => {
         const swept = take(sweptLinks, env)
-        const links = skipped('worktrees', env)
-          ? null
-          : swept ?? await (env ? within(READ_MS, readLinks(cliFor(env))) : readLinks(cli)).catch((e: unknown) => {
-              if (!failed('worktrees', env, e) && linkErrors.get(env) !== message(e)) orca.log(`worktree list${env ? ` (${env})` : ''}: ${message(e)}`)
-              linkErrors.set(env, message(e))
-              return null
-            })
+        let links: WorktreeLinks[] | null = null
+        if (down(env)) dropDone(pendingLinks, env)
+        else if (swept) {
+          // Newer than a read still out, whose answer must not replace it later.
+          if (env) pendingLinks.delete(env)
+          links = swept
+        }
+        else if (!env) links = await readLinks(cli).catch((e: unknown) => (lostLinks(env, e), null))
+        else {
+          const r = await envRead(pendingLinks, env, () => within(READ_MS, readLinks(cliFor(env))), (e) => lostLinks(env, e))
+          if (r?.status === 'fulfilled') links = r.value
+          else if (r) lostLinks(env, r.reason)
+        }
         if (!links) {
           // A runtime that fails keeps its links, so its epics do not drop out while it is down.
           for (const [id, e] of linked) if (e === env) found.set(id, env)
           return
         }
         linkErrors.delete(env)
-        backoff.delete(`worktrees|${env}`)
+        if (env) backoff.delete(env)
         ok.add(`worktrees|${env}`)
         held.set(env, false)
         /** Each linking worktree's path, true when it may still link an epic. */
         const parents = new Map<string, boolean>()
         const epicsAt = new Map<string, string[]>()
-        /** Asks once per due check whether a link is an epic. */
+        /** Asks once per due check whether a link is an epic, never through a runtime in back-off; one through an environment that misses the budget lands in a later refresh. */
         const check = async (id: string, isEpic: () => Promise<boolean>) => {
-          if (due(id, env)) {
-            try {
-              linkCheck.set(id, { epic: await isEpic(), next: now() + LINK_RECHECK_MS })
-            } catch (e) {
-              if (e instanceof CliError && e.code === 'rate_limited') {
-                ghDelay = nextDelay(ghDelay, true)
-                ghNext = now() + ghDelay
+          // A check an earlier refresh left out is not waited for again.
+          const out = checking.has(id)
+          if (!out && due(id, env) && !suspect(env)) {
+            const asked = (async () => {
+              try {
+                linkCheck.set(id, { epic: await isEpic(), next: now() + LINK_RECHECK_MS })
+              } catch (e) {
+                if (e instanceof CliError && e.code === 'rate_limited') {
+                  ghDelay = nextDelay(ghDelay, true)
+                  ghNext = now() + ghDelay
+                }
+                if (linkCheck.get(id)?.error !== message(e)) orca.log(`linked ${id}: ${message(e)}`)
+                linkCheck.set(id, { epic: false, next: now() + Math.max(ghDelay, LINK_RECHECK_MS), error: message(e) })
               }
-              if (linkCheck.get(id)?.error !== message(e)) orca.log(`linked ${id}: ${message(e)}`)
-              linkCheck.set(id, { epic: false, next: now() + Math.max(ghDelay, LINK_RECHECK_MS), error: message(e) })
-            }
+            })().finally(() => checking.delete(id))
+            checking.set(id, asked)
           }
+          const asked = checking.get(id)
+          if (asked && !(env ? await settles(asked, out ? 0 : budget()) : (await asked, true))) void asked.then(() => void (!stopped && refresh()))
           if (linkCheck.get(id)?.epic) found.set(id, env)
         }
-        for (const l of links.filter(linksAny)) {
+        // Side by side: one link's slow check must not hold up the next's.
+        await Promise.all(links.filter(linksAny).map(async (l) => {
           const key = `${env}|${l.path}`
-          const repo = repoAt.get(key) ?? ((l.projectId && tm.repoOfProject(l.projectId)) || (await viaEnv(env, tmFor(env).repoOf(l.path)).catch(() => null)))
-          if (repo) repoAt.set(key, repo)
+          const repo = repoAt.get(key) ?? ((l.projectId && tm.repoOfProject(l.projectId)) || (suspect(env) ? null : await repoRead(env, key, l.path)))
           // A Jira epic shows without a repo too, with no PRs; it is only checked here and read in full by readGitHub.
           for (const j of l.jira) {
             if (j.url) jiraUrls.set(j.key, j.url)
@@ -442,7 +545,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
             tied ||= lineage.get(`${env}|${run}`)?.epic !== epic
             lineage.set(`${env}|${run}`, { epic: epic!, path: l.path })
           }
-        }
+        }))
         trees.set(env, links.map((l) => ({ id: l.id, path: l.path, parent: l.parent, run: l.run, made: l.runs, epics: epicsAt.get(l.path), identity: l.identity, instanceId: l.instanceId, address: l.address })))
         for (const [key, { path }] of lineage) {
           if (key.startsWith(`${env}|`) && !parents.get(path)) {
@@ -468,9 +571,9 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
   /** Starts the Jira reads this refresh will make, as the last refresh left them, so they need not wait for the runs and links. */
   function readEarly(reads: Reads, force: boolean) {
     for (const id of new Set([...linked.keys(), ...runs.keys(), ...Object.keys(stored)])) {
-      if (!isJiraKey(id) || !visible(id) || !ghDue(id, false, force)) continue
+      if (!isJiraKey(id) || !visible(id) || !ghDue(id, false, force) || trackerReads.has(id)) continue
       const env = envFor(id, false)
-      if (down(env)) continue
+      if (suspect(env)) continue
       void jiraOf(reads, env, id)
       for (const repo of jiraRepos.get(id) ?? []) void headsOf(reads, env, repo)
       for (const p of prsSeen.get(id) ?? []) if (p.env === env) void prsOf(reads, env, p.repo, p.heads)
@@ -479,27 +582,44 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
 
   async function readGitHub(items: { id: string; issue: boolean }[], all: boolean, reads: Reads) {
     const t = now()
-    // A runtime in back-off is not asked: its epics keep their last read and error.
-    items = items.filter(({ id, issue }) => ghDue(id, issue, all) && !down(envFor(id, issue)))
+    // A runtime in back-off is not asked: its epics keep their last read and error. Nor is a read still out from an earlier refresh.
+    items = items.filter(({ id, issue }) => !trackerReads.has(ghKey(id, issue)) && ghDue(id, issue, all) && !suspect(envFor(id, issue)))
     if (!items.length) return
     let rateLimited = false
+    let over = false
     await Promise.all(
       items.map(async ({ id, issue }) => {
-        try {
-          const env = envFor(id, issue)
-          const read = <T>(p: (t: TaskManager) => Promise<T>) => (env ? within(READ_MS, p(tmFor(env))) : p(tm))
-          if (issue) issues.set(id, { issue: await read((t) => t.issue(id)), at: iso() })
-          else if (isJiraKey(id)) trackers.set(id, { epic: await readJira(id, env, reads), at: iso() })
-          else trackers.set(id, { epic: await read((t) => t.epic(id)), at: iso() })
-          ghErrors.delete(ghKey(id, issue))
-        } catch (e) {
-          rateLimited ||= e instanceof CliError && e.code === 'rate_limited'
-          const source = (e as { source?: 'jira' }).source ?? 'github'
-          if (isJiraKey(id) && ghErrors.get(id)?.message !== message(e)) orca.log(`jira ${id}: ${message(e)}`)
-          ghErrors.set(ghKey(id, issue), { source, message: message(e) })
-        }
+        const env = envFor(id, issue)
+        const key = ghKey(id, issue)
+        const done = (async () => {
+          try {
+            const read = <T>(p: (t: TaskManager) => Promise<T>) => (env ? within(READ_MS, p(tmFor(env))) : p(tm))
+            if (issue) issues.set(id, { issue: await read((t) => t.issue(id)), at: iso() })
+            else if (isJiraKey(id)) trackers.set(id, { epic: await readJira(id, env, reads), at: iso() })
+            else trackers.set(id, { epic: await read((t) => t.epic(id)), at: iso() })
+            ghErrors.delete(key)
+          } catch (e) {
+            const limited = e instanceof CliError && e.code === 'rate_limited'
+            rateLimited ||= limited
+            // A late read's rate limit still slows the next round.
+            if (limited && over) {
+              ghDelay = nextDelay(ghDelay, true)
+              ghNext = now() + ghDelay
+            }
+            const source = (e as { source?: 'jira' }).source ?? 'github'
+            const command = e instanceof CliError && e.detail.command
+            if (isJiraKey(id) && ghErrors.get(id)?.message !== message(e)) orca.log(`jira ${id}${command ? ` (${command})` : ''}: ${message(e)}`)
+            ghErrors.set(key, { source, message: message(e) })
+          }
+        })().finally(() => trackerReads.delete(key))
+        trackerReads.set(key, done)
+        // Through an environment, a read that misses its wait is posted by the refresh its answer starts. It waits on its own: the epic's data is what
+        // the refresh is for, and the lists' budget is mostly spent by now. One whose lists are still out gets no wait.
+        if (!env) await done
+        else if (!(await settles(done, pendingRuns.has(env) || pendingLinks.has(env) ? 0 : softMs))) void done.then(() => void (!stopped && refresh()))
       })
     )
+    over = true
     if (all || t >= ghNext || rateLimited) {
       ghDelay = nextDelay(ghDelay, rateLimited)
       ghNext = t + ghDelay
@@ -547,12 +667,13 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
       }
       // First: it can add the environment both reads below go through.
       const locateMs = await timed(() => within(2 * PROBE_MS, locateFocus()).catch(() => {}))
+      budgetEnd = Date.now() + softMs
       // Independent: the links never read the runs.
       // Every refresh reads only the tracked environments; the first, a forced one and a due one start the sweep of the others beside it.
       if (forceGh || sweepNext === 0 || now() >= sweepNext) void sweep().catch((e) => orca.log(`sweep: ${message(e)}`))
       const envs = tracked()
       // After readEarly, whose Jira reads would go through a host that is still down: a forced refresh asks every tracked host again.
-      if (forceGh) for (const env of envs) for (const read of ['runs', 'worktrees']) backoff.delete(`${read}|${env}`)
+      if (forceGh) for (const env of envs) backoff.delete(env)
       let tied = false
       const ok = new Set<string>()
       let [orcaMs, linksMs] = await Promise.all([
@@ -572,7 +693,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
       const isIssue = (id: string) => (runs.get(id)?.kind ?? (id.startsWith('task:') ? 'task' : 'issue')) === 'issue'
       const ghMs = await timed(() => readGitHub([...ids.map((id) => ({ id, issue: false })), ...runIds.filter(isIssue).map((id) => ({ id, issue: true }))], forceGh, reads))
       const total = now() - began
-      if (total > SLOW_TICK_MS) orca.log(`slow refresh ${total} ms: orca ${locateMs + orcaMs} ms, links ${linksMs} ms, github/jira ${ghMs} ms`)
+      if (total > slowTickMs) orca.log(`slow refresh ${total} ms: orca ${locateMs + orcaMs} ms, links ${linksMs} ms, github/jira ${ghMs} ms`)
       const cap = await laneCap()
       const sessionKeys = new Set(Object.keys(sessions))
       const epicRun = (id: string) => (runs.get(id)?.kind ? null : (runs.get(id) ?? null))
@@ -793,7 +914,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
 
   const where = async (workspaceId: string): Promise<Location> => {
     await loaded
-    const found = located.get(workspaceId) ?? (await locate(cli, workspaceId))
+    const found = located.get(workspaceId) ?? (await locate(cli, workspaceId, undefined, down))
     located.set(workspaceId, found)
     lostUntil.delete(workspaceId)
     if (found.environment && !environments.includes(found.environment)) {
