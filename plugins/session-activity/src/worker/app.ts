@@ -752,12 +752,15 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
   })
 
   /** The focused workspace's context id (Orca CLI lookups), list row id (launches), folder and host; throws a host error, answers null when none is focused. */
-  const focused = async (): Promise<{ workspaceId: string; rowId: string; path: string | null; hostId?: string | null } | null> => {
+  const focused = async (): Promise<{ workspaceId: string; rowId: string; path: string | null; hostId?: string | null; remote?: boolean } | null> => {
     const ctx = await orca.host.call('workspace.readContext', {})
     if (!ctx?.workspaceId) return null
     const { workspaces } = await orca.host.call('workspace.list', {})
     // `identity:wt2:<host>:<instance>` or `identity:<host>/…` names its host; a same-named row on another host is another computer's checkout.
-    const host = (/^identity:wt2:(.+):[^:]+$/.exec(ctx.workspaceId) ?? /^identity:([^/]+)\//.exec(ctx.workspaceId))?.[1] ?? null
+    // An SSH host calls itself `local`, which names no host here: a `local` row with that name is this computer's own clone.
+    const parsed = (/^identity:wt2:(.+):[^:]+$/.exec(ctx.workspaceId) ?? /^identity:([^/]+)\//.exec(ctx.workspaceId))?.[1] ?? null
+    const host = parsed === 'local' ? null : parsed
+    const identity = ctx.workspaceId.startsWith('identity:')
     const byId = workspaces.find((w) => w.id === ctx.workspaceId)
     const named = workspaces.filter((w) => w.branch === ctx.branch && w.name === ctx.displayName)
     const byName = named.find((w) => !host || w.hostId === host)
@@ -765,12 +768,14 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     const row = byId ?? byName ?? (host ? named.find((w) => !w.hostId) : undefined)
     // Without a host to tie it to, a name match is not trusted with the launch.
     const rowId = (byId ?? (host ? byName : undefined))?.id ?? ctx.workspaceId
-    return { workspaceId: ctx.workspaceId, rowId, path: row?.path ?? ctx.workspaceId.split('::')[1] ?? null, hostId: row?.hostId }
+    // An identity's own worktree row knows its folder better than a name match.
+    const known = identity && !byId ? resolved({ workspaceId: ctx.workspaceId, rowId, path: null }, trees).path : null
+    return { workspaceId: ctx.workspaceId, rowId, path: known ?? row?.path ?? ctx.workspaceId.split('::')[1] ?? null, hostId: row?.hostId, remote: identity && !byId }
   }
 
-  // Orca leaves hostId null when a worktree row records no host, SSH ones included, so the folder decides.
-  const onThisComputer = (ws: { path: string | null; hostId?: string | null }) =>
-    (!ws.hostId || ws.hostId === 'local') && !!ws.path && isHere(ws.path)
+  // Orca leaves hostId null when a worktree row records no host, SSH ones included, so the folder decides; an `identity:` workspace that only a name match found is never here.
+  const onThisComputer = (ws: { path: string | null; hostId?: string | null; remote?: boolean }) =>
+    !ws.remote && (!ws.hostId || ws.hostId === 'local') && !!ws.path && isHere(ws.path)
 
   /** `owner/repo` of the workspace, or null when it is not a GitHub repo. A workspace on another computer has no folder here, so Orca names its repo. */
   const repoHere = async (ws: { workspaceId: string; path: string | null; hostId?: string | null }): Promise<string | null> => {

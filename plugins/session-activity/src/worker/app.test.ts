@@ -1603,6 +1603,30 @@ test('an identity: workspace whose list row records no host still takes its fold
   await w.deactivate()
 })
 
+/** The host's own name for the SSH workspace, beside this computer's own clone with the same name and branch. */
+const LOCAL_IDENTITY = `identity:wt2:local:${UUID}`
+const besideClone = {
+  'workspace.readContext': { workspaceId: LOCAL_IDENTITY, branch: 'main', displayName: 'app', terminals: [] },
+  'workspace.list': { workspaces: [{ id: 'wt_clone', kind: 'worktree', name: 'app', path: '/repo/app', branch: 'main', hostId: 'local' }], truncated: false }
+}
+
+test('epic.start never launches an identity:wt2:local: workspace in this computer\'s same-name clone', async () => {
+  const { w } = await mount(onSsh('github:acme/app'), { results: besideClone })
+  await w.request('epic.start', { epicId: EPIC_URL })
+  assert.deepEqual(w.host.callsOf('agent.launch').map((p) => (p as { workspaceId: string }).workspaceId), [LOCAL_IDENTITY])
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
+test('an identity: workspace beside a same-name clone here shows the SSH workspace\'s run, and is still looked up', async () => {
+  const { w, cli } = await mount(atIdentity(runIn('env_dev'), identityRow()), { storage: { environments: ['env_dev'] }, results: besideClone })
+  const shown = await postedWhen(w, (m) => m.epics.some((e) => e.id === EPIC))
+  assert.equal(ticketOf(shown).state, 'Needs you')
+  assert.ok(cli.calls.some((c) => c[1] === 'worktree' && c[2] === 'show' && c.includes(LOCAL_IDENTITY)))
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
 test('an identity: workspace whose instance id no row has shows nothing', async () => {
   const answers = atIdentity(runIn('env_dev'), identityRow({ identity: { key: 'wt2:local:other' }, instanceId: 'other', address: null }))
   const { w, cli } = await mount(answers, { storage: { environments: ['env_dev'] }, results: identityFocus })

@@ -955,7 +955,7 @@ function resolved(f, trees) {
   if (f.env !== void 0 && f.path) return f;
   for (const [env, rows] of trees) {
     const row = rows.find((r) => sameIdentity(f.workspaceId, r));
-    if (row) return { ...f, path: f.path ?? row.path, env: f.env === void 0 ? env : f.env };
+    if (row) return f.env === void 0 ? { ...f, path: row.path, env } : { ...f, path: f.path ?? row.path };
   }
   return f;
 }
@@ -1682,15 +1682,18 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
     const ctx = await orca2.host.call("workspace.readContext", {});
     if (!ctx?.workspaceId) return null;
     const { workspaces } = await orca2.host.call("workspace.list", {});
-    const host = (/^identity:wt2:(.+):[^:]+$/.exec(ctx.workspaceId) ?? /^identity:([^/]+)\//.exec(ctx.workspaceId))?.[1] ?? null;
+    const parsed = (/^identity:wt2:(.+):[^:]+$/.exec(ctx.workspaceId) ?? /^identity:([^/]+)\//.exec(ctx.workspaceId))?.[1] ?? null;
+    const host = parsed === "local" ? null : parsed;
+    const identity = ctx.workspaceId.startsWith("identity:");
     const byId = workspaces.find((w) => w.id === ctx.workspaceId);
     const named = workspaces.filter((w) => w.branch === ctx.branch && w.name === ctx.displayName);
     const byName = named.find((w) => !host || w.hostId === host);
     const row = byId ?? byName ?? (host ? named.find((w) => !w.hostId) : void 0);
     const rowId = (byId ?? (host ? byName : void 0))?.id ?? ctx.workspaceId;
-    return { workspaceId: ctx.workspaceId, rowId, path: row?.path ?? ctx.workspaceId.split("::")[1] ?? null, hostId: row?.hostId };
+    const known = identity && !byId ? resolved({ workspaceId: ctx.workspaceId, rowId, path: null }, trees).path : null;
+    return { workspaceId: ctx.workspaceId, rowId, path: known ?? row?.path ?? ctx.workspaceId.split("::")[1] ?? null, hostId: row?.hostId, remote: identity && !byId };
   };
-  const onThisComputer = (ws) => (!ws.hostId || ws.hostId === "local") && !!ws.path && isHere(ws.path);
+  const onThisComputer = (ws) => !ws.remote && (!ws.hostId || ws.hostId === "local") && !!ws.path && isHere(ws.path);
   const repoHere = async (ws) => {
     if (!onThisComputer(ws)) {
       const { projectId, environment } = await where(ws.workspaceId).catch((e) => {

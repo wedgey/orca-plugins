@@ -38,12 +38,12 @@ export const sameIdentity = (workspaceId: string, row: Tree): boolean =>
     (!!row.address && workspaceId === row.address) ||
     (!!row.instanceId && workspaceId.slice(workspaceId.lastIndexOf(':') + 1) === row.instanceId))
 
-/** The focus with the folder and environment of the worktree row its `identity:` id names, where it has none yet; an environment from a lookup is kept. */
+/** The focus with the environment of the worktree row its `identity:` id names, and that row's folder, where it has none yet; an environment from a lookup is kept, with its folder. */
 export function resolved(f: Focus, trees: ReadonlyMap<string | null, Tree[]>): Focus {
   if (f.env !== undefined && f.path) return f
   for (const [env, rows] of trees) {
     const row = rows.find((r) => sameIdentity(f.workspaceId, r))
-    if (row) return { ...f, path: f.path ?? row.path, env: f.env === undefined ? env : f.env }
+    if (row) return f.env === undefined ? { ...f, path: row.path, env } : { ...f, path: f.path ?? row.path }
   }
   return f
 }
