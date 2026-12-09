@@ -63,9 +63,26 @@ export function reviewState(pr: TrackerPr): LaneState {
 export const currentAsks = (run: OrcaRunState, worker: OrcaWorker) =>
   run.asks.filter((a) => a.dispatchId === worker.dispatchId).sort((a, b) => b.at.localeCompare(a.at))
 
+/**
+ * How long after an approval's `created_at` (whole seconds) its lane's agent may still enter the wait it raised.
+ * Terminal output is no signal here: a TUI at a permission prompt keeps `lastOutputAt` at the read time (docs/spike.md, Stuck).
+ */
+export const APPROVAL_SLACK_MS = 10_000
+
+/** The lane's agent left the wait an approval raised: it works again, or it entered a later state. No agent record keeps the approval. */
+const pastApproval = (run: OrcaRunState, worker: OrcaWorker, at: string): boolean => {
+  const pane = run.dispatches[worker.dispatchId]?.paneKey
+  const agent = pane ? run.agents?.[pane] : undefined
+  if (!agent) return false
+  // A missing `updatedAt` reads as 0, so a waiting agent with no entry time keeps the approval.
+  return (agent.state !== 'waiting' && agent.state !== 'blocked') || (agent.updatedAt ?? 0) > Date.parse(at) + APPROVAL_SLACK_MS
+}
+
 export function questionOf(run: OrcaRunState, worker: OrcaWorker): Question | null {
   const mine = currentAsks(run, worker)
-  if (worker.attention.includes('input')) {
+  // A live coordinator answers its lanes' questions; the owner is asked only once it is gone.
+  const coordinatorLive = !!run.run.coordinator && run.run.coordinator in run.terminals
+  if (!coordinatorLive && worker.attention.includes('input')) {
     const q = mine.find((a) => a.kind === 'question')
     if (q) return { text: q.text, askedAt: q.at, replySupported: run.run.coordinator !== null }
   }
@@ -73,7 +90,7 @@ export function questionOf(run: OrcaRunState, worker: OrcaWorker): Question | nu
   for (const a of mine) {
     if (a.kind !== 'approval' || seen.has(a.approvalId)) continue
     seen.add(a.approvalId)
-    if (a.open) return { text: a.text, askedAt: a.at, replySupported: false }
+    if (a.open && worker.live && !pastApproval(run, worker, a.at)) return { text: a.text, askedAt: a.at, replySupported: false }
   }
   return null
 }

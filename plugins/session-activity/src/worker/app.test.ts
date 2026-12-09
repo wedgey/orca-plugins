@@ -2,15 +2,18 @@ import { readFileSync } from 'node:fs'
 import { assert, hostError, mockHost, mountWorker, test } from 'orca/testing'
 import type { Model } from '../model/types'
 import { BACKOFF_MS, GITHUB_MS, MAX_BACKOFF_MS, MAX_POLL_MS, nextBackoff, nextDelay, promptFor, start, SWEEP_MS } from './app'
+import { APPROVAL_SLACK_MS } from './build'
 import { CliError } from './cli'
 import { CONTRACT } from './contract-copy'
-import { fakeCli, fixture } from './fixtures'
+import { fakeCli, fixture, terminalsWithout } from './fixtures'
 
 const EPIC_URL = 'https://github.com/acme/app/issues/99'
 const EPIC = 'acme/app#99'
 const TICKET = 'acme/app#1'
 const LANE = 'term_dde4f306-6374-44b0-b9cb-364188d9ae9d'
 const COORDINATOR = 'term_3ffa7f47-a901-41d4-b024-931b3e2b03af'
+/** A live coordinator answers its lanes' questions; the recorded question is the owner's once it is gone. */
+const ORPHANED = (): Record<string, unknown> => ({ 'orca terminal list': terminalsWithout(COORDINATOR) })
 const PANE = '9af2319b-237c-4ee8-a2f0-c76aa4f05283:c351512b-95f2-4eaf-97a9-4c9c2cfd2efc'
 const NOW = 1796521135408 + 60_000
 const OPEN_EPICS = 'gh api graphql -f query=query($owner: String!, $repo: String!) {'
@@ -79,11 +82,11 @@ test('the prompt is the skill, the contract, the epic, the cap and the notes, in
   assert.ok(!promptFor(EPIC_URL, { skill: null, cap: 3 }).includes('Load skill'))
 })
 
-test('epics.get: a run linked to the epic shows its asking lane as Needs you, and posts the model', async () => {
-  const { w, model } = await mount()
+test('epics.get: a run linked to the epic shows its asking lane as Needs you once its orchestrator is gone, and posts the model', async () => {
+  const { w, model } = await mount({ ...recorded(), ...ORPHANED() })
   const epic = model.epics.find((e) => e.id === EPIC)!
   assert.equal(epic.startedBy, 'prompt')
-  assert.equal(epic.hasOrchestrator, true)
+  assert.equal(epic.hasOrchestrator, false)
   assert.equal(epic.readError, null)
   const t = ticketOf(model)
   assert.equal(t.state, 'Needs you')
@@ -426,7 +429,7 @@ test('epics.open finds a workspace that only a saved Orca environment knows, pas
 const envOf = (args: string[]) => (args.includes('--environment') ? args[args.indexOf('--environment') + 1] : null)
 /** The epic's run lives in `home`; every other runtime has no runs. */
 const runIn = (home: string | null) => {
-  const answers: Record<string, unknown> = inDevcontainer('github:acme/app')
+  const answers: Record<string, unknown> = { ...inDevcontainer('github:acme/app'), ...ORPHANED() }
   const runs = answers['orca orchestration run-list']
   return { ...answers, 'orca orchestration run-list': (args: string[]) => (envOf(args) === home ? runs : { ok: true, result: { runs: [] } }) }
 }
@@ -471,7 +474,7 @@ test('a devcontainer that stops answering keeps its run and shows its error, pol
   await w.request('epics.refresh', {})
   const model = (await w.request('epics.refresh', {})) as Model
   const epic = model.epics.find((e) => e.id === EPIC)!
-  assert.equal(epic.hasOrchestrator, true)
+  assert.equal(epic.hasOrchestrator, false)
   assert.equal(ticketOf(model).state, 'Needs you')
   assert.deepEqual(epic.readError, { source: 'orca', message: 'connection lost' })
   assert.deepEqual(w.refusals, [])
@@ -646,8 +649,32 @@ test('epic.remove hides the epic until a newer run starts, and stops reading its
   await w.deactivate()
 })
 
+test("an epic lane's open approval is Needs you while its agent waits on it, and clears once the agent works again", async () => {
+  const inbox = fixture('orca-inbox.json')
+  inbox.result.messages = inbox.result.messages.filter((m: { subject: string }) => m.subject === 'Worker is waiting for permission')
+  const worker = fixture('orca-worker-list-asking.json')
+  worker.result.workers[0].attention = []
+  let state = 'waiting'
+  let updatedAt = 1796520964531
+  const answers = {
+    ...recorded(),
+    'orca orchestration inbox': inbox,
+    'orca orchestration worker-list': worker,
+    'orca agent list': () => ({ ok: true, result: { agents: [{ paneKey: PANE, state, updatedAt }] } })
+  }
+  const { w, model } = await mount(answers)
+  assert.equal(ticketOf(model).state, 'Needs you')
+  state = 'working'
+  assert.notEqual(ticketOf((await w.request('epics.refresh', {})) as Model).state, 'Needs you')
+  state = 'waiting'
+  updatedAt = 1796520964000 + APPROVAL_SLACK_MS + 1
+  assert.notEqual(ticketOf((await w.request('epics.refresh', {})) as Model).state, 'Needs you', 'a later wait than the one the approval raised')
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
 test('reply.send answers the lane question as the coordinator', async () => {
-  const { w, cli } = await mount()
+  const { w, cli } = await mount({ ...recorded(), ...ORPHANED() })
   assert.deepEqual(await w.request('reply.send', { ticketId: TICKET, text: 'yes' }), { sent: true })
   assert.deepEqual(cli.calls.find((c) => c[2] === 'reply'), ['orca', 'orchestration', 'reply', '--id', 'msg_9f6afae3772d', '--body', 'yes', '--from', COORDINATOR, '--json'])
   assert.deepEqual(await w.request('reply.send', { ticketId: 'Acme/App#1', text: 'yes' }), { sent: true }, 'a ticket id in another case')
@@ -656,7 +683,7 @@ test('reply.send answers the lane question as the coordinator', async () => {
 })
 
 test('reply.send refuses an empty reply or no question, and answers an Orca error', async () => {
-  const { w } = await mount({ ...recorded(), 'orca orchestration reply': fixture('orca-reply-no-from.json') })
+  const { w } = await mount({ ...recorded(), ...ORPHANED(), 'orca orchestration reply': fixture('orca-reply-no-from.json') })
   assert.equal(((await w.request('reply.send', { ticketId: TICKET, text: '  ' })) as { sent: boolean }).sent, false)
   assert.equal(((await w.request('reply.send', { ticketId: 'acme/app#2', text: 'yes' })) as { sent: boolean }).sent, false)
   const out = (await w.request('reply.send', { ticketId: TICKET, text: 'yes' })) as { sent: false; reason: string }
@@ -709,7 +736,7 @@ test('settings.skill is the orchestrator skill setting, run-epic when unset, or 
 })
 
 test('the poll sets the status-bar item and notifies the asking lane, and the item presses to the sidebar toggle', async () => {
-  const { w } = await mount()
+  const { w } = await mount({ ...recorded(), ...ORPHANED() })
   const calls = w.host.callsOf('statusBar.update')
   assert.ok(calls.length >= 1, 'the first poll sets the item')
   assert.equal((calls.at(-1) as any).id, 'session-activity')
@@ -943,7 +970,7 @@ test('a run whose objective holds a Jira browse link is that epic run, and a tas
   tasks.result.tasks[0].task_title = 'SHOP-42 Tax line'
   answers['orca orchestration run-list'] = runs
   answers['orca orchestration task-list'] = tasks
-  const { w, model } = await mount(answers)
+  const { w, model } = await mount({ ...answers, ...ORPHANED() })
   const epic = model.epics.find((e) => e.id === SHOP)!
   assert.equal(epic.tickets.find((t) => t.id === 'SHOP-42')!.state, 'Needs you')
   assert.equal(model.epics.length, 1)

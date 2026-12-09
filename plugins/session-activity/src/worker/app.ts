@@ -259,7 +259,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     const last = [...runs.values()].filter((s) => (s.environment ?? null) === environment)
     const early = new Map<string, Promise<OrcaRunState>>()
     for (const s of last) shared(early, s.run.id, () => readRun(c, s.run, {}, dispatchCache))
-    const earlyAgents = last.some((s) => s.kind) ? readAgents(c) : null
+    const earlyAgents = last.length ? readAgents(c) : null
     earlyAgents?.catch(() => {})
     const [all, { last: terminals, panes }] = await (take(sweptRuns, environment) ?? Promise.all([readRuns(c), readTerminalList(c)]))
     const newest = new Map<string, { run: (typeof all)[number]; kind?: 'issue' | 'task' }>()
@@ -270,15 +270,11 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
       if (id && (!newest.has(id) || newest.get(id)!.run.createdAt < r.createdAt)) newest.set(id, { run: r, kind: named?.kind })
     }
     for (const [id, n] of newest) if (removedBefore(id, n)) newest.delete(id)
-    const agents = [...newest.values()].some((n) => n.kind) ? await (earlyAgents ?? readAgents(c)).catch((e) => (orca.log(`agent list: ${message(e)}`), {})) : {}
-    const states = await Promise.all(
-      [...newest].map(async ([id, { run, kind }]) => {
-        const state = await (early.get(run.id) ?? readRun(c, run, terminals, dispatchCache))
-        // An early read holds the last list's run and no terminals; this refresh's replace them.
-        return [id, { ...state, run, terminals, environment, ...(kind && { kind, panes, agents }) }] as const
-      })
-    )
-    return new Map(states)
+    // Beside the run reads, not before them: awaiting it first adds a round trip to every refresh.
+    const agentsRead = newest.size ? (earlyAgents ?? readAgents(c)).catch((e) => (orca.log(`agent list: ${message(e)}`), {})) : {}
+    const [agents, reads] = await Promise.all([agentsRead, Promise.all([...newest].map(([, { run }]) => early.get(run.id) ?? readRun(c, run, terminals, dispatchCache)))])
+    // An early read holds the last list's run and no terminals; this refresh's replace them.
+    return new Map([...newest].map(([id, { run, kind }], i) => [id, { ...reads[i], run, terminals, environment, agents, ...(kind && { kind, panes }) }] as const))
   }
 
   /** The epic, issue or task a run's objective names; the run prefix comes first, as a task's text can hold an issue link that the epic parse would take. */

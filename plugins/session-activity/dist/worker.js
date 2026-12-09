@@ -240,15 +240,19 @@ var parseJson = (s) => {
     return {};
   }
 };
+var LANE_MOVED_ON = /* @__PURE__ */ new Set(["status", "worker_done", "question"]);
 function asksOf(messages) {
+  const answered = (q, dispatchId) => messages.some((m) => m.id !== q.id && m.thread_id === (q.thread_id ?? q.id) && m.to_handle === `dispatch:${dispatchId}`);
+  const movedOn = (dispatchId, at) => messages.some((m) => LANE_MOVED_ON.has(m.type) && m.from_handle === `dispatch:${dispatchId}` && isoOf(m.created_at) > at);
   return messages.flatMap((m) => {
     const p = parseJson(m.payload);
     const at = isoOf(m.created_at);
-    if (m.type === "question" && p.dispatchId) return [{ kind: "question", id: m.id, dispatchId: p.dispatchId, text: p.question ?? m.body ?? "", at }];
+    if (m.type === "question" && p.dispatchId) return answered(m, p.dispatchId) ? [] : [{ kind: "question", id: m.id, dispatchId: p.dispatchId, text: p.question ?? m.body ?? "", at }];
     if (m.type === "escalation" && p.approval?.approvalId) {
       const s = p.approval.summary ?? {};
       const text = [s.title, s.detail].filter(Boolean).join(" ");
-      return [{ kind: "approval", id: m.id, dispatchId: p.dispatchId, approvalId: p.approval.approvalId, open: p.approval.state === "open", text, at }];
+      const open = p.approval.state === "open" && !movedOn(p.dispatchId, at);
+      return [{ kind: "approval", id: m.id, dispatchId: p.dispatchId, approvalId: p.approval.approvalId, open, text, at }];
     }
     return [];
   });
@@ -395,9 +399,17 @@ function reviewState(pr) {
   return inReview ? "In review" : "PR open";
 }
 var currentAsks = (run2, worker) => run2.asks.filter((a) => a.dispatchId === worker.dispatchId).sort((a, b) => b.at.localeCompare(a.at));
+var APPROVAL_SLACK_MS = 1e4;
+var pastApproval = (run2, worker, at) => {
+  const pane = run2.dispatches[worker.dispatchId]?.paneKey;
+  const agent = pane ? run2.agents?.[pane] : void 0;
+  if (!agent) return false;
+  return agent.state !== "waiting" && agent.state !== "blocked" || (agent.updatedAt ?? 0) > Date.parse(at) + APPROVAL_SLACK_MS;
+};
 function questionOf(run2, worker) {
   const mine = currentAsks(run2, worker);
-  if (worker.attention.includes("input")) {
+  const coordinatorLive = !!run2.run.coordinator && run2.run.coordinator in run2.terminals;
+  if (!coordinatorLive && worker.attention.includes("input")) {
     const q = mine.find((a) => a.kind === "question");
     if (q) return { text: q.text, askedAt: q.at, replySupported: run2.run.coordinator !== null };
   }
@@ -405,7 +417,7 @@ function questionOf(run2, worker) {
   for (const a of mine) {
     if (a.kind !== "approval" || seen.has(a.approvalId)) continue;
     seen.add(a.approvalId);
-    if (a.open) return { text: a.text, askedAt: a.at, replySupported: false };
+    if (a.open && worker.live && !pastApproval(run2, worker, a.at)) return { text: a.text, askedAt: a.at, replySupported: false };
   }
   return null;
 }
@@ -1197,7 +1209,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
     const last = [...runs.values()].filter((s) => (s.environment ?? null) === environment);
     const early = /* @__PURE__ */ new Map();
     for (const s of last) shared(early, s.run.id, () => readRun(c, s.run, {}, dispatchCache));
-    const earlyAgents = last.some((s) => s.kind) ? readAgents(c) : null;
+    const earlyAgents = last.length ? readAgents(c) : null;
     earlyAgents?.catch(() => {
     });
     const [all, { last: terminals, panes }] = await (take(sweptRuns, environment) ?? Promise.all([readRuns(c), readTerminalList(c)]));
@@ -1208,14 +1220,9 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
       if (id && (!newest.has(id) || newest.get(id).run.createdAt < r.createdAt)) newest.set(id, { run: r, kind: named?.kind });
     }
     for (const [id, n] of newest) if (removedBefore(id, n)) newest.delete(id);
-    const agents = [...newest.values()].some((n) => n.kind) ? await (earlyAgents ?? readAgents(c)).catch((e) => (orca2.log(`agent list: ${message(e)}`), {})) : {};
-    const states = await Promise.all(
-      [...newest].map(async ([id, { run: run2, kind }]) => {
-        const state = await (early.get(run2.id) ?? readRun(c, run2, terminals, dispatchCache));
-        return [id, { ...state, run: run2, terminals, environment, ...kind && { kind, panes, agents } }];
-      })
-    );
-    return new Map(states);
+    const agentsRead = newest.size ? (earlyAgents ?? readAgents(c)).catch((e) => (orca2.log(`agent list: ${message(e)}`), {})) : {};
+    const [agents, reads] = await Promise.all([agentsRead, Promise.all([...newest].map(([, { run: run2 }]) => early.get(run2.id) ?? readRun(c, run2, terminals, dispatchCache)))]);
+    return new Map([...newest].map(([id, { run: run2, kind }], i) => [id, { ...reads[i], run: run2, terminals, environment, agents, ...kind && { kind, panes } }]));
   }
   const idOf = (r) => {
     const named = runOfObjective(r.objective, r.id, tm.parse);

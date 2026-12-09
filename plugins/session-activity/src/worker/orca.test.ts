@@ -1,7 +1,7 @@
 import { assert, test } from 'orca/testing'
 import { CliError } from './cli'
 import { fakeCli, fixture } from './fixtures'
-import { isoOf, locate, orca, readAgents, readLinks, readRun, readRuns, readTerminalList, readTerminals, type OrcaDispatch } from './orca'
+import { asksOf, isoOf, locate, orca, readAgents, readLinks, readRun, readRuns, readTerminalList, readTerminals, type OrcaDispatch } from './orca'
 
 const DISPATCH = 'ctx_580a51d77160'
 const LANE = 'term_dde4f306-6374-44b0-b9cb-364188d9ae9d'
@@ -83,7 +83,7 @@ test('recorded: a run reads its task, its asking lane with the launch profile, a
   const approvals = state.asks.filter((a) => a.kind === 'approval')
   assert.equal(approvals.length, 2)
   assert.equal(approvals[0].kind === 'approval' && approvals[0].approvalId, approvals[1].kind === 'approval' && approvals[1].approvalId)
-  assert.deepEqual(approvals.map((a) => a.kind === 'approval' && a.open), [false, true], 'answered at 01:38, opened at 01:36')
+  assert.deepEqual(approvals.map((a) => a.kind === 'approval' && a.open), [false, false], 'answered at 01:38; opened at 01:36 and the lane asked again at 01:38:25')
 
   await readRun(cli, run, {}, cache)
   assert.equal(cli.calls.filter((c) => c[2] === 'worker-show').length, 1, 'worker-show runs once per dispatch')
@@ -166,4 +166,41 @@ test('readLinks: a linking worktree lists the runs of the worktrees made from it
   assert.deepEqual(await readLinks(cli), [
     { path: '/w/shop', projectId: 'github:acme/shop', issues: [], jira: [{ key: 'SHOP-40', url: 'https://example.atlassian.net/browse/SHOP-40' }], runs: ['run_1', 'run_0'] }
   ])
+})
+
+const msg = (id: string, type: string, from: string, to: string, at: string, payload: unknown = null, thread: string | null = null) =>
+  ({ id, type, from_handle: from, to_handle: to, thread_id: thread, created_at: at, payload: payload && JSON.stringify(payload) })
+const question = msg('msg_q', 'question', 'dispatch:ctx_a', 'run:run_r', '2026-12-09 10:00:00', { taskId: 't_1', dispatchId: 'ctx_a', question: 'Which API?', options: [] }, 'msg_q')
+const approval = (at: string) =>
+  msg('msg_e', 'escalation', 'term_w', 'run:run_r', at, { taskId: 't_1', dispatchId: 'ctx_a', handle: 'term_w', approval: { approvalId: 'apr_1', state: 'open', summary: { title: 'Allow Bash?' } } })
+
+test('asksOf: a question with a reply in its thread to the dispatch is answered and dropped, whoever replied', () => {
+  assert.equal(asksOf([question]).length, 1)
+  const reply = msg('msg_r', 'status', 'run:run_r', 'dispatch:ctx_a', '2026-12-09 10:10:00', null, 'msg_q')
+  assert.deepEqual(asksOf([reply, question]), [])
+  assert.deepEqual(asksOf([{ ...reply, from_handle: 'term_x' }, question]), [], "Orca's own fallback reply")
+  assert.equal(asksOf([{ ...reply, thread_id: 'msg_other' }, question]).length, 1, 'another thread')
+  assert.equal(asksOf([{ ...reply, to_handle: 'dispatch:ctx_b' }, question]).length, 1, 'to another dispatch')
+})
+
+test('asksOf: an open approval closes once its dispatch sends a later status, report or question', () => {
+  const open = (msgs: any[]) => asksOf(msgs).find((a) => a.kind === 'approval')
+  assert.equal(open([approval('2026-12-09 10:00:00')])?.kind === 'approval' && open([approval('2026-12-09 10:00:00')])!.open, true)
+  for (const type of ['status', 'worker_done', 'question']) {
+    const later = msg(`msg_${type}`, type, 'dispatch:ctx_a', 'run:run_r', '2026-12-09 10:05:00', { dispatchId: 'ctx_a' })
+    const a = open([later, approval('2026-12-09 10:00:00')])
+    assert.equal(a?.kind === 'approval' && a.open, false, type)
+  }
+  const earlier = msg('msg_s', 'status', 'dispatch:ctx_a', 'run:run_r', '2026-12-09 09:55:00')
+  const fromOther = msg('msg_s2', 'status', 'dispatch:ctx_b', 'run:run_r', '2026-12-09 10:05:00')
+  const coordinator = msg('msg_s3', 'status', 'run:run_r', 'dispatch:ctx_a', '2026-12-09 10:05:00')
+  for (const m of [earlier, fromOther, coordinator]) {
+    const a = open([m, approval('2026-12-09 10:00:00')])
+    assert.equal(a?.kind === 'approval' && a.open, true, m.id)
+  }
+})
+
+test('asksOf: a lost worker\'s escalation is no ask', () => {
+  const lost = msg('msg_l', 'escalation', 'term_w', 'run:run_r', '2026-12-09 10:00:00', { taskId: 't_1', dispatchId: 'ctx_a', handle: 'term_w', stopReason: 'lost' })
+  assert.deepEqual(asksOf([lost]), [])
 })
