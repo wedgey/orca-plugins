@@ -1,9 +1,10 @@
 import { EventEmitter } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { createServer, type Server } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, test } from 'orca/testing'
-import { CliError, createCli, MASTER_HELD_MS, MASTER_RETRY_MS, reapMasters, remoteCommand, runJson, sshAlias } from './cli'
+import { CliError, CONTROL_PREFIX, CONTROL_ROOT, createCli, MASTER_HELD_MS, MASTER_RETRY_MS, reapMasters, remoteCommand, runJson, sshAlias } from './cli'
 
 /** A real, empty folder for a test's master sockets. */
 const scratch = () => mkdtempSync(join(tmpdir(), 'sa-test-'))
@@ -211,19 +212,25 @@ test('a read that ssh itself fails is tried once more on a connection of its own
   cli2.stop()
 })
 
-test('the master socket\'s folder is short enough for a socket path on macOS, and stop removes it', async () => {
-  const { run } = runner(() => ({ ok: 1 }))
-  const { spawned, spawn } = masters()
-  const cli = createCli({ run, sshConfig: () => '', spawn })
-  await cli('gh', ['repo', 'view'], { environment: 'env_dev' })
-  const path = control(spawned[0].args)!.slice('ControlPath='.length)
-  // ssh binds `<path>.<16 random chars>` first, and sun_path holds 104 bytes on macOS.
+test('the master socket\'s folder is short enough for a socket path on macOS', () => {
+  // ssh binds `<path>.<16 random chars>` first, and sun_path holds 104 bytes on macOS; mkdtemp adds 6 characters.
+  const path = join(CONTROL_ROOT, `${CONTROL_PREFIX}XXXXXX`, '0')
   assert.ok(path.length + 17 < 104, path)
-  const { existsSync } = await import('node:fs')
-  const { dirname } = await import('node:path')
-  assert.ok(existsSync(dirname(path)))
+})
+
+test('stop removes the master folder, and a read after stop makes no folder', async () => {
+  const { run } = runner(() => ({ ok: 1 }))
+  const { spawn } = masters()
+  const dir = scratch()
+  const cli = createCli({ run, sshConfig: () => '', spawn, makeDir: () => dir })
+  await cli('gh', ['repo', 'view'], { environment: 'env_dev' })
   cli.stop()
-  assert.ok(!existsSync(dirname(path)))
+  assert.ok(!existsSync(dir))
+  let made = 0
+  const late = createCli({ run, sshConfig: () => '', spawn, makeDir: () => (made++, scratch()) })
+  late.stop()
+  await late('gh', ['repo', 'view'], { environment: 'env_dev' })
+  assert.equal(made, 0)
 })
 
 test('runJson gives a failed process its exit code', async () => {
@@ -241,41 +248,70 @@ test('a stale socket left at the master\'s path is removed before the master sta
   cli.stop()
 })
 
-/** A root holding master folders as a crashed worker leaves them: `pid` names the owner, other files are sockets. */
+/** A root holding master folders as a crashed worker leaves them: 0700 like mkdtemp's, `pid` names the owner, the rest are listening sockets. */
 function leftovers() {
   const root = scratch()
-  const folder = (name: string, pid: number | null, sockets: string[]) => {
+  const servers: Server[] = []
+  const folder = async (name: string, pid: number | null, sockets: string[], mode = 0o700) => {
     const dir = join(root, name)
     mkdirSync(dir)
+    chmodSync(dir, mode)
     if (pid !== null) writeFileSync(join(dir, 'pid'), String(pid))
-    for (const s of sockets) writeFileSync(join(dir, s), '')
+    for (const s of sockets) {
+      const server = createServer()
+      servers.push(server)
+      await new Promise<void>((r) => server.listen(join(dir, s), r))
+    }
     return dir
   }
-  return { root, folder }
+  const done = async () => {
+    await Promise.all(servers.map((s) => new Promise((r) => s.close(r))))
+    rmSync(root, { recursive: true, force: true })
+  }
+  return { root, folder, done }
 }
 
 test('at start, a master folder whose worker died has each master told to exit and is removed; a live worker\'s folder is kept', async () => {
-  const { root, folder } = leftovers()
-  const dead = folder('sa-ssh-dead', 111, ['0', '1'])
-  const live = folder('sa-ssh-live', 222, ['0'])
-  const other = folder('not-ours', 111, ['0'])
+  const { root, folder, done } = leftovers()
+  const dead = await folder('sa-ssh-dead', 111, ['0', '1'])
+  const live = await folder('sa-ssh-live', 222, ['0'])
+  const other = await folder('not-ours', 111, ['0'])
   const exited: string[] = []
   await reapMasters({ root, alive: (pid) => pid === 222, exit: async (socket) => void exited.push(socket) })
   assert.deepEqual(exited.sort(), [join(dead, '0'), join(dead, '1')])
   assert.ok(!existsSync(dead))
   assert.ok(existsSync(live))
   assert.ok(existsSync(other), 'only sa-ssh- folders are ours')
-  rmSync(root, { recursive: true, force: true })
+  await done()
 })
 
 test('a master folder with no pid file is removed once it is a day old, and kept while younger; a failing exit is ignored', async () => {
-  const { root, folder } = leftovers()
-  const old = folder('sa-ssh-old', null, ['0'])
-  const young = folder('sa-ssh-young', null, [])
+  const { root, folder, done } = leftovers()
+  const old = await folder('sa-ssh-old', null, ['0'])
+  const young = await folder('sa-ssh-young', null, [])
   const day = Date.now() / 1000 - 2 * 86_400
   utimesSync(old, day, day)
   await reapMasters({ root, alive: () => false, exit: () => Promise.reject(new Error('no master')) })
   assert.ok(!existsSync(old))
   assert.ok(existsSync(young))
-  rmSync(root, { recursive: true, force: true })
+  await done()
+})
+
+test('the reaper never follows a symlink: not a linked sa-ssh- folder, not a link inside one; and it skips a folder that is not 0700', async () => {
+  const { root, folder, done } = leftovers()
+  // Another user's link to the owner's own ControlMaster folder: owned by the owner, no pid file, over a day old.
+  const personal = await folder('personal-cm', null, ['live'])
+  const day = Date.now() / 1000 - 2 * 86_400
+  utimesSync(personal, day, day)
+  symlinkSync(personal, join(root, 'sa-ssh-link'))
+  const open = await folder('sa-ssh-open', 111, ['0'], 0o755)
+  const inside = await folder('sa-ssh-dead', 111, ['0'])
+  symlinkSync(join(personal, 'live'), join(inside, '1'))
+  const exited: string[] = []
+  await reapMasters({ root, alive: () => false, exit: async (socket) => void exited.push(socket) })
+  assert.deepEqual(exited, [join(inside, '0')])
+  assert.ok(existsSync(join(personal, 'live')), 'the link\'s target is untouched')
+  assert.ok(existsSync(open))
+  assert.ok(!existsSync(inside))
+  await done()
 })

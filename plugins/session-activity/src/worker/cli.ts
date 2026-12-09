@@ -1,5 +1,5 @@
 import { execFile, spawn as nodeSpawn } from 'node:child_process'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
@@ -107,9 +107,9 @@ const SSH_FAILED = 255
 type Child = { on(event: 'exit' | 'error', listener: () => void): unknown; kill(): unknown }
 type Spawn = (file: string, args: string[], options: { stdio: 'ignore' }) => Child
 // A socket path is capped near 104 bytes and macOS's tmpdir is long, so the folder sits in /tmp.
-const ROOT = '/tmp'
-const PREFIX = 'sa-ssh-'
-const controlDir = () => mkdtempSync(join(ROOT, PREFIX))
+export const CONTROL_ROOT = '/tmp'
+export const CONTROL_PREFIX = 'sa-ssh-'
+const controlDir = () => mkdtempSync(join(CONTROL_ROOT, CONTROL_PREFIX))
 /** A master folder with no pid file (a crash between making it and writing the pid) is removed once this old. */
 const ORPHAN_MS = 86_400_000
 
@@ -129,10 +129,10 @@ const exitMaster = (socket: string) =>
  * Masters a worker left when it was killed hard: each of this user's folders whose worker is gone has every master told to exit and is removed.
  * A folder whose worker is alive is never touched. Errors are ignored: this only tidies.
  */
-export async function reapMasters({ root = ROOT, alive = pidAlive, exit = exitMaster, now = Date.now }: { root?: string; alive?: (pid: number) => boolean; exit?: (socket: string) => Promise<void>; now?: () => number } = {}): Promise<void> {
+export async function reapMasters({ root = CONTROL_ROOT, alive = pidAlive, exit = exitMaster, now = Date.now }: { root?: string; alive?: (pid: number) => boolean; exit?: (socket: string) => Promise<void>; now?: () => number } = {}): Promise<void> {
   let names: string[] = []
   try {
-    names = readdirSync(root).filter((n) => n.startsWith(PREFIX))
+    names = readdirSync(root).filter((n) => n.startsWith(CONTROL_PREFIX))
   } catch {
     return
   }
@@ -141,14 +141,15 @@ export async function reapMasters({ root = ROOT, alive = pidAlive, exit = exitMa
     names.map(async (name) => {
       const dir = join(root, name)
       try {
-        const stat = statSync(dir)
-        if (!stat.isDirectory() || (uid !== undefined && stat.uid !== uid)) return
-        let pid: number | null = null
-        try {
-          pid = Number(readFileSync(join(dir, 'pid'), 'utf8')) || null
-        } catch {}
+        // lstat, never stat: /tmp is shared, and a link named like ours could point at the owner's own ControlMaster folder.
+        // Only a real 0700 folder of this user, as mkdtemp makes it, is ours.
+        const stat = lstatSync(dir)
+        if (!stat.isDirectory() || (uid !== undefined && stat.uid !== uid) || (stat.mode & 0o777) !== 0o700) return
+        const pidFile = join(dir, 'pid')
+        const pid = lstatSync(pidFile, { throwIfNoEntry: false })?.isFile() ? Number(readFileSync(pidFile, 'utf8')) || null : null
         if (pid ? alive(pid) : now() - stat.mtimeMs < ORPHAN_MS) return
-        await Promise.all(readdirSync(dir).filter((f) => f !== 'pid').map((f) => exit(join(dir, f)).catch(() => {})))
+        const sockets = readdirSync(dir).map((f) => join(dir, f)).filter((f) => lstatSync(f).isSocket())
+        await Promise.all(sockets.map((f) => exit(f).catch(() => {})))
         rmSync(dir, { recursive: true, force: true })
       } catch {}
     })
@@ -185,6 +186,7 @@ export function createCli({
   const masters = new Map<string, { path: string; child: Child | null; exits: number; next: number }>()
   /** The host's master socket, starting the master when it is not running and its retry wait is over; null without a folder for it. */
   const socketOf = (alias: string): string | null => {
+    if (stopped) return null
     if (dir === undefined) {
       try {
         dir = makeDir()
@@ -195,7 +197,7 @@ export function createCli({
         dir = null
       }
     }
-    if (!dir || stopped) return null
+    if (!dir) return null
     let m = masters.get(alias)
     if (!m) masters.set(alias, (m = { path: join(dir, String(masters.size)), child: null, exits: 0, next: 0 }))
     if (!m.child && now() >= m.next) {

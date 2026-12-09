@@ -70,7 +70,7 @@ function countEpic(tickets, cap) {
 
 // src/worker/cli.ts
 import { execFile, spawn as nodeSpawn } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 var CliError = class extends Error {
@@ -146,9 +146,9 @@ var MASTER_RETRY_MS = 5e3;
 var MAX_MASTER_RETRY_MS = 3e5;
 var MASTER_HELD_MS = 6e4;
 var SSH_FAILED = 255;
-var ROOT = "/tmp";
-var PREFIX = "sa-ssh-";
-var controlDir = () => mkdtempSync(join(ROOT, PREFIX));
+var CONTROL_ROOT = "/tmp";
+var CONTROL_PREFIX = "sa-ssh-";
+var controlDir = () => mkdtempSync(join(CONTROL_ROOT, CONTROL_PREFIX));
 var ORPHAN_MS = 864e5;
 var pidAlive = (pid) => {
   try {
@@ -159,10 +159,10 @@ var pidAlive = (pid) => {
   }
 };
 var exitMaster = (socket) => new Promise((resolve) => execFile("ssh", ["-O", "exit", "-o", `ControlPath=${socket}`, "orphan"], { timeout: 5e3 }, () => resolve()));
-async function reapMasters({ root = ROOT, alive = pidAlive, exit = exitMaster, now = Date.now } = {}) {
+async function reapMasters({ root = CONTROL_ROOT, alive = pidAlive, exit = exitMaster, now = Date.now } = {}) {
   let names = [];
   try {
-    names = readdirSync(root).filter((n) => n.startsWith(PREFIX));
+    names = readdirSync(root).filter((n) => n.startsWith(CONTROL_PREFIX));
   } catch {
     return;
   }
@@ -171,15 +171,13 @@ async function reapMasters({ root = ROOT, alive = pidAlive, exit = exitMaster, n
     names.map(async (name) => {
       const dir = join(root, name);
       try {
-        const stat = statSync(dir);
-        if (!stat.isDirectory() || uid !== void 0 && stat.uid !== uid) return;
-        let pid = null;
-        try {
-          pid = Number(readFileSync(join(dir, "pid"), "utf8")) || null;
-        } catch {
-        }
+        const stat = lstatSync(dir);
+        if (!stat.isDirectory() || uid !== void 0 && stat.uid !== uid || (stat.mode & 511) !== 448) return;
+        const pidFile = join(dir, "pid");
+        const pid = lstatSync(pidFile, { throwIfNoEntry: false })?.isFile() ? Number(readFileSync(pidFile, "utf8")) || null : null;
         if (pid ? alive(pid) : now() - stat.mtimeMs < ORPHAN_MS) return;
-        await Promise.all(readdirSync(dir).filter((f) => f !== "pid").map((f) => exit(join(dir, f)).catch(() => {
+        const sockets = readdirSync(dir).map((f) => join(dir, f)).filter((f) => lstatSync(f).isSocket());
+        await Promise.all(sockets.map((f) => exit(f).catch(() => {
         })));
         rmSync(dir, { recursive: true, force: true });
       } catch {
@@ -214,6 +212,7 @@ function createCli({
   let stopped = false;
   const masters = /* @__PURE__ */ new Map();
   const socketOf = (alias) => {
+    if (stopped) return null;
     if (dir === void 0) {
       try {
         dir = makeDir();
@@ -223,7 +222,7 @@ function createCli({
         dir = null;
       }
     }
-    if (!dir || stopped) return null;
+    if (!dir) return null;
     let m = masters.get(alias);
     if (!m) masters.set(alias, m = { path: join(dir, String(masters.size)), child: null, exits: 0, next: 0 });
     if (!m.child && now() >= m.next) {
@@ -2189,7 +2188,7 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
 
 // src/worker/skill-install.ts
 import { createHash } from "node:crypto";
-import { existsSync as existsSync3, lstatSync, mkdirSync, readdirSync as readdirSync2, readFileSync as readFileSync2, realpathSync, renameSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync as writeFileSync2 } from "node:fs";
+import { existsSync as existsSync3, lstatSync as lstatSync2, mkdirSync, readdirSync as readdirSync2, readFileSync as readFileSync2, realpathSync, renameSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync as writeFileSync2 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
 import { dirname, isAbsolute, join as join2, relative } from "node:path";
 var NAME = "run-epic";
@@ -2212,7 +2211,7 @@ var sha = (text) => createHash("sha256").update(text).digest("hex");
 var message2 = (e) => e instanceof Error ? e.message : String(e);
 var present = (path) => {
   try {
-    lstatSync(path);
+    lstatSync2(path);
     return true;
   } catch {
     return false;
@@ -2269,7 +2268,7 @@ function removeSkill(host, home, text = SKILL_MD, env = process.env) {
     for (const agent of AGENT_SKILL_DIRS) {
       const link = join2(skillsRoot(home, agent, env), NAME);
       try {
-        if (lstatSync(link).isSymbolicLink() && realpathSync(link) === real) unlinkSync(link);
+        if (lstatSync2(link).isSymbolicLink() && realpathSync(link) === real) unlinkSync(link);
       } catch {
       }
     }
@@ -2285,7 +2284,7 @@ var app;
 var cli;
 var skill;
 function activate(orca2) {
-  void reapMasters();
+  if (!process.env.ORCA_PLUGIN_CHECK_PANELS && !process.env.NODE_TEST_CONTEXT) void reapMasters();
   cli = createCli();
   app = start(orca2, { cli, now: Date.now });
   if (!process.env.ORCA_PLUGIN_CHECK_PANELS) skill = { installing: syncSkill(orca2).catch(() => {
