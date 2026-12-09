@@ -78,6 +78,8 @@ function stateLine(t: Ticket, now: number): string | null {
       const parts = [t.retry.count > 0 && retryText(t), failing > 0 && `${failing} ${failing === 1 ? 'check' : 'checks'} failing`].filter(Boolean)
       return parts.length ? parts.join(' · ') : null
     }
+    case 'Canceled':
+      return null
     case 'Stuck':
       return t.lastActivityAt ? `No activity for ${ago(t.lastActivityAt, now)}` : null
   }

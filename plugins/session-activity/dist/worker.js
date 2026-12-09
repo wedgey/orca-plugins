@@ -42,6 +42,7 @@ function diffActivity(prev, epics, at) {
       if (t.state !== was?.state) {
         if (t.state === "Needs you") add("Needs you");
         if (t.state === "Merged") add("Merged", t.prs[0] ? { pr: { number: t.prs[0].number, url: t.prs[0].url } } : void 0);
+        if (t.state === "Canceled") add("Canceled");
         if (t.state === "Failed" && t.retry.count >= 1) add("Failed after retry", { retry: { count: t.retry.count, max: t.retry.max } });
       }
     }
@@ -56,7 +57,8 @@ function countEpic(tickets, cap) {
   const n = (s) => tickets.filter((t) => t.state === s).length;
   return {
     merged: n("Merged"),
-    total: tickets.length,
+    // A canceled ticket is no longer work: out of the total, so the rest merged ends the epic.
+    total: tickets.length - n("Canceled"),
     mergeReady: n("Merge-ready"),
     needsYou: n("Needs you"),
     stuck: n("Stuck"),
@@ -323,6 +325,7 @@ function parseJiraUrl(s) {
 }
 var keyIn = (key, text) => new RegExp(`(?<![A-Za-z0-9])${key}(?![A-Za-z0-9])`, "i").test(text);
 var numberIn = (n, branch) => new RegExp(`(?<=^|[/_-])(?<![A-Za-z][A-Za-z0-9_]*-)${n}(?=$|[/_-])`).test(branch);
+var NOT_DONE = /cancel|won['’]?t (do|fix)|declined|rejected|duplicate|obsolete/i;
 var fromJira = (e) => Object.assign(e instanceof Error ? e : new Error(String(e)), { source: "jira" });
 async function jiraEpic(cli, key) {
   const [issue, children] = await Promise.all([
@@ -344,6 +347,7 @@ async function jiraEpic(cli, key) {
       title: c.title,
       url: c.url,
       open: c.status?.categoryKey !== "done",
+      canceled: c.status?.categoryKey === "done" && NOT_DONE.test(c.status.name ?? ""),
       blockers: [],
       prs: [],
       ...c.status?.name ? { status: c.status.name } : {}
@@ -372,6 +376,7 @@ var plannedProfile = (spec) => {
   return m ? { agent: m[1], model: m[2], effort: m[3] } : null;
 };
 function laneState({ ticket, task, tries, live, needsYou: needsYou2, idleMs }) {
+  if (ticket.canceled && !ticket.prs.some((p) => p.state === "Merged")) return "Canceled";
   if (!ticket.open || ticket.prs.find((p) => p.state !== "Closed")?.state === "Merged") return "Merged";
   if (task?.status === "failed" && tries > MAX_RETRIES) return "Failed";
   if (needsYou2) return "Needs you";
@@ -494,7 +499,7 @@ var EPIC_QUERY = `query($owner: String!, $repo: String!, $n: Int!) {
       number title url state
       subIssues(first: 50) {
         nodes {
-          number title url state
+          number title url state stateReason
           blockedBy(first: 20) { nodes { number url state } }
           closedByPullRequestsReferences(first: 5, includeClosedPrs: true) {
             nodes {
@@ -520,7 +525,7 @@ var PR_FIELDS = `number url state isDraft createdAt headRefName reviewDecision
 var ISSUE_QUERY = `query($owner: String!, $repo: String!, $n: Int!) {
   repository(owner: $owner, name: $repo) {
     issue(number: $n) {
-      number title url state subIssuesSummary { total }
+      number title url state stateReason subIssuesSummary { total }
       closedByPullRequestsReferences(first: 5, includeClosedPrs: true) { nodes { ${PR_FIELDS} } }
     }
   }
@@ -542,6 +547,7 @@ var parseGitHubIssue = (s) => {
   return { owner, repo, n: Number(n), id: `${owner}/${repo}#${n}`.toLowerCase(), url: `https://github.com/${owner}/${repo}/issues/${n}` };
 };
 var VERDICT = /^Reviewer: (reviewing|changes requested|approved)(?: · (\d+) findings?)?/m;
+var canceled = (i) => i.state === "CLOSED" && (i.stateReason === "NOT_PLANNED" || i.stateReason === "DUPLICATE");
 var FAILED = /* @__PURE__ */ new Set(["FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "ERROR"]);
 function checksOf(contexts) {
   const done = contexts.filter((c) => c.__typename === "CheckRun" ? c.status === "COMPLETED" : c.state !== "PENDING" && c.state !== "EXPECTED");
@@ -589,6 +595,7 @@ function parseEpic(res) {
       title: t.title,
       url: t.url,
       open: t.state === "OPEN",
+      canceled: canceled(t),
       blockers: t.blockedBy.nodes.filter((b) => b.state === "OPEN").map((b) => idOf(b.url)),
       prs: t.closedByPullRequestsReferences.nodes.map(toPr).sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     }))
@@ -604,6 +611,7 @@ function parseIssue(res) {
     title: issue.title,
     url: issue.url,
     open: issue.state === "OPEN",
+    canceled: canceled(issue),
     epic: (issue.subIssuesSummary?.total ?? 0) > 0,
     prs: issue.closedByPullRequestsReferences.nodes.map(toPr).sort((a, b) => b.createdAt.localeCompare(a.createdAt))
   };

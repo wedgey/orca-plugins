@@ -26,7 +26,7 @@ export const plannedProfile = (spec: string): Profile | null => {
 }
 
 export type LaneInput = {
-  ticket: Pick<TrackerTicket, 'open' | 'prs' | 'blockers'>
+  ticket: Pick<TrackerTicket, 'open' | 'canceled' | 'prs' | 'blockers'>
   task: Pick<OrcaTask, 'status'> | null
   /** Dispatches of the task so far; a failed task is Failed only once its retry is spent. */
   tries: number
@@ -37,6 +37,7 @@ export type LaneInput = {
 
 /** The one lifecycle precedence: the first rule that holds wins. */
 export function laneState({ ticket, task, tries, live, needsYou, idleMs }: LaneInput): LaneState {
+  if (ticket.canceled && !ticket.prs.some((p) => p.state === 'Merged')) return 'Canceled'
   // `prs` is newest first: a merged PR with a newer open one is a follow-up still in flight.
   if (!ticket.open || ticket.prs.find((p) => p.state !== 'Closed')?.state === 'Merged') return 'Merged'
   if (task?.status === 'failed' && tries > MAX_RETRIES) return 'Failed'

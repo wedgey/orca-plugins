@@ -15,7 +15,8 @@ function countEpic(tickets, cap2) {
   const n = (s) => tickets.filter((t) => t.state === s).length;
   return {
     merged: n("Merged"),
-    total: tickets.length,
+    // A canceled ticket is no longer work: out of the total, so the rest merged ends the epic.
+    total: tickets.length - n("Canceled"),
     mergeReady: n("Merge-ready"),
     needsYou: n("Needs you"),
     stuck: n("Stuck"),
@@ -240,7 +241,7 @@ function profileLine(p) {
   if (!p) return void 0;
   return [AGENTS[p.agent] ?? cap(p.agent), p.model && cap(p.model), p.effort].filter(Boolean).join(" \xB7 ");
 }
-var stateTone = (s) => ({ "Needs you": "warning", Failed: "danger", Stuck: "warning", Merged: "success", "Merge-ready": "success", Running: "accent", "In review": "accent", "PR open": "accent", Queued: "neutral", Blocked: "neutral" })[s];
+var stateTone = (s) => ({ "Needs you": "warning", Failed: "danger", Stuck: "warning", Merged: "success", Canceled: "neutral", "Merge-ready": "success", Running: "accent", "In review": "accent", "PR open": "accent", Queued: "neutral", Blocked: "neutral" })[s];
 var STUCK_MS = 30 * 6e4;
 function laneLine(t, now) {
   if (t.state === "Needs you") return { text: "keeps its lane while it waits", tone: void 0 };
@@ -268,6 +269,8 @@ function eventLine(ev) {
       return id ? `PR #${d.pr.number} opened for ${id.trim()}` : `PR #${d.pr.number} opened`;
     case "Merged":
       return `${id}Merged${d?.pr ? ` (PR #${d.pr.number})` : ""}`;
+    case "Canceled":
+      return `${id}Canceled`;
     case "Needs you":
       return id ? `${id}needs you` : `Epic ${labelOf(ev.epicId)} needs you`;
     case "Lane started":
@@ -626,6 +629,8 @@ function stateLine(t, now) {
       const parts = [t.retry.count > 0 && retryText(t), failing > 0 && `${failing} ${failing === 1 ? "check" : "checks"} failing`].filter(Boolean);
       return parts.length ? parts.join(" \xB7 ") : null;
     }
+    case "Canceled":
+      return null;
     case "Stuck":
       return t.lastActivityAt ? `No activity for ${ago(t.lastActivityAt, now)}` : null;
   }

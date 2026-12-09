@@ -125,3 +125,8 @@ test('a Jira epic names its ticket and itself by key', () => {
   const jira = { ...e, id: 'SHOP-40', tickets: e.tickets.map((t, i) => ({ ...t, id: `SHOP-${41 + i}` })) }
   assert.equal(noticesFor([jira])[0].title, 'SHOP-41 needs you · Epic SHOP-40')
 })
+
+test('a canceled ticket never notifies as merged; the epic is done when the rest merged', () => {
+  assert.deepEqual(noticesFor([epicWith(1103, 3, 1, ['Canceled', 'Running'])]), [])
+  assert.deepEqual(noticesFor([epicWith(1103, 4, 3, ['Canceled'], { end: 'done' })]).map(({ title, body }) => ({ title, body })), [{ title: 'Epic #1103 is done', body: 'All 3 tickets are merged.' }])
+})

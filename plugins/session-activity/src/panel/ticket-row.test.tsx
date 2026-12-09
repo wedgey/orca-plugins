@@ -123,3 +123,14 @@ test('#1103 counts 9 tickets in every row scenario, drawn or not', async () => {
   assert.equal(view.find({ type: 'Progress' })?.props.label, '0 of 9 merged')
   await view.unmount()
 })
+
+test('a canceled row shows a grey Canceled badge and its Jira status, not Merged', async () => {
+  const t = { ...rows.merged, state: 'Canceled' as const, status: 'Closed - Canceled', prs: [] }
+  const view = await mount(panel, { host: served({ epics: [epicWith([t])], runs: [], lanes: { inUse: 0, cap: 3 }, activity: [] }) })
+  assert.deepEqual(view.errors, [])
+  const badge = view.find({ type: 'Badge', text: 'Canceled' })
+  assert.equal(badge?.props.tone, 'neutral')
+  assert.equal(view.find({ type: 'Badge', text: 'Merged' }), null)
+  assert.equal(view.find({ type: 'Collapsible', text: /#1104 Order list page/ })?.props.description, 'Closed - Canceled')
+  await view.unmount()
+})

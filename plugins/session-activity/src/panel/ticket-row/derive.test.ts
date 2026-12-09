@@ -29,6 +29,8 @@ test('folded line falls back to nothing when the model has no data for it', () =
   assert.equal(foldedLine({ ...bare, state: 'PR open' }, now), null)
   assert.equal(foldedLine({ ...bare, state: 'Merged' }, now), null)
   assert.equal(foldedLine({ ...bare, state: 'Stuck' }, now), null)
+  assert.equal(foldedLine({ ...rows.merged, state: 'Canceled' }, now), null, 'a canceled row shows no state line')
+  assert.equal(foldedLine({ ...rows.merged, state: 'Canceled', status: 'Closed - Canceled' }, now), 'Closed - Canceled')
   assert.equal(foldedLine({ ...bare, state: 'Failed' }, now), null)
   assert.equal(foldedLine({ ...bare, state: 'Running', startedAt: null, retry: { ...bare.retry, count: 1 } }, now), 'Retry 1 of 1 · started just now')
   assert.equal(foldedLine({ ...rows['pr-open'], prs: [{ ...rows['pr-open'].prs[0], checks: { done: 8, total: 8, failing: 0, running: false } }] }, now), 'Checks 8/8')

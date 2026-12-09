@@ -6,7 +6,8 @@ function countEpic(tickets2, cap) {
   const n = (s) => tickets2.filter((t) => t.state === s).length;
   return {
     merged: n("Merged"),
-    total: tickets2.length,
+    // A canceled ticket is no longer work: out of the total, so the rest merged ends the epic.
+    total: tickets2.length - n("Canceled"),
     mergeReady: n("Merge-ready"),
     needsYou: n("Needs you"),
     stuck: n("Stuck"),
@@ -200,6 +201,7 @@ var tickets = [
     prs: [{ number: 71, url: "https://github.com/acme/shop/pull/71", state: "Open", checks: { done: 2, total: 3, failing: 0, running: true }, review: null }]
   }),
   jira(42, "Tax line", "Queued", "To Do"),
+  jira(44, "Gift wrap option", "Canceled", "Closed - Canceled"),
   jira(43, "Receipt email", "Merged", "Done", { prs: [{ number: 66, url: "https://github.com/acme/shop/pull/66", state: "Merged", checks: { done: 4, total: 4, failing: 0, running: false }, review: "Approved" }] })
 ];
 var act2 = (type, ticketId, m, detail) => ({ type, epicId: "SHOP-40", ticketId, at: ago(m), ...detail && { detail } });
@@ -209,6 +211,7 @@ var model = () => ({
   lanes: { inUse: 1, cap: 3 },
   activity: [
     act2("PR opened", "SHOP-41", 12, { pr: { number: 71, url: "https://github.com/acme/shop/pull/71" } }),
+    act2("Canceled", "SHOP-44", 30),
     act2("Merged", "SHOP-43", 50, { pr: { number: 66, url: "https://github.com/acme/shop/pull/66" } }),
     act2("Epic started", null, 120)
   ]

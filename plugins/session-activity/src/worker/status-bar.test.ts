@@ -82,3 +82,8 @@ test('a Jira epic shows by key, its one asking ticket too', () => {
   shows('SHOP-40 · 1 needs you · 1 of 9 merged', 'warning', undefined, jira(epicWith(1103, 9, 1, ['Needs you']), 'SHOP-40'))
   assert.equal((item(jira(epicWith(1103, 9, 1, ['Needs you']), 'SHOP-40'), epicWith(1140, 3, 0)) as any).tooltip.split('\n')[0], 'Epic SHOP-40: 1 of 3 lanes active, SHOP-40-0 needs you')
 })
+
+test('a canceled ticket is out of the progress: 3 merged and 1 canceled read all 3 merged', () => {
+  shows('#1103 · all 3 merged', 'success', undefined, epicWith(1103, 4, 3, ['Canceled'], { end: 'done' }))
+  shows('#1103 · 1 of 3 merged', 'accent', undefined, epicWith(1103, 4, 1, ['Canceled', 'Running']))
+})

@@ -9,6 +9,7 @@ export type LaneState =
   | 'In review'
   | 'Merge-ready'
   | 'Merged'
+  | 'Canceled'
   | 'Failed'
   | 'Stuck'
 
@@ -101,6 +102,7 @@ export type ActivityType =
   | 'PR opened'
   | 'Reviewer verdict'
   | 'Merged'
+  | 'Canceled'
   | 'Failed after retry'
 
 /** What the ticket showed when the event happened, so a later line still reads as it did then. Absent on older log entries. */
