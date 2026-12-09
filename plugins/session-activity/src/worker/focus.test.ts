@@ -1,5 +1,5 @@
 import { assert, test } from 'orca/testing'
-import { homesOf, isFocus, owned, type Focus, type Tree } from './focus'
+import { homesOf, isFocus, owned, resolved, sameIdentity, type Focus, type Tree } from './focus'
 import type { OrcaRunState } from './orca'
 
 const LOCAL: Focus = { workspaceId: 'repo1::/w/app', rowId: 'repo1::/w/app', path: '/w/app', env: null }
@@ -65,4 +65,39 @@ test('by Start: what was started from the focused workspace, by its context or r
   const starts: [string, string | undefined][] = [['acme/app#99', LOCAL.workspaceId], ['task:run_t', 'wt_ssh'], ['acme/app#7', 'elsewhere'], ['acme/app#8', undefined]]
   assert.deepEqual(ids(owned(LOCAL, { ...none, starts })), ['acme/app#99'])
   assert.deepEqual(ids(owned(SSH, { ...none, starts })), ['task:run_t'])
+})
+
+const UUID = '0c1d2e3f-4a5b-4c6d-8e7f-901a2b3c4d5e'
+/** As this computer names a worktree on an SSH host: `identity:` and the host's key, whose host part the host itself calls `local`. */
+const ID: Focus = { workspaceId: `identity:wt2:ssh-devbox:${UUID}`, rowId: `identity:wt2:ssh-devbox:${UUID}`, path: null }
+const held = (over: Partial<Tree> = {}): Tree => ({ id: 'devrepo::/workspace/app', path: '/workspace/app', parent: null, run: null, identity: `wt2:local:${UUID}`, instanceId: UUID, ...over })
+
+test('by identity: an identity: focus is its worktree by key, by address, or by instance id whatever the host part', () => {
+  assert.equal(sameIdentity(`identity:wt2:local:${UUID}`, held()), true)
+  assert.equal(sameIdentity('identity:wt2:x:y', held({ address: 'identity:wt2:x:y' })), true)
+  assert.equal(sameIdentity(ID.workspaceId, held()), true)
+  assert.equal(sameIdentity(ID.workspaceId, held({ identity: null })), true)
+})
+
+test('by identity: another instance id, a row with none, or a plain id never matches', () => {
+  assert.equal(sameIdentity('identity:wt2:ssh-devbox:9f8e7d6c-0000-4000-8000-000000000000', held()), false)
+  assert.equal(sameIdentity(ID.workspaceId, held({ identity: null, instanceId: null })), false)
+  assert.equal(sameIdentity(UUID, held()), false)
+  assert.equal(sameIdentity(`repo1::${UUID}`, held()), false)
+})
+
+test('by identity: the focus learns its row\'s folder and environment, and keeps an environment a lookup gave', () => {
+  const trees = new Map<string | null, Tree[]>([[null, []], ['env_dev', [held()]]])
+  assert.deepEqual(resolved(ID, trees), { ...ID, path: '/workspace/app', env: 'env_dev' })
+  assert.deepEqual(resolved({ ...ID, env: 'env_other' }, trees), { ...ID, path: '/workspace/app', env: 'env_other' })
+  assert.deepEqual(resolved({ ...ID, workspaceId: 'identity:wt2:ssh-devbox:other' }, trees).env, undefined)
+})
+
+test('by identity: the linked epic, a lane\'s parent epic, and the run whose terminal is in the row\'s folder', () => {
+  const lane = held({ id: 'devrepo::/workspace/app-1', path: '/workspace/app-1', parent: 'devrepo::/workspace/main', identity: `wt2:local:${UUID}` })
+  const parent = { id: 'devrepo::/workspace/main', path: '/workspace/main', parent: null, run: null, epics: ['SHOP-40'], instanceId: 'aaaaaaaa-0000-4000-8000-000000000000' }
+  assert.deepEqual(ids(owned(ID, { ...none, trees: new Map([['env_dev', [held({ epics: ['SHOP-41'] })]]]) })), ['SHOP-41'])
+  assert.deepEqual(ids(owned(ID, { ...none, trees: new Map([['env_dev', [parent, lane]]]) })), ['SHOP-40'])
+  const runs = new Map([['acme/app#5', state('run_ssh', { environment: 'env_dev', panes: { term_c: pane('devrepo::/workspace/app', '/workspace/app') } })], ['acme/app#6', state('run_here', { panes: { term_c: pane('repo1::/workspace/app', '/workspace/app') } })]])
+  assert.deepEqual(ids(owned(ID, { ...none, runs, homes: homesOf(runs), trees: new Map([['env_dev', [held({ id: 'other' })]]]) })), ['acme/app#5'])
 })

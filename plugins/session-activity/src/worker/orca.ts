@@ -76,6 +76,10 @@ export type WorktreeLinks = {
   runs: string[]
   parent: string | null
   run: string | null
+  /** What an `identity:` workspace id names: the identity key, the instance id and the address. */
+  identity: string | null
+  instanceId: string | null
+  address: string | null
 }
 
 /**
@@ -110,7 +114,10 @@ export async function readLinks(cli: Cli): Promise<WorktreeLinks[]> {
         jira,
         runs: [...(runsOf.get(w.id) ?? [])],
         parent: w.lineage?.parentWorktreeId ?? w.parentWorktreeId ?? null,
-        run: w.lineage?.orchestrationRunId ?? null
+        run: w.lineage?.orchestrationRunId ?? null,
+        identity: w.identity?.key ?? null,
+        instanceId: w.instanceId ?? w.identity?.instanceId ?? null,
+        address: w.address?.worktree ?? null
       }
     })
 }

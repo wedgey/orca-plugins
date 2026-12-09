@@ -215,7 +215,10 @@ async function readLinks(cli) {
       jira,
       runs: [...runsOf.get(w.id) ?? []],
       parent: w.lineage?.parentWorktreeId ?? w.parentWorktreeId ?? null,
-      run: w.lineage?.orchestrationRunId ?? null
+      run: w.lineage?.orchestrationRunId ?? null,
+      identity: w.identity?.key ?? null,
+      instanceId: w.instanceId ?? w.identity?.instanceId ?? null,
+      address: w.address?.worktree ?? null
     };
   });
 }
@@ -947,6 +950,15 @@ function notifier(orca2) {
 // src/worker/focus.ts
 var isFocus = (f, env, worktreeId, path) => !!f && (!!worktreeId && (worktreeId === f.workspaceId || worktreeId === f.rowId) || // An id names one worktree everywhere; the same folder may be another host's checkout, so a folder needs the environment too.
 !!path && path === f.path && f.env !== void 0 && env === f.env);
+var sameIdentity = (workspaceId, row) => workspaceId.startsWith("identity:") && (!!row.identity && workspaceId === `identity:${row.identity}` || !!row.address && workspaceId === row.address || !!row.instanceId && workspaceId.slice(workspaceId.lastIndexOf(":") + 1) === row.instanceId);
+function resolved(f, trees) {
+  if (f.env !== void 0 && f.path) return f;
+  for (const [env, rows] of trees) {
+    const row = rows.find((r) => sameIdentity(f.workspaceId, r));
+    if (row) return f.env === void 0 ? { ...f, path: row.path, env } : { ...f, path: f.path ?? row.path };
+  }
+  return f;
+}
 function homesOf(runs) {
   const out = /* @__PURE__ */ new Map();
   for (const [id, s] of runs) {
@@ -959,11 +971,12 @@ function homesOf(runs) {
 function owned(f, { runs, trees, starts, lineage, homes }) {
   const mine = /* @__PURE__ */ new Set();
   if (!f) return mine;
+  f = resolved(f, trees);
   for (const [id, workspace] of starts) if (workspace && (workspace === f.workspaceId || workspace === f.rowId)) mine.add(id);
   for (const [id, hs] of homes) if (hs.some((h) => isFocus(f, h.env, h.worktreeId, h.path))) mine.add(id);
   for (const [env, rows] of trees) {
     for (const row of rows) {
-      if (!isFocus(f, env, row.id, row.path)) continue;
+      if (!isFocus(f, env, row.id, row.path) && !sameIdentity(f.workspaceId, row)) continue;
       const parent = row.parent ? rows.find((r) => r.id === row.parent) : void 0;
       for (const epic of [...row.epics ?? [], ...parent?.epics ?? []]) mine.add(epic);
       const tied = row.run ? lineage.get(`${env}|${row.run}`)?.epic : void 0;
@@ -1398,7 +1411,7 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
             lineage.set(`${env}|${run2}`, { epic, path: l.path });
           }
         }
-        trees.set(env, links2.map((l) => ({ id: l.id, path: l.path, parent: l.parent, run: l.run, made: l.runs, epics: epicsAt.get(l.path) })));
+        trees.set(env, links2.map((l) => ({ id: l.id, path: l.path, parent: l.parent, run: l.run, made: l.runs, epics: epicsAt.get(l.path), identity: l.identity, instanceId: l.instanceId, address: l.address })));
         for (const [key, { path }] of lineage) {
           if (key.startsWith(`${env}|`) && !parents.get(path)) {
             lineage.delete(key);
@@ -1669,14 +1682,18 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
     const ctx = await orca2.host.call("workspace.readContext", {});
     if (!ctx?.workspaceId) return null;
     const { workspaces } = await orca2.host.call("workspace.list", {});
-    const host = /^identity:([^/]+)\//.exec(ctx.workspaceId)?.[1] ?? null;
+    const parsed = (/^identity:wt2:(.+):[^:]+$/.exec(ctx.workspaceId) ?? /^identity:([^/]+)\//.exec(ctx.workspaceId))?.[1] ?? null;
+    const host = parsed === "local" ? null : parsed;
+    const identity = ctx.workspaceId.startsWith("identity:");
     const byId = workspaces.find((w) => w.id === ctx.workspaceId);
-    const byName = workspaces.find((w) => w.branch === ctx.branch && w.name === ctx.displayName && (!host || w.hostId === host));
-    const row = byId ?? byName;
+    const named = workspaces.filter((w) => w.branch === ctx.branch && w.name === ctx.displayName);
+    const byName = named.find((w) => !host || w.hostId === host);
+    const row = byId ?? byName ?? (host ? named.find((w) => !w.hostId) : void 0);
     const rowId = (byId ?? (host ? byName : void 0))?.id ?? ctx.workspaceId;
-    return { workspaceId: ctx.workspaceId, rowId, path: row?.path ?? ctx.workspaceId.split("::")[1] ?? null, hostId: row?.hostId };
+    const known = identity && !byId ? resolved({ workspaceId: ctx.workspaceId, rowId, path: null }, trees).path : null;
+    return { workspaceId: ctx.workspaceId, rowId, path: known ?? row?.path ?? ctx.workspaceId.split("::")[1] ?? null, hostId: row?.hostId, remote: identity && !byId };
   };
-  const onThisComputer = (ws) => (!ws.hostId || ws.hostId === "local") && !!ws.path && isHere(ws.path);
+  const onThisComputer = (ws) => !ws.remote && (!ws.hostId || ws.hostId === "local") && !!ws.path && isHere(ws.path);
   const repoHere = async (ws) => {
     if (!onThisComputer(ws)) {
       const { projectId, environment } = await where(ws.workspaceId).catch((e) => {
@@ -1702,11 +1719,12 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
     const seq = focusSeq;
     const ws = await focused().catch(() => void 0);
     const here = !ws || onThisComputer(ws);
-    const env = () => here ? null : located.get(ws.workspaceId)?.environment;
+    const at = () => ws && resolved({ workspaceId: ws.workspaceId, rowId: ws.rowId, path: ws.path, env: here ? null : located.get(ws.workspaceId)?.environment }, trees);
+    const env = () => at()?.env;
     const take2 = () => {
       if (ws === void 0) return;
       if (seq !== focusSeq && ws?.workspaceId !== focus?.workspaceId) return void (focusRead = true, refresh());
-      focus = ws && { workspaceId: ws.workspaceId, rowId: ws.rowId, path: ws.path, env: env() };
+      focus = at() ?? null;
       if (focus) focusSeen.set(focus.workspaceId, focus);
       focusRead = true;
     };
@@ -1714,14 +1732,15 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
     take2();
     if (here || located.has(ws.workspaceId) || now() < (lostUntil.get(ws.workspaceId) ?? 0)) return;
     lostUntil.set(ws.workspaceId, now() + POLL_MS);
-    focusEnv = (await where(ws.workspaceId).catch(() => null))?.environment ?? null;
+    await where(ws.workspaceId).catch(() => null);
+    focusEnv = env() ?? null;
     take2();
   }
   orca2.events.on("workspace.changed", ({ context }) => {
     const id = context?.workspaceId ?? null;
     if (id === (focus?.workspaceId ?? null)) return;
     focusSeq++;
-    focus = id ? focusSeen.get(id) ?? { workspaceId: id, rowId: id, path: null } : null;
+    focus = id ? resolved(focusSeen.get(id) ?? { workspaceId: id, rowId: id, path: null }, trees) : null;
     if (focus) focusSeen.set(id, focus);
     publish();
     if (focusRead) void refresh();
