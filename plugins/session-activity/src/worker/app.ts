@@ -759,8 +759,10 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     // `identity:wt2:<host>:<instance>` or `identity:<host>/…` names its host; a same-named row on another host is another computer's checkout.
     const host = (/^identity:wt2:(.+):[^:]+$/.exec(ctx.workspaceId) ?? /^identity:([^/]+)\//.exec(ctx.workspaceId))?.[1] ?? null
     const byId = workspaces.find((w) => w.id === ctx.workspaceId)
-    const byName = workspaces.find((w) => w.branch === ctx.branch && w.name === ctx.displayName && (!host || w.hostId === host))
-    const row = byId ?? byName
+    const named = workspaces.filter((w) => w.branch === ctx.branch && w.name === ctx.displayName)
+    const byName = named.find((w) => !host || w.hostId === host)
+    // A row that records no host still gives the folder; only a row on another host is another checkout.
+    const row = byId ?? byName ?? (host ? named.find((w) => !w.hostId) : undefined)
     // Without a host to tie it to, a name match is not trusted with the launch.
     const rowId = (byId ?? (host ? byName : undefined))?.id ?? ctx.workspaceId
     return { workspaceId: ctx.workspaceId, rowId, path: row?.path ?? ctx.workspaceId.split('::')[1] ?? null, hostId: row?.hostId }

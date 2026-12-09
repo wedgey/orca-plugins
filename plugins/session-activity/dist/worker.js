@@ -1684,8 +1684,9 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
     const { workspaces } = await orca2.host.call("workspace.list", {});
     const host = (/^identity:wt2:(.+):[^:]+$/.exec(ctx.workspaceId) ?? /^identity:([^/]+)\//.exec(ctx.workspaceId))?.[1] ?? null;
     const byId = workspaces.find((w) => w.id === ctx.workspaceId);
-    const byName = workspaces.find((w) => w.branch === ctx.branch && w.name === ctx.displayName && (!host || w.hostId === host));
-    const row = byId ?? byName;
+    const named = workspaces.filter((w) => w.branch === ctx.branch && w.name === ctx.displayName);
+    const byName = named.find((w) => !host || w.hostId === host);
+    const row = byId ?? byName ?? (host ? named.find((w) => !w.hostId) : void 0);
     const rowId = (byId ?? (host ? byName : void 0))?.id ?? ctx.workspaceId;
     return { workspaceId: ctx.workspaceId, rowId, path: row?.path ?? ctx.workspaceId.split("::")[1] ?? null, hostId: row?.hostId };
   };

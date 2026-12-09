@@ -1591,10 +1591,23 @@ test('a switch to an identity: workspace whose row a list already holds posts it
   await w.deactivate()
 })
 
+test('an identity: workspace whose list row records no host still takes its folder from that row, once its environment is located', async () => {
+  const results = {
+    'workspace.readContext': { workspaceId: IDENTITY, branch: 'main', displayName: 'app', terminals: [] },
+    'workspace.list': { workspaces: [{ id: 'wt_ssh', kind: 'worktree', name: 'app', path: '/workspace/app', branch: 'main', hostId: null }], truncated: false }
+  }
+  const { w } = await mount(runIn('env_dev'), { results })
+  await w.request('epics.open', {})
+  assert.equal(ticketOf((await w.request('epics.refresh', {})) as Model).state, 'Needs you')
+  assert.deepEqual(w.refusals, [])
+  await w.deactivate()
+})
+
 test('an identity: workspace whose instance id no row has shows nothing', async () => {
   const answers = atIdentity(runIn('env_dev'), identityRow({ identity: { key: 'wt2:local:other' }, instanceId: 'other', address: null }))
-  const { w } = await mount(answers, { storage: { environments: ['env_dev'] }, results: identityFocus })
+  const { w, cli } = await mount(answers, { storage: { environments: ['env_dev'] }, results: identityFocus })
   assert.deepEqual(((await w.request('epics.refresh', {})) as Model).epics, [])
+  assert.ok(cli.calls.some((c) => c[2] === 'list' && c[1] === 'worktree' && envOf(c) === 'env_dev'))
   await w.deactivate()
 })
 
