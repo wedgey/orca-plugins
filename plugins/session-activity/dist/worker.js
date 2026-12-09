@@ -1553,7 +1553,9 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
           (a) => isRunEvent(a) ? shownRuns.has(a.runId) && a.at > (storedRuns[a.runId]?.removed ?? "") : shown.has(a.epicId) && a.at > (stored[a.epicId]?.removed ?? "")
         )
       };
-      const kept = Object.fromEntries([...Object.entries(homes), ...homesOf(runs)].filter(([id]) => shown.has(id) || shownRuns.has(id)));
+      const merged = new Map(Object.entries(homes));
+      for (const [id, open] of homesOf(runs)) merged.set(id, [...new Map([...merged.get(id) ?? [], ...open].map((h) => [`${h.env}|${h.worktreeId}|${h.path}`, h])).values()]);
+      const kept = Object.fromEntries([...merged].filter(([id]) => shown.has(id) || shownRuns.has(id)));
       if (JSON.stringify(kept) !== JSON.stringify(homes)) {
         homes = kept;
         await save("homes", homes);
@@ -1695,7 +1697,8 @@ function start(orca2, { cli, now, tm = gitHub(cli), isHere = existsSync2 }) {
     const here = !ws || onThisComputer(ws);
     const env = () => here ? null : located.get(ws.workspaceId)?.environment;
     const take2 = () => {
-      if (ws === void 0 || seq !== focusSeq && ws?.workspaceId !== focus?.workspaceId) return;
+      if (ws === void 0) return;
+      if (seq !== focusSeq && ws?.workspaceId !== focus?.workspaceId) return void (focusRead = true, refresh());
       focus = ws && { workspaceId: ws.workspaceId, rowId: ws.rowId, path: ws.path, env: env() };
       if (focus) focusSeen.set(focus.workspaceId, focus);
       focusRead = true;

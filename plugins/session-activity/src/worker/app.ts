@@ -634,7 +634,10 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
           isRunEvent(a) ? shownRuns.has(a.runId) && a.at > (storedRuns[a.runId]?.removed ?? '') : shown.has(a.epicId) && a.at > (stored[a.epicId]?.removed ?? '')
         )
       }
-      const kept = Object.fromEntries([...Object.entries(homes), ...homesOf(runs)].filter(([id]) => shown.has(id) || shownRuns.has(id)))
+      // A union: a run whose coordinator closed while its lanes stay open still belongs where the coordinator ran.
+      const merged = new Map(Object.entries(homes))
+      for (const [id, open] of homesOf(runs)) merged.set(id, [...new Map([...(merged.get(id) ?? []), ...open].map((h) => [`${h.env}|${h.worktreeId}|${h.path}`, h])).values()])
+      const kept = Object.fromEntries([...merged].filter(([id]) => shown.has(id) || shownRuns.has(id)))
       if (JSON.stringify(kept) !== JSON.stringify(homes)) {
         homes = kept
         await save('homes', homes)
@@ -805,7 +808,9 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     const env = () => (here ? null : located.get(ws!.workspaceId)?.environment)
     // A host error keeps the last focus; a read that began before a switch only fills in the workspace the switch named.
     const take = () => {
-      if (ws === undefined || (seq !== focusSeq && ws?.workspaceId !== focus?.workspaceId)) return
+      if (ws === undefined) return
+      // A switch landed during this read: the next refresh reads the workspace it named.
+      if (seq !== focusSeq && ws?.workspaceId !== focus?.workspaceId) return void ((focusRead = true), refresh())
       focus = ws && { workspaceId: ws.workspaceId, rowId: ws.rowId, path: ws.path, env: env() }
       if (focus) focusSeen.set(focus.workspaceId, focus)
       focusRead = true

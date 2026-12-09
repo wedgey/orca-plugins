@@ -1518,3 +1518,56 @@ test('a worktree owns the epic run whose lanes were made from it, with no termin
   assert.deepEqual(model.epics.map((e) => e.id), [EPIC])
   await w.deactivate()
 })
+
+test('a prompt-started epic stays in its workspace after its coordinator closes before a lane, and the lane\'s worktree goes', async () => {
+  const answers = recorded()
+  const terminals = fixture('orca-terminal-list.json')
+  for (const t of terminals.result.terminals) if (t.handle === LANE) Object.assign(t, { worktreeId: 'repo1::/w/lane', worktreePath: '/w/lane' })
+  answers['orca terminal list'] = terminals
+  const { w, model } = await mount(answers)
+  assert.deepEqual(model.epics.map((e) => e.id), [EPIC])
+  answers['orca terminal list'] = { ok: true, result: { terminals: terminals.result.terminals.filter((t: { handle: string }) => t.handle === LANE) } }
+  assert.deepEqual(((await w.request('epics.refresh', {})) as Model).epics.map((e) => e.id), [EPIC])
+  answers['orca terminal list'] = { ok: true, result: { terminals: [] } }
+  assert.deepEqual(((await w.request('epics.refresh', {})) as Model).epics.map((e) => e.id), [EPIC])
+  await w.deactivate()
+})
+
+test('a switch while the first focus read is in flight still gets its refresh', async () => {
+  // The worker's first read gets the old workspace and waits on the list; the switch lands while it waits.
+  const old = { workspaceId: 'repo1::/w/other', branch: 'other', displayName: 'other', terminals: [] }
+  let current: unknown = old
+  let release = () => {}
+  const held = new Promise<void>((r) => (release = r))
+  let first = true
+  const list = async () => {
+    if (first) {
+      first = false
+      await held
+    }
+    return sshWorkspace['workspace.list']
+  }
+  const cli = fakeCli(runIn('env_dev'))
+  let app: { stop(): void } | undefined
+  const module = {
+    default: (orca: Parameters<typeof start>[0]) => {
+      app = start(orca, { cli, now: () => NOW, isHere: (path) => path.startsWith('/repo/') })
+    },
+    deactivate: () => app?.stop()
+  }
+  const w = await mountWorker(module as never, {
+    host: mockHost({ results: { 'workspace.readContext': () => current, 'workspace.list': list } }),
+    events: ['agent.status.changed', 'workspace.changed']
+  })
+  for (let i = 0; i < 100 && first; i++) await new Promise((r) => setTimeout(r, 10))
+  assert.equal(first, false, 'the first read is waiting on the list')
+  current = sshWorkspace['workspace.readContext']
+  // `emit` waits for the worker's host calls too, so the held list is released while it runs.
+  const emitted = w.emit('workspace.changed', { context: sshWorkspace['workspace.readContext'] })
+  await new Promise((r) => setTimeout(r, 10))
+  release()
+  await emitted
+  const shown = await postedWhen(w as never, (m) => m.epics.some((e) => e.id === EPIC))
+  assert.equal(ticketOf(shown).state, 'Needs you')
+  await w.deactivate()
+})
