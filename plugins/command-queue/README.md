@@ -1,5 +1,123 @@
 # Command Queue for Orca
 
+## Claude Code on a Mac — fork profile
+
+This fork adds an opt-in `claude-macos` profile. The original implementation and MIT
+copyright belong to [wedgey/orca-plugins](https://github.com/wedgey/orca-plugins).
+The legacy and SSH modes below keep their previous behavior.
+
+The Mac profile queues **all recognized finite heavy runs**, including one test file,
+package-filtered tests, lint, typecheck, build and verify. All lanes and repositories
+share one machine budget, initially **one running process family**. A task in `tests`
+and a task in `e2e` compete for that same budget. Per-run slot flags can only lower
+the policy limit.
+
+Local runs use the same persistent gate whether Orca is open, closed, restarting or
+unreachable. The HTTP broker observes this gate rather than granting another local
+budget. A missing heartbeat does not free running work. A separate process group,
+start identities and a startup barrier retain the reservation if the wrapper dies.
+Nested queue calls verify real ancestry and serialize sibling calls inside the family.
+
+### Explicit setup
+
+After installing this fork and its launcher in Orca, run:
+
+```sh
+~/.agents/bin/command-queue setup claude-macos
+~/.agents/bin/command-queue doctor
+~/.agents/bin/command-queue config get
+```
+
+Setup writes `~/.agents/command-queue/config.json`, installs the launcher, and adds only
+the Claude `PreToolUse` hook in `~/.claude/settings.json`. It preserves existing hooks
+and permissions, keeps the original settings in `backup/claude-original.json`, and
+is idempotent. Running a test or loading a panel does not install a user hook.
+Restart existing Claude sessions after setup so they load the hook.
+
+The hook changes `tool_input.command` through `updatedInput`, without returning an
+`allow` decision. Claude still applies its permission policy. The same classifier
+is used by Orca's Bash hook and the standalone hook when Orca is offline. The latter
+is required to cover Claude sessions outside Orca. Custom Claude configuration homes
+need the equivalent hook in that home's settings; setup currently targets the default home.
+
+The gate lives in `~/.agents/command-queue/machine-state`, independent of project cwd,
+worktrees, `COMMAND_QUEUE_HOME` and `COMMAND_QUEUE_DIR`. Once the canonical Mac profile
+is active, those legacy path overrides and `CI=1` do not choose a different budget.
+The transaction lock uses macOS `/usr/bin/lockf` with an inherited file descriptor;
+its permanent lock file must not be deleted during work. Unsupported process
+inspection, corrupt state or a missing lock helper prevents admission.
+
+```sh
+~/.agents/bin/command-queue config set machineSlots=1 workerBudget=2 turboConcurrency=2
+~/.agents/bin/command-queue run --queue=tests -- pnpm verify:changed
+~/.agents/bin/command-queue status
+```
+
+The panel reads this same state and supports stop and priority reordering. Let the
+queued command wait; do not start a second copy or bypass the queue. Do not remove
+the profile or delete its state while work remains active.
+
+### Worker budget and project integration
+
+The profile exports `VITEST_MAX_WORKERS`, `TURBO_CONCURRENCY` and these integration
+variables, initially 2: `COMMAND_QUEUE_MAX_WORKERS`,
+`COMMAND_QUEUE_TURBO_CONCURRENCY`, `COMMAND_QUEUE_API_SHARDS`.
+Smaller explicit limits are retained. Known direct argv for Vitest, Jest, Playwright,
+Node test and Turbo are capped, including supported package-manager exec wrappers.
+Turbo's `--parallel` is removed in this adapter because it ignores concurrency.
+Literal single shell commands can be adapted safely; compound shell scripts keep
+their original text and inherit the budget environment.
+
+**This is not an OS CPU/RAM quota.** A custom script must consume the budget. The
+existing eshop API runner accepts `--shards`; it does not yet read these variables.
+Its caller must map the budget explicitly, for example:
+
+```js
+const requested = Number(process.env.COMMAND_QUEUE_API_SHARDS || 2)
+const shards = Number.isInteger(requested) && requested > 0 ? Math.min(requested, 2) : 2
+const command = ['node', 'scripts/api-test-parallel.mjs', '--shards', String(shards)]
+// Pass command to the existing runner entrypoint; retain its arguments and exit code.
+```
+
+For `verify:all` / `pnpm test`, apply that integration inside the custom runner or
+its caller, not only to a manual top-level command. The plugin cannot infer or
+rewrite every subprocess spawned by arbitrary JavaScript.
+
+Turbo's strict env mode also requires passing the cooperating budget and nested
+lease variables to tasks. Add these entries to existing `globalPassThroughEnv`:
+
+```json
+[
+  "COMMAND_QUEUE_MACHINE_LEASE", "COMMAND_QUEUE_HELD",
+  "COMMAND_QUEUE_MAX_WORKERS", "COMMAND_QUEUE_TURBO_CONCURRENCY",
+  "COMMAND_QUEUE_API_SHARDS", "VITEST_MAX_WORKERS", "TURBO_CONCURRENCY"
+]
+```
+
+Keep `envMode: "strict"`. Repository-specific command prefixes can still be declared
+in `.orca/command-queue.json`; the profile additionally recognizes the eshop verify,
+parallel API and `node ace test` entrypoints. Unknown scripts require an explicit rule.
+
+### Coverage and removal
+
+Supported target: Claude Code Bash on macOS, with the standalone global hook installed.
+Codex and other agents retain legacy coverage and are not the enforcement target
+of this profile. Ordinary test/build process families are tracked; a program that
+deliberately daemonizes into another session requires separate integration. A user
+or process with the same filesystem privileges can alter settings, so this is not
+a security sandbox against hostile code.
+
+Use the panel's uninstall after finishing/stopping active work. It removes its own
+hook entries and keeps unrelated hooks and permissions. In the Mac profile it
+atomically closes admission and retains the closed gate, permanent lock, canonical
+profile marker and backups. A concurrent caller cannot create a fresh second gate.
+Explicit setup reopens it after confirming that no work remains. Inspect the saved original
+settings before manually restoring a whole file, because other tools may have
+changed it since setup. Do not run this fork and a separately configured upstream
+queue as two independent enforcement systems.
+
+## Legacy profile
+
 Run many coding agents in parallel without overloading your machine. Command Queue is an
 [Orca](https://github.com/stablyai/orca) plugin that puts heavy commands (test suites, typechecks,
 builds, e2e runs) into a queue with a fixed number of slots. It works on your local machine, on

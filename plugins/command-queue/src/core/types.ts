@@ -56,6 +56,11 @@ export type SshHostConfig = {
 }
 
 export type QueueConfig = {
+  /** Opt-in durable local macOS admission. Legacy behavior is the default. */
+  profile: 'legacy' | 'claude-macos'
+  machineSlots: number
+  workerBudget: number
+  turboConcurrency: number
   hostScope: HostScope
   /** Dynamic queue lanes with their slot counts and mapped command prefixes. */
   lanes: QueueLane[]

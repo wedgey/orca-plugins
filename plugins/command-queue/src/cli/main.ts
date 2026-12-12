@@ -4,9 +4,10 @@ import os from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { createBrokerClient, resolveBrokerInfo } from '../core/broker-client.ts'
 import { findUnqueuedHeavy, queuedForm, triage } from '../core/classify.ts'
-import { applyConfigEntries, loadEffectiveQueueRules, readConfig, writeConfig } from '../core/config.ts'
+import { decideClaudeMachineCommand } from '../core/claude-machine-hook.ts'
+import { applyConfigEntries, loadEffectiveQueueRules, readActiveConfig, readConfig, writeConfig } from '../core/config.ts'
 import { ALL_HOOK_AGENTS, installHook, inspectHook, removeHook } from '../core/hooks.ts'
-import { launcherPath } from '../core/launcher.ts'
+import { installLauncher, launcherPath } from '../core/launcher.ts'
 import {
   findLocalDuplicate,
   isLocalQueueFull,
@@ -14,8 +15,10 @@ import {
   snapshotLocalQueues,
   stopLocalSlot,
 } from '../core/local-queue.ts'
-import { resolvePaths, validQueueName } from '../core/paths.ts'
+import { HOME_ENV, STATE_DIR_ENV, resolvePaths, validQueueName } from '../core/paths.ts'
 import { runQueuedCommand } from '../core/runner.ts'
+import { moveMachineTicket, reopenMachineGate } from '../core/machine-gate.ts'
+import { snapshotMachineQueues, stopMachineSlot } from '../core/machine-status.ts'
 import { readMachineMetrics } from '../core/system.ts'
 import type { FullStatusSnapshot, MoveDirection, Priority } from '../core/types.ts'
 
@@ -30,9 +33,16 @@ Commands:
   lane list | set <id> [--slots=<n>] | rm <id> | add-cmd <id> <command> | rm-cmd <id> <command>
   group list | set <id> <name> <hostId,...> | rm <id>
   config get | set key=value ...
+  setup claude-macos
   install-hooks | uninstall-hooks
   doctor
 `
+
+function activePaths(env: NodeJS.ProcessEnv) {
+  readActiveConfig(env) // Validate canonical configuration before honoring legacy overrides.
+  const canonical = resolvePaths({ ...env, [HOME_ENV]: undefined, [STATE_DIR_ENV]: undefined })
+  return readConfig(canonical.config).profile === 'claude-macos' ? canonical : resolvePaths(env)
+}
 
 function readStdin(): string {
   try {
@@ -104,7 +114,7 @@ async function handleHook(agent: string, env: NodeJS.ProcessEnv): Promise<number
   const { command, powershell, background } = extractCommand(input)
   if (!command) return emitPass()
   const cwd = input.cwd || process.cwd()
-  const paths = resolvePaths(env)
+  const paths = activePaths(env)
   const launcher = launcherPath(paths.binDir).replace(/\\/g, '/')
   const usePs = powershell || (agent === 'codex' && process.platform === 'win32')
 
@@ -142,6 +152,21 @@ async function handleHook(agent: string, env: NodeJS.ProcessEnv): Promise<number
     return emitDeny(suggest)
   }
 
+  const config = readActiveConfig(env)
+  if (agent === 'claude' && config.profile === 'claude-macos') {
+    const decision = decideClaudeMachineCommand({ command, cwd, config, env, launcher, background })
+    if ('deny' in decision) return emitDeny(decision.deny)
+    if ('command' in decision) {
+      process.stdout.write(`${JSON.stringify({
+        hookSpecificOutput: {
+          hookEventName: 'PreToolUse',
+          updatedInput: { ...input.tool_input, command: decision.command },
+        },
+      })}\n`)
+    }
+    return 0
+  }
+
   // Ask the broker first when reachable (knows cross-host shared/grouped queue state & live dynamic lanes)
   const brokerInfo = resolveBrokerInfo(paths.broker, env)
   if (brokerInfo) {
@@ -167,7 +192,6 @@ async function handleHook(agent: string, env: NodeJS.ProcessEnv): Promise<number
   }
 
   // Local offline decision
-  const config = readConfig(paths.config)
   const rules = loadEffectiveQueueRules(cwd, env, config)
   const triaged = triage(command, background, env, rules)
   if ('deny' in triaged) return emitDeny(triaged.deny)
@@ -260,7 +284,28 @@ function formatStatusText(status: FullStatusSnapshot): string {
 
 export async function runCli(argv: string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
   const [sub, ...rest] = argv
-  const paths = resolvePaths(env)
+  const paths = activePaths(env)
+  if (sub === 'setup') {
+    if (rest.length !== 1 || rest[0] !== 'claude-macos' || process.platform !== 'darwin') {
+      process.stderr.write('Usage on macOS: command-queue setup claude-macos\n')
+      return 2
+    }
+    // Explicit setup is the only command here that changes the user's Claude hook.
+    const canonical = resolvePaths({ ...env, [HOME_ENV]: undefined, [STATE_DIR_ENV]: undefined })
+    if (!reopenMachineGate(canonical.machineStateDir)) {
+      process.stderr.write('Finish or stop queued work before setting up the machine profile.\n')
+      return 1
+    }
+    const config = writeConfig(canonical.config, { ...readConfig(canonical.config), profile: 'claude-macos' })
+    const launcher = installLauncher(canonical, { cliPath: fileURLToPath(import.meta.url) })
+    const hook = installHook(canonical, 'claude', launcher)
+    if (!hook.installed || hook.error) {
+      process.stderr.write(`${hook.error ?? 'Claude hook installation failed'}\n`)
+      return 1
+    }
+    process.stdout.write(`${JSON.stringify({ ok: true, profile: config.profile, machineSlots: config.machineSlots, hook, launcher })}\n`)
+    return 0
+  }
 
   if (sub === 'run') {
     const parsed = parseRunFlags(rest)
@@ -268,7 +313,7 @@ export async function runCli(argv: string[], env: NodeJS.ProcessEnv = process.en
       process.stderr.write(`${parsed.error}\n${USAGE}`)
       return 2
     }
-    const config = readConfig(paths.config)
+    const config = readActiveConfig(env)
     const timeoutMs =
       Number.isFinite(parsed.timeoutMs)
         ? parsed.timeoutMs
@@ -282,7 +327,6 @@ export async function runCli(argv: string[], env: NodeJS.ProcessEnv = process.en
       timeoutMs,
       command: parsed.command,
       env,
-      config,
     })
   }
 
@@ -314,7 +358,9 @@ export async function runCli(argv: string[], env: NodeJS.ProcessEnv = process.en
             machine,
           },
         ],
-        queues: snapshotLocalQueues({ stateDir: paths.stateDir, config, env, sampleCpu: true }),
+        queues: config.profile === 'claude-macos'
+          ? snapshotMachineQueues({ stateDir: paths.machineStateDir, config, sampleCpu: true })
+          : snapshotLocalQueues({ stateDir: paths.stateDir, config, env, sampleCpu: true }),
       }
     }
     process.stdout.write(asJson ? `${JSON.stringify(snap, null, 2)}\n` : formatStatusText(snap))
@@ -333,7 +379,10 @@ export async function runCli(argv: string[], env: NodeJS.ProcessEnv = process.en
         return 0
       }
     }
-    const local = stopLocalSlot(paths.stateDir, queue, slot)
+    const config = readConfig(paths.config)
+    const local = config.profile === 'claude-macos'
+      ? stopMachineSlot(paths.machineStateDir, config, queue, slot)
+      : stopLocalSlot(paths.stateDir, queue, slot)
     process.stdout.write(`${JSON.stringify(local)}\n`)
     return local.ok ? 0 : 1
   }
@@ -349,7 +398,9 @@ export async function runCli(argv: string[], env: NodeJS.ProcessEnv = process.en
         return 0
       }
     }
-    const local = moveLocalTicket(paths.stateDir, ticket, where)
+    const local = readConfig(paths.config).profile === 'claude-macos'
+      ? moveMachineTicket(paths.machineStateDir, ticket, where)
+      : moveLocalTicket(paths.stateDir, ticket, where)
     process.stdout.write(`${JSON.stringify(local)}\n`)
     return local.ok ? 0 : 1
   }
@@ -532,5 +583,9 @@ export async function runCli(argv: string[], env: NodeJS.ProcessEnv = process.en
 
 const isMain = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]
 if (isMain) {
-  runCli(process.argv.slice(2)).then((code) => process.exit(code))
+  runCli(process.argv.slice(2)).then((code) => process.exit(code)).catch((error: unknown) => {
+    process.stderr.write(`command-queue: ${error instanceof Error ? error.message : String(error)}\n`)
+    // Claude treats exit 2 as a blocking hook error; exit 1 would silently permit the command.
+    process.exit(process.argv[2] === 'hook' && process.argv[3] === 'claude' ? 2 : 1)
+  })
 }

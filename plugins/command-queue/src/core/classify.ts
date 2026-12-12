@@ -178,20 +178,22 @@ const scoped = (args: string[]) =>
 
 const isShortInfo = (tool: string, args: string[]) => args.length === 1 && (args[0] === '-h' || (args[0] === '-v' && !PYTEST.has(tool)))
 
-const neverQueued = (tool: string, args: string[]) =>
-  args.some((a) => WATCH.test(a)) ||
-  (WATCH_SHORT_TOOLS.has(tool) && args.includes('-w')) ||
+const neverQueued = (tool: string, args: string[], includeScoped = false) =>
+  args.some((a, i) => WATCH.test(a) && !(includeScoped && (a.endsWith('=false') || args[i + 1] === 'false'))) ||
+  (WATCH_SHORT_TOOLS.has(tool) && !(includeScoped && tool === 'jest') && args.includes('-w')) ||
   (tool === 'vitest' && VITEST_NO_RUN.has(args[0] ?? ''))
 
-const taskQueue = (tasks: string[]): string | null => {
-  const task = tasks.find((t) => SCRIPT.test(t) && !NEVER_EXITS.test(t))
+const profileScript = (task: string, includeScoped: boolean) => SCRIPT.test(task) || (includeScoped && /^lint(:.+)?$/.test(task))
+const taskQueue = (tasks: string[], includeScoped = false): string | null => {
+  const task = tasks.find((t) => profileScript(t, includeScoped) && !NEVER_EXITS.test(t))
   if (!task) return null
   return /e2e|playwright|cypress/.test(task) ? 'e2e' : 'tests'
 }
 
-function packageScriptQueue(tool: string, args: string[], config: ParsedQueueRules | null): string | null {
-  if (hasFilter(args)) return null
-  const valueFlags = tool === 'npm' ? NPM_VALUE_FLAGS : PM_VALUE_FLAGS
+function packageScriptQueue(tool: string, args: string[], config: ParsedQueueRules | null, includeScoped: boolean): string | null {
+  if (!includeScoped && hasFilter(args)) return null
+  const valueFlags = new Set(tool === 'npm' ? NPM_VALUE_FLAGS : PM_VALUE_FLAGS)
+  if (includeScoped) for (const flag of ['--filter', '--filter-prod', '-F', '--workspace']) valueFlags.add(flag)
   const nextWord = (from: number) => {
     let i = from
     while (i < args.length && (args[i]?.startsWith('-') ?? false)) {
@@ -206,21 +208,22 @@ function packageScriptQueue(tool: string, args: string[], config: ParsedQueueRul
   const name = args[nameAt]
   if (name === undefined) return null
   const forwarded = args.slice(nameAt + 1)
-  if (isRun ? SCRIPT.test(name) : PM_SHORT.has(name) || (tool !== 'npm' && name !== PM_INSTALL && SCRIPT.test(name))) {
-    const queue = taskQueue([name])
-    return queue === 'e2e' || !scoped(forwarded) ? queue : null
+  if (includeScoped && ['exec', 'dlx'].includes(name)) return heavyQueue(commandHead(forwarded.join(' ')), config, true)
+  if (isRun ? profileScript(name, includeScoped) : PM_SHORT.has(name) || (tool !== 'npm' && name !== PM_INSTALL && profileScript(name, includeScoped))) {
+    const queue = taskQueue([name], includeScoped)
+    return includeScoped || queue === 'e2e' || !scoped(forwarded) ? queue : null
   }
-  return !isRun && (tool === 'pnpm' || tool === 'yarn') ? heavyQueue([name, ...forwarded], config) : null
+  return !isRun && (tool === 'pnpm' || tool === 'yarn') ? heavyQueue([name, ...forwarded], config, includeScoped) : null
 }
 
 /**
  * Classifies a command head into a queue name (`tests`, `e2e`, or custom) or `null` when light/scoped/watch.
  */
-export function heavyQueue(head: string[], config: ParsedQueueRules | null = null): string | null {
+export function heavyQueue(head: string[], config: ParsedQueueRules | null = null, includeScoped = false): string | null {
   const [tool, ...args] = head
   if (!tool) return null
   if (args.some((a) => INFO_ANYWHERE.has(a)) || isShortInfo(tool, args)) return null
-  if (neverQueued(tool, args)) return null
+  if (neverQueued(tool, args, includeScoped)) return null
   const declared = declaredQueue(head, config)
   if (declared !== undefined) return declared
   const tests = (heavy: boolean) => (heavy ? 'tests' : null)
@@ -233,40 +236,48 @@ export function heavyQueue(head: string[], config: ParsedQueueRules | null = nul
     case 'rspec':
     case 'phpunit':
     case 'pest':
-      return tests(!scoped(args))
+      return tests(includeScoped || !scoped(args))
     case 'php':
-      return tests((args[0] === 'artisan' && args[1] === 'test' && !scoped(args.slice(2))) || false)
+      return tests((args[0] === 'artisan' && args[1] === 'test' && (includeScoped || !scoped(args.slice(2)))) || false)
     case 'node':
-      return tests(args.includes('--test') && !scoped(args))
+      return tests(
+        (args.includes('--test') && (includeScoped || !scoped(args))) ||
+        (includeScoped && (
+          (/(^|\/)ace(?:\.js)?$/.test(args[0] ?? '') && args[1] === 'test') ||
+          /(^|\/)(?:verify|test-all|api-test-(?:parallel|shard))\.[cm]?js$/.test(args[0] ?? '')
+        )),
+      )
+    case 'unittest':
+      return tests(includeScoped)
     case 'deno':
     case 'mix':
     case 'swift':
     case 'dotnet':
-      return tests((args[0] === 'test' || (tool === 'dotnet' && args[0] === 'build')) && !scoped(args.slice(1)))
+      return tests((args[0] === 'test' || (tool === 'dotnet' && args[0] === 'build')) && (includeScoped || !scoped(args.slice(1))))
     case 'tsc':
       return tests(!args.some((a) => /\.[cm]?tsx?$/.test(a)))
     case 'go':
       return tests(
         GO_HEAVY.has(args[0] ?? '') &&
-          !args.some((a) => a === '-run' || a.startsWith('-run=')) &&
-          !positional(args.slice(1)).some((a) => !a.includes('...')),
+          (includeScoped || (!args.some((a) => a === '-run' || a.startsWith('-run=')) &&
+          !positional(args.slice(1)).some((a) => !a.includes('...')))),
       )
     case 'cargo': {
       const filters = args[0] === 'test' ? args.slice(1) : args[0] === 'nextest' ? args.slice(2) : []
       return tests(
         CARGO_HEAVY.has(args[0] ?? '') &&
-          !args.some((a) => a === '-p' || a === '--package' || a.startsWith('--package=')) &&
-          positional(filters).length === 0,
+          (includeScoped || (!args.some((a) => a === '-p' || a === '--package' || a.startsWith('--package=')) &&
+          positional(filters).length === 0)),
       )
     }
     case 'next':
       return tests(args[0] === 'build')
     case 'turbo':
-      return hasFilter(args) ? null : taskQueue(positional(args[0] === 'run' ? args.slice(1) : args))
+      return !includeScoped && hasFilter(args) ? null : taskQueue(positional(args[0] === 'run' ? args.slice(1) : args), includeScoped)
     case 'nx':
-      return args[0] === 'run-many' ? taskQueue(args.slice(1).flatMap((a) => a.replace(/^--targets?=/, '').split(','))) : null
+      return args[0] === 'run-many' ? taskQueue(args.slice(1).flatMap((a) => a.replace(/^--targets?=/, '').split(',')), includeScoped) : null
     case 'make':
-      return taskQueue(positional(args))
+      return taskQueue(positional(args), includeScoped)
     case 'playwright':
       return args[0] === 'test' ? 'e2e' : null
     case 'cypress':
@@ -281,7 +292,7 @@ export function heavyQueue(head: string[], config: ParsedQueueRules | null = nul
     case 'pnpm':
     case 'yarn':
     case 'bun':
-      return packageScriptQueue(tool, args, config)
+      return packageScriptQueue(tool, args, config, includeScoped)
     default:
       return null
   }
@@ -315,14 +326,14 @@ const bodiesOf = (segment: string) => (SHELL.test(commandHead(segment)[0] ?? '')
 export type HeavyMatch = { segment: string; queue: string; index: number }
 
 /** Finds the first unqueued heavy segment in a shell command. */
-export function findUnqueuedHeavy(command: string, config: ParsedQueueRules | null = null): HeavyMatch | null {
+export function findUnqueuedHeavy(command: string, config: ParsedQueueRules | null = null, includeScoped = false): HeavyMatch | null {
   const segs = commandSegments(command)
   for (const [index, segment] of segs.entries()) {
     if (classifyQueued(segment)) continue
-    const queue = heavyQueue(commandHead(segment), config)
+    const queue = heavyQueue(commandHead(segment), config, includeScoped)
     if (queue) return { segment, queue, index }
     for (const body of bodiesOf(segment)) {
-      const inner = findUnqueuedHeavy(body, config)
+      const inner = findUnqueuedHeavy(body, config, includeScoped)
       if (inner) return { ...inner, index }
     }
   }

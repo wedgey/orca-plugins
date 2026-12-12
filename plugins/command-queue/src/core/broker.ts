@@ -25,8 +25,10 @@ import {
   writeJsonAtomic,
 } from './config.ts'
 import { orderTickets, sameCommand, snapshotLocalQueues } from './local-queue.ts'
+import { moveMachineTicket } from './machine-gate.ts'
+import { snapshotMachineQueues, stopMachineSlot } from './machine-status.ts'
 import { isStalled } from './output.ts'
-import { validQueueName } from './paths.ts'
+import { resolvePaths, validQueueName } from './paths.ts'
 import { memoryAdmits, readMachineMetrics } from './system.ts'
 import type {
   BrokerConnectionInfo,
@@ -47,6 +49,7 @@ export type BrokerOptions = {
   getConfig: () => QueueConfig
   setConfig?: (next: QueueConfig) => void
   stateDir: string
+  machineStateDir?: string
   brokerFile?: string
   launcherPath?: () => string
   resolveWorkspace?: (
@@ -374,7 +377,11 @@ export function createQueueBroker(options: BrokerOptions): QueueBroker {
     const localHostName = os.hostname()
 
     // Merge broker-managed queues with any standalone local-file runs (e.g., runs from another file-queue client or offline runs)
-    const localFileGroups = snapshotLocalQueues({
+    const localFileGroups = cfg.profile === 'claude-macos' ? snapshotMachineQueues({
+      stateDir: options.machineStateDir ?? resolvePaths().machineStateDir,
+      config: cfg,
+      sampleCpu: opts?.sampleLocalCpu,
+    }) : snapshotLocalQueues({
       stateDir: options.stateDir,
       config: cfg,
       hostId: 'local',
@@ -581,6 +588,9 @@ export function createQueueBroker(options: BrokerOptions): QueueBroker {
     expectedPid?: number | null
     expectedCommand?: string | null
   }): { ok: boolean; reason?: string; note?: string } => {
+    if (options.getConfig().profile === 'claude-macos' && (!req.hostId || req.hostId === 'local')) {
+      return stopMachineSlot(options.machineStateDir ?? resolvePaths().machineStateDir, options.getConfig(), req.queue, req.slot, req)
+    }
     reapExpired()
     const matches = [...holders.values()].filter(
       (h) => h.queue === req.queue && h.slot === req.slot && (!req.hostId || h.hostId === req.hostId),
@@ -599,6 +609,10 @@ export function createQueueBroker(options: BrokerOptions): QueueBroker {
   }
 
   const moveWaiter = (ticket: string, where: MoveDirection): { ok: boolean; reason?: string; note?: string } => {
+    if (options.getConfig().profile === 'claude-macos') {
+      const moved = moveMachineTicket(options.machineStateDir ?? resolvePaths().machineStateDir, ticket, where)
+      if (moved.ok) return moved
+    }
     reapExpired()
     if (where !== 'top' && where !== 'up' && where !== 'down') {
       return { ok: false, reason: 'where must be top, up, or down' }
@@ -724,6 +738,10 @@ export function createQueueBroker(options: BrokerOptions): QueueBroker {
       const queue = typeof body.queue === 'string' && validQueueName(body.queue) ? body.queue : 'default'
       const priority: Priority = body.priority === 'gate' ? 'gate' : 'normal'
       const hostId = typeof body.hostId === 'string' && body.hostId.trim() ? body.hostId.trim() : 'local'
+      if (options.getConfig().profile === 'claude-macos' && hostId === 'local') {
+        sendJson(res, 409, { ok: false, error: 'Local Claude runs use the durable machine gate; run command-queue locally.' })
+        return
+      }
       const hostName = typeof body.hostName === 'string' && body.hostName.trim() ? body.hostName.trim() : hostId
       const platform = typeof body.platform === 'string' ? body.platform : 'unknown'
       const cwd = typeof body.cwd === 'string' ? body.cwd : '?'

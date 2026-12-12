@@ -11,7 +11,7 @@ import { rmSync } from 'node:fs'
 import os from 'node:os'
 import { join } from 'node:path'
 import { createBrokerClient, resolveBrokerInfo } from './broker-client.ts'
-import { readConfig, readJsonSafe, resolveMinFreeMb, resolveSlots } from './config.ts'
+import { readActiveConfig, readJsonSafe, resolveMinFreeMb, resolveSlots } from './config.ts'
 import {
   claimableSlots,
   DUPLICATE_EXIT,
@@ -30,7 +30,9 @@ import {
   updateLocalHolder,
   writeLocalTicket,
 } from './local-queue.ts'
+import { MACHINE_HELD_ENV, enqueueMachineTicket, claimMachineTicket, registerMachineChild, heartbeatMachineLease, finishMachineBranch, cancelMachineTicket, machineTicketExists, stopMachineHolder } from './machine-gate.ts'
 import { createOutputTracker } from './output.ts'
+import { applyRunBudget } from './run-budget.ts'
 import { queueDir, resolvePaths, validQueueName } from './paths.ts'
 import { memoryAdmits, processStartTime, readMachineMetrics, sampleProcesses, sleepAsync, stopProcessTree } from './system.ts'
 import type { OutputProgress, Priority, QueueConfig } from './types.ts'
@@ -81,6 +83,8 @@ async function runTrackedChild(opts: {
   cwd: string
   env: NodeJS.ProcessEnv
   heartbeatMs: number
+  durable?: boolean
+  onAbort?: () => void
   onStart?: (childPid: number) => void
   onHeartbeat: (state: { output: OutputProgress; childPid: number | null }) => Promise<{ cancel: boolean }>
 }): Promise<number> {
@@ -89,14 +93,30 @@ async function runTrackedChild(opts: {
   let cancelled = false
 
   return new Promise<number>((resolve) => {
-    child = spawn(opts.command[0]!, opts.command.slice(1), {
+    // A shell barrier prevents work starting before its PID/group is durably registered.
+    const launchCommand = opts.durable ? '/bin/sh' : opts.command[0]!
+    const launchArgs = opts.durable ? ['-c', 'IFS= read -r gate <&3; [ "$gate" = start ] || exit 125; exec 3<&-; exec "$@"', 'command-queue', ...opts.command] : opts.command.slice(1)
+    child = spawn(launchCommand, launchArgs, {
       cwd: opts.cwd,
       env: opts.env,
-      stdio: ['inherit', 'pipe', 'pipe'],
+      stdio: opts.durable ? ['inherit', 'pipe', 'pipe', 'pipe'] : ['inherit', 'pipe', 'pipe'],
+      detached: opts.durable === true,
     })
 
     const childPid = child.pid ?? null
-    if (childPid) opts.onStart?.(childPid)
+    if (childPid) {
+      try {
+        opts.onStart?.(childPid)
+        if (opts.durable) {
+          const barrier = child.stdio[3] as import('node:stream').Writable
+          barrier.on('error', () => undefined)
+          barrier.end('start\n')
+        }
+      } catch {
+        (child.stdio[3] as import('node:stream').Writable | null)?.destroy()
+        child.kill('SIGKILL')
+      }
+    }
 
     const forward = (stream: 'stdout' | 'stderr', source: NodeJS.ReadableStream | null, target: NodeJS.WriteStream) => {
       if (!source) return
@@ -124,13 +144,16 @@ async function runTrackedChild(opts: {
     const abortChild = () => {
       if (cancelled) return
       cancelled = true
-      if (child?.pid) stopProcessTree(child.pid, 3000)
+      if (opts.onAbort) opts.onAbort()
+      else if (child?.pid) stopProcessTree(child.pid, 3000)
     }
 
     const onSigInt = () => abortChild()
     const onSigTerm = () => abortChild()
-    process.on('SIGINT', onSigInt)
-    process.on('SIGTERM', onSigTerm)
+    if (!opts.durable) {
+      process.on('SIGINT', onSigInt)
+      process.on('SIGTERM', onSigTerm)
+    }
 
     let hbRunning = false
     const timer = setInterval(() => {
@@ -408,6 +431,82 @@ async function runViaLocalQueue(opts: RunOptions, config: QueueConfig, cwd: stri
   }
 }
 
+async function runViaMachineGate(opts: RunOptions, config: QueueConfig, cwd: string, env: NodeJS.ProcessEnv, log: (m: string) => void): Promise<number> {
+  const stateDir = resolvePaths(env).machineStateDir
+  const ac = new AbortController()
+  const onStop = () => ac.abort()
+  let ticket: string | null = null
+  let held: {
+    leaseId: string
+    branchId: string
+    slot: number
+  } | null = null
+  process.on('SIGINT', onStop)
+  process.on('SIGTERM', onStop)
+  try {
+    ticket = enqueueMachineTicket(stateDir, config, { queue: opts.queue, cwd, command: opts.command.join(' '), priority: opts.priority, slots: opts.slots, held: env[MACHINE_HELD_ENV] }).id
+    const started = Date.now()
+    let attempt = 0
+    while (!ac.signal.aborted) {
+      if (!machineTicketExists(stateDir, ticket))
+        return 130
+      held = claimMachineTicket(stateDir, opts.config ?? readActiveConfig(env), ticket)
+      if (held)
+        break
+      if (Date.now() - started >= opts.timeoutMs)
+        return TIMEOUT_EXIT
+      if (attempt === 0) log(`[command-queue] waiting for the shared machine budget (${opts.queue}).\n`)
+      const delay = Math.min(MAX_BACKOFF_MS, MIN_BACKOFF_MS * 2 ** Math.min(attempt++, 4))
+      await sleepAsync(Math.min(delay, Math.max(1, opts.timeoutMs - (Date.now() - started))), ac.signal)
+    }
+    if (!held)
+      return 130
+  }
+  catch (error) {
+    log(`[command-queue] machine gate closed: ${error instanceof Error ? error.message : String(error)}\n`)
+    return 1
+  }
+  finally {
+    process.off('SIGINT', onStop)
+    process.off('SIGTERM', onStop)
+    if (ticket)
+      cancelMachineTicket(stateDir, ticket)
+  }
+  const lease = held
+  let stopRequested = false
+  const onLeaseStop = () => {
+    stopRequested = true
+    try {
+      stopMachineHolder(stateDir, lease.leaseId, { graceMs: 1000 })
+    }
+    catch (error) {
+      log(`[command-queue] cancellation could not confirm exit; lease retained: ${String(error)}\n`)
+    }
+  }
+  process.on('SIGINT', onLeaseStop)
+  process.on('SIGTERM', onLeaseStop)
+  try {
+    const code = await runTrackedChild({ command: opts.command, cwd, env: { ...env, [HELD_ENV]: `${opts.queue}:${lease.slot}`, [MACHINE_HELD_ENV]: `${lease.leaseId}/${lease.branchId}` }, durable: true,
+      heartbeatMs: opts.heartbeatMs ?? HEARTBEAT_MS,
+      onStart: pid => registerMachineChild(stateDir, lease.leaseId, lease.branchId, pid),
+      onAbort: () => { stopMachineHolder(stateDir, lease.leaseId, { graceMs: 1000 }); },
+      onHeartbeat: async ({ output }) => ({ cancel: heartbeatMachineLease(stateDir, lease.leaseId, output) }),
+    })
+    // Shells may exit while grandchildren still run. Do not release their machine slot.
+    while (!finishMachineBranch(stateDir, lease.leaseId, lease.branchId))
+      await sleepAsync(50)
+    return stopRequested ? 130 : code
+  }
+  catch (error) {
+    log(`[command-queue] machine lease retained: ${error instanceof Error ? error.message : String(error)}\n`)
+    return 1
+  }
+  finally {
+    process.off('SIGINT', onLeaseStop)
+    process.off('SIGTERM', onLeaseStop)
+  }
+}
+
 export async function runQueuedCommand(opts: RunOptions): Promise<number> {
   const env = opts.env ?? process.env
   const cwd = opts.cwd ?? process.cwd()
@@ -421,14 +520,21 @@ export async function runQueuedCommand(opts: RunOptions): Promise<number> {
     log('[command-queue] no command provided after --\n')
     return 2
   }
+  const config = opts.config ?? readActiveConfig(env)
+  if (config.profile === 'claude-macos') {
+    const budgeted = applyRunBudget(opts.command, env, {
+      workers: config.workerBudget,
+      turboConcurrency: config.turboConcurrency,
+      apiShards: config.workerBudget,
+    })
+    return runViaMachineGate({ ...opts, command: budgeted.command }, config, cwd, budgeted.env, log)
+  }
+
   if (env.CI) return runDirect(opts.command, cwd, env)
   if (env[HELD_ENV]) {
     log(`[command-queue] already holding ${env[HELD_ENV]}, running directly to avoid deadlock.\n`)
     return runDirect(opts.command, cwd, env)
   }
-
-  const paths = resolvePaths(env)
-  const config = opts.config ?? readConfig(paths.config)
 
   // Try the Orca coordinator broker first (handles both `shared` and `per-host` across local + SSH)
   const brokerCode = await runViaBroker(opts, config, cwd, env, log)

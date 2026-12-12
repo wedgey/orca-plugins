@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { CONFIG_ENV, mergeQueueConfigs, parseQueueConfig, REPO_CONFIGS } from './classify.ts'
+import { resolveHome, resolvePaths } from './paths.ts'
 import type {
   HostGroupConfig,
   HostScope,
@@ -32,6 +33,10 @@ export const DEFAULT_LANES: QueueLane[] = [
 ]
 
 export const DEFAULT_CONFIG: QueueConfig = {
+  profile: 'legacy',
+  machineSlots: 1,
+  workerBudget: 2,
+  turboConcurrency: 2,
   hostScope: 'per-host',
   lanes: structuredClone(DEFAULT_LANES),
   lightCommands: [],
@@ -253,6 +258,10 @@ export function normalizeConfig(raw: unknown): QueueConfig {
       : DEFAULT_CONFIG.brokerBind
 
   return {
+    profile: obj.profile === 'claude-macos' ? 'claude-macos' : 'legacy',
+    machineSlots: positiveInt(obj.machineSlots, 1),
+    workerBudget: positiveInt(obj.workerBudget, 2),
+    turboConcurrency: positiveInt(obj.turboConcurrency, 2),
     hostScope,
     lanes,
     lightCommands: normalizeCommandList(obj.lightCommands),
@@ -273,9 +282,22 @@ export function readConfig(file: string): QueueConfig {
   return normalizeConfig(readJsonSafe(file))
 }
 
+/** An installed machine profile takes precedence over legacy/project path overrides. */
+export function readActiveConfig(env: NodeJS.ProcessEnv = process.env): QueueConfig {
+  const canonical = join(resolveHome(env), '.agents', 'command-queue', 'config.json')
+  if (existsSync(canonical)) {
+    // Invalid canonical state must never turn a machine profile into a legacy bypass.
+    const raw: unknown = JSON.parse(readFileSync(canonical, 'utf8'))
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Invalid canonical command-queue configuration')
+    const config = normalizeConfig(raw)
+    if (config.profile === 'claude-macos') return config
+  }
+  return readConfig(resolvePaths(env).config)
+}
+
 export function writeConfig(file: string, config: QueueConfig): QueueConfig {
   const normalized = normalizeConfig(config)
-  writeJsonAtomic(file, normalized)
+  if (!writeJsonAtomic(file, normalized)) throw new Error(`Cannot save command-queue configuration: ${file}`)
   return normalized
 }
 
@@ -428,7 +450,14 @@ export function applyConfigEntries(config: QueueConfig, entries: Record<string, 
   const next: QueueConfig = structuredClone(config)
   for (const [key, raw] of Object.entries(entries)) {
     const val = raw.trim()
-    if (key === 'hostScope' || key === 'scope') {
+    if (key === 'profile') {
+      if (val !== 'legacy' && val !== 'claude-macos') throw new Error('profile must be legacy or claude-macos')
+      next.profile = val
+    } else if (key === 'machineSlots' || key === 'workerBudget' || key === 'turboConcurrency') {
+      const n = Number(val)
+      if (!Number.isInteger(n) || n < 1 || n > 64) throw new Error(`${key} must be 1..64`)
+      next[key] = n
+    } else if (key === 'hostScope' || key === 'scope') {
       if (val !== 'per-host' && val !== 'grouped' && val !== 'shared') {
         throw new Error(`hostScope must be "per-host", "grouped", or "shared", got ${JSON.stringify(val)}`)
       }

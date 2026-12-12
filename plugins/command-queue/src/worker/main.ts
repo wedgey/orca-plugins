@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { existsSync, type FSWatcher, mkdirSync, rmSync, watch } from 'node:fs'
+import { existsSync, type FSWatcher, mkdirSync, readdirSync, rmSync, watch } from 'node:fs'
 import os from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -7,10 +7,13 @@ import { promisify } from 'node:util'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { createQueueBroker, type QueueBroker } from '../core/broker.ts'
 import { typedQueued } from '../core/classify.ts'
-import { normalizeConfig, readConfig, writeConfig } from '../core/config.ts'
+import { decideClaudeMachineCommand } from '../core/claude-machine-hook.ts'
+import { normalizeConfig, readActiveConfig, writeConfig as persistConfig } from '../core/config.ts'
 import { ALL_HOOK_AGENTS, type HookAgent, inspectHook, installHook, removeHook } from '../core/hooks.ts'
 import { checkLauncher, installLauncher, launcherPath, removeLauncher } from '../core/launcher.ts'
 import { moveLocalTicket, stopLocalSlot } from '../core/local-queue.ts'
+import { closeMachineGate, moveMachineTicket } from '../core/machine-gate.ts'
+import { stopMachineSlot } from '../core/machine-status.ts'
 import { resolvePaths, validQueueName } from '../core/paths.ts'
 import { checkSkill, installSkill, removeSkill } from '../core/skill.ts'
 import {
@@ -201,10 +204,13 @@ function formatQueueSummary(payload: PanelStatePayload): string {
 }
 
 export default async function activate(orca: OrcaWorkerApi): Promise<void> {
-  const paths = resolvePaths()
+  let config: QueueConfig = readActiveConfig()
+  const paths = config.profile === 'claude-macos'
+    ? resolvePaths({ ...process.env, COMMAND_QUEUE_HOME: undefined, COMMAND_QUEUE_DIR: undefined }) : resolvePaths()
   mkdirSync(paths.root, { recursive: true })
-
-  let config: QueueConfig = readConfig(paths.config)
+  let uninstalled = false
+  const writeConfig = (file: string, value: QueueConfig): QueueConfig =>
+    uninstalled ? normalizeConfig(value) : persistConfig(file, value)
   let lastNote: string | null = null
   const workspacesById = new Map<string, WorkspaceInfo>()
   let workspaceList: WorkspaceInfo[] = []
@@ -346,6 +352,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   const toJsonSafe = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T
 
   const buildPanelState = (sampleLocalCpu = false): PanelStatePayload => {
+    if (!uninstalled) config = readActiveConfig()
     const status = broker!.status({ sampleLocalCpu })
     return toJsonSafe({
       status,
@@ -506,6 +513,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       void pushToOrcaSettings(config)
     },
     stateDir: paths.stateDir,
+    machineStateDir: paths.machineStateDir,
     brokerFile: paths.broker,
     launcherPath: () => launcherPath(paths.binDir).replace(/\\/g, '/'),
     resolveWorkspace,
@@ -902,7 +910,27 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
         ? (event.input as Record<string, unknown>)
         : null
       const command = typeof inputObj?.command === 'string' ? inputObj.command : null
-      if (!command || !broker) return next(event)
+      if (!command) return next(event)
+
+      if (!uninstalled) config = readActiveConfig()
+
+      const toolWorkspace = event.workspaceId ? workspacesById.get(event.workspaceId) : undefined
+      if (config.profile === 'claude-macos' && event.tool === 'Bash' && (!toolWorkspace || toolWorkspace.hostId === 'local')) {
+        const ws = toolWorkspace
+        const decision = decideClaudeMachineCommand({
+          command,
+          cwd: ws?.path ?? process.cwd(),
+          config,
+          env: process.env,
+          launcher: launcherPath(paths.binDir),
+          background: inputObj?.run_in_background === true,
+        })
+        if ('deny' in decision) return { deny: decision.deny }
+        return 'command' in decision
+          ? next({ ...event, input: { ...inputObj, command: decision.command } })
+          : next(event)
+      }
+      if (!broker) return next(event)
 
       // Anti-laundering guard: reject malformed or nested queue calls
       const typed = typedQueued(command)
@@ -1005,15 +1033,19 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       const res =
         source === 'broker'
           ? broker!.stopHolder({ hostId, queue, slot, expectedPid, expectedCommand })
-          : stopLocalSlot(paths.stateDir, queue, slot, { expectedPid, expectedCommand })
-      const note = 'note' in res ? res.note : undefined
+          : config.profile === 'claude-macos'
+            ? stopMachineSlot(paths.machineStateDir, config, queue, slot, { expectedPid, expectedCommand })
+            : stopLocalSlot(paths.stateDir, queue, slot, { expectedPid, expectedCommand })
+      const note = 'note' in res && typeof res.note === 'string' ? res.note : undefined
       lastNote = res.ok ? (note ?? `Stopped ${queue} slot ${slot}`) : `Stop refused: ${res.reason ?? 'unknown error'}`
       const state = buildPanelState(false)
       updateStatusBar(state)
       return { ok: res.ok, message: lastNote ?? undefined, state }
     }),
     orca.panels.handle('queue.move', ({ ticket, where, source }): ActionResult => {
-      const res = source === 'broker' ? broker!.moveWaiter(ticket, where) : moveLocalTicket(paths.stateDir, ticket, where)
+      const res = source === 'broker' ? broker!.moveWaiter(ticket, where)
+        : config.profile === 'claude-macos' ? moveMachineTicket(paths.machineStateDir, ticket, where)
+          : moveLocalTicket(paths.stateDir, ticket, where)
       lastNote = res.ok ? (res.note ?? `Moved ${ticket} ${where}`) : `Move refused: ${res.reason ?? 'unknown error'}`
       const state = buildPanelState(false)
       updateStatusBar(state)
@@ -1400,16 +1432,29 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       return { ok: failed.length === 0, message: lastNote, state }
     }),
     orca.panels.handle('uninstall.all', async (): Promise<ActionResult> => {
+      const machineProfile = config.profile === 'claude-macos'
+      if (machineProfile) {
+        if (!closeMachineGate(paths.machineStateDir)) {
+          return { ok: false, message: 'Finish or stop queued work before uninstalling the machine gate.', state: buildPanelState(false) }
+        }
+      }
       const remote = config.sshHosts.filter((h) => h.remoteSetupAt || h.installedHooks?.length)
       // Local first: the emptied config and stopped tunnels keep sync and reconcile from writing broker.json back to a host.
       let localError: string | null = null
       try {
+        uninstalled = true
         tunnels?.stopAll()
-        config = normalizeConfig({})
+        if (!machineProfile) config = normalizeConfig({})
         for (const a of ALL_HOOK_AGENTS) removeHook(paths, a)
         removeSkill(paths)
         removeLauncher(paths)
-        rmSync(paths.root, { recursive: true, force: true })
+        if (machineProfile) {
+          // Keep the closed gate, lock inode, canonical activation and backups. Removing them
+          // would race a caller that resolved the profile immediately before uninstall.
+          for (const name of readdirSync(paths.root)) {
+            if (!['machine-state', 'config.json', 'backup'].includes(name)) rmSync(join(paths.root, name), { recursive: true, force: true })
+          }
+        } else rmSync(paths.root, { recursive: true, force: true })
       } catch (err) {
         localError = err instanceof Error ? err.message : String(err)
       }
@@ -1418,7 +1463,8 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       const failed = results.filter((r) => !r.res.ok)
       const localNote = localError
         ? `Local uninstall failed: ${localError}.`
-        : 'Removed hooks, skill, launcher, and ~/.agents/command-queue.'
+        : machineProfile ? 'Removed hooks, skill and launcher; retained the closed machine gate and backups for safe reinstall.'
+          : 'Removed hooks, skill, launcher, and ~/.agents/command-queue.'
       const doneNote = done.length > 0 ? ` Also uninstalled from ${done.join(', ')}.` : ''
       const failedNote =
         failed.length > 0

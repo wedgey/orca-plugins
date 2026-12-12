@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
@@ -271,6 +271,21 @@ exit 0
       const orcaCalls = readFileSync(fakeOrcaLog, 'utf8')
       assert.match(orcaCalls, /plugin list --json/)
       assert.match(orcaCalls, /plugin open dev\.command-queue --panel queue/)
+
+      // The local Mac profile must not rewrite remote workspaces with a local launcher.
+      const canonical = join(tmp, '.agents', 'command-queue')
+      mkdirSync(canonical, { recursive: true })
+      writeFileSync(join(canonical, 'config.json'), JSON.stringify({ profile: 'claude-macos' }))
+      const scopedInput = { command: 'pnpm --filter admin test', description: 'filtered run', timeout: 5000 }
+      const localProfile = toolHook(
+        { agent: 'claude', workspaceId: 'ws-local', tool: 'Bash', input: scopedInput }, e => ({ passed: e }),
+      ) as { passed: { input: typeof scopedInput } }
+      assert.match(localProfile.passed.input.command, /command-queue.*run --queue=tests/)
+      assert.equal(localProfile.passed.input.description, 'filtered run')
+      const remoteProfile = toolHook(
+        { agent: 'claude', workspaceId: 'ws-ssh', tool: 'Bash', input: scopedInput }, e => ({ passed: e }),
+      ) as { passed: { input: typeof scopedInput } }
+      assert.equal(remoteProfile.passed.input.command, scopedInput.command)
     } finally {
       await deactivate()
       if (prevOrcaCli === undefined) delete process.env.ORCA_CLI

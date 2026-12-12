@@ -5,6 +5,17 @@ description: Run heavy tests, builds, typechecks, and e2e suites through the Com
 
 # Command Queue
 
+When `command-queue config get` reports `profile: "claude-macos"`, all recognized
+finite heavy commands queue, including scoped tests, package-filtered tests and lint.
+Use the installed launcher and let it wait. Do not set `CI`, `COMMAND_QUEUE_HELD`,
+`COMMAND_QUEUE_MACHINE_LEASE`, alternate state directories or hook bypass variables
+to avoid waiting. Those are not a request for extra capacity. Do not change global
+limits, settings or stop another agent's work without the user's instruction.
+Nested queue calls inherit a verified process-family lease; do not fabricate one.
+The worker budget is cooperative: custom runners must consume its documented env.
+
+The scoped-test exemption below applies only to the legacy profile.
+
 When running full test suites, typechecks, builds, or end-to-end tests across parallel workspaces or SSH hosts, route them through `~/.agents/bin/command-queue`:
 
 ```sh

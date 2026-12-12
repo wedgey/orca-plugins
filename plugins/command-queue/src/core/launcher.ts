@@ -45,8 +45,9 @@ export function installLauncher(
   } else {
     const content = [
       '#!/usr/bin/env sh',
-      `if [ ! -f "${opts.cliPath}" ]; then`,
+      `if [ ! -f "${opts.cliPath}" ] || [ ! -x "${nodePath}" ]; then`,
       '  echo "command-queue: plugin files not found. Open Command Queue in Orca and reinstall the launcher." >&2',
+      '  if [ "$1" = hook ] && [ "$2" = claude ]; then exit 2; fi',
       '  exit 1',
       'fi',
       `exec "${nodePath}" "${opts.cliPath}" "$@"`,

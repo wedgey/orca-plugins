@@ -8,6 +8,8 @@ export type QueuePaths = {
   broker: string
   backup: string
   stateDir: string
+  /** Canonical machine gate: independent of project/legacy queue overrides. */
+  machineStateDir: string
   binDir: string
   skillDir: string
 }
@@ -47,6 +49,7 @@ export function resolvePaths(
     broker: join(root, 'broker.json'),
     backup: join(root, 'backup'),
     stateDir: resolveStateDir(env, home, platform),
+    machineStateDir: join(home, '.agents', 'command-queue', 'machine-state'),
     binDir: join(home, '.agents', 'bin'),
     skillDir: join(home, '.agents', 'skills', 'command-queue'),
   }
