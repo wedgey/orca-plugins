@@ -3,7 +3,7 @@ import * as panel from '../panel'
 import type { Model } from '../model/types'
 import { agent, epicAtWork, work, workModel } from '../scenarios/work'
 import { ticket } from '../scenarios/shell-fixtures'
-import { agentLine, cardsOf, closedLine, groupTickets, workBadge, workLine } from './work/derive'
+import { agentLine, cardsOf, closedLine, groupTickets, waitingLine, workBadge, workLine } from './work/derive'
 
 const boot = (m: Model, calls: unknown[] = []) =>
   mount(panel, { host: mockHost({ requests: { 'epics.get': m, 'session.open': (i: unknown) => (calls.push(i), { opened: true }) } as never }) })
@@ -63,4 +63,18 @@ test('a ticket an agent works is active whatever its state; canceled ones count 
   const g = groupTickets([ticket(1, 2, 'a', 'Queued', { agent: agent('Working') }), ticket(1, 3, 'b', 'Merged'), ticket(1, 4, 'c', 'Canceled'), ticket(1, 5, 'd', 'Needs you'), ticket(1, 6, 'e', 'Blocked')])
   assert.deepEqual([g.active, g.waiting, g.closed].map((l) => l.map((t) => t.number)), [[5, 2], [6], [3, 4]])
   assert.equal(closedLine(g.closed), '1 merged · 1 canceled')
+})
+
+test('an open row shows its key on top and the whole title once, below it', async () => {
+  const view = await boot(epicAtWork())
+  await view.toggle({ type: 'Collapsible', text: /#1105 / })
+  assert.equal(view.find({ type: 'Collapsible', text: /^#1105/ })?.props.title, '#1105')
+  assert.equal(view.findAll({ type: 'Text', text: 'Order details with every line item and its refunds' }).length, 1)
+  await view.unmount()
+})
+
+test('tickets whose run was not read are not listed as to do', () => {
+  const g = groupTickets([ticket(1, 2, 'a', 'Unknown')])
+  assert.deepEqual([g.active.length, waitingLine(g.waiting)], [0, 'Not read · 1'])
+  assert.equal(waitingLine([ticket(1, 2, 'a', 'Queued')]), 'To do · 1')
 })

@@ -77,3 +77,22 @@ test('a failed worktree ps keeps the rest of the panel, and the last workspaces 
   assert.equal(next.epics.length, 1)
   await w.deactivate()
 })
+
+test('a run list Orca does not answer leaves the stage unknown, logs nothing, and the next good read corrects it', async () => {
+  let fail = true
+  const good = answers()['orca orchestration run-list']
+  const { w, model } = await mount('epic', { 'orca orchestration run-list': () => { if (fail) throw new Error('orca timed out'); return good } })
+  const states = (m: Model) => m.epics.find((e) => e.id === EPIC)!.tickets.map((t) => t.state)
+  assert.ok(states(model).includes('Unknown'))
+  assert.ok(!states(model).some((s) => s === 'Queued' || s === 'Blocked'))
+  assert.equal(model.epics.find((e) => e.id === EPIC)!.readError?.source, 'orca')
+  assert.deepEqual(model.activity, [])
+  fail = false
+  const next = (await w.request('epics.refresh', {})) as Model
+  assert.ok(!states(next).includes('Unknown'))
+  assert.ok(next.activity.length > 0)
+  fail = true
+  const later = (await w.request('epics.refresh', {})) as Model
+  assert.deepEqual(states(later), states(next), 'a later failure keeps the last run')
+  await w.deactivate()
+})

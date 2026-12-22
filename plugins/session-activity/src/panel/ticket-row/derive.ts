@@ -61,6 +61,8 @@ export const foldedLine = (t: Ticket, now: number): string | null => [workingLin
 function stateLine(t: Ticket, now: number): string | null {
   const pr = reviewPr(t)
   switch (t.state) {
+    case 'Unknown':
+      return 'its run is not read yet'
     case 'Queued':
       return 'starts when a lane is free'
     case 'Blocked':

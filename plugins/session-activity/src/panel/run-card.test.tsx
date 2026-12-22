@@ -28,7 +28,9 @@ test('one issue run: open, its Badge, age, links row, progress, Now, and steps b
   assert.deepEqual(view.errors, [])
   assert.ok(view.find({ type: 'Heading', text: 'Activity' }))
   assert.equal(view.find({ type: 'Tabs' }), null, 'no epic, no tabs')
-  const card = view.find({ type: 'Collapsible', text: /#1171 Coupon total/ })
+  const card = view.find({ type: 'Collapsible', text: /^#1171/ })
+  assert.equal(card?.props.title, '#1171')
+  assert.ok(view.find({ type: 'Text', text: 'Coupon total rounds down at checkout' }), 'the whole title is in the body')
   assert.equal(card?.props.open, true)
   assert.equal(card?.props.description, 'active 1 min ago')
   assert.ok(view.find({ type: 'Badge', text: 'PR open' }))
@@ -135,7 +137,7 @@ test('several runs: the one that needs you opens, others fold with line 2, failu
   const view = await boot([f.taskOther(), f.taskFailed(), { ...f.issueNeedsYou(), id: 'wedgey/storefront#1180', number: 1180 }, f.merged()])
   const cards = view.findAll({ type: 'Collapsible' })
   assert.deepEqual(cards.map((c) => [c.props.title, c.props.open]), [
-    ['#1180 Coupon total rounds down at checkout', true],
+    ['#1180', true],
     ['Update the README for release 0.3.5', false]
   ])
   assert.equal(cards[1].props.description, '2 of 4 steps')

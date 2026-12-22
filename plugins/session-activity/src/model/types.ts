@@ -1,6 +1,8 @@
 // The model the worker serves to the panel and the status bar. Every field is one a panel ticket reads.
 
 export type LaneState =
+  /** Its run was not read, so whether a lane works on it is not known. */
+  | 'Unknown'
   | 'Queued'
   | 'Blocked'
   | 'Running'

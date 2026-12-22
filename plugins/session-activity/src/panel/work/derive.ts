@@ -44,7 +44,7 @@ export function cardsOf(workspaces: readonly Workspace[]): { focused: Workspace 
 }
 
 const CLOSED = ['Merged', 'Canceled']
-const WAITING = ['Queued', 'Blocked']
+const WAITING = ['Queued', 'Blocked', 'Unknown']
 const busy = (t: Ticket) => !!t.agent && t.agent.state !== 'Idle'
 
 /** An epic's tickets as the panel lists them: what moves now (attention first), what waits, what is finished. */
@@ -56,6 +56,9 @@ export function groupTickets(tickets: readonly Ticket[]): { active: Ticket[]; wa
   const active = sorted.filter((t) => !closed.includes(t) && !waiting.includes(t)).sort((a, b) => first(a) - first(b))
   return { active, waiting, closed }
 }
+
+/** Without its run an epic has no ticket that is known to wait. */
+export const waitingLine = (waiting: readonly Ticket[]): string => `${waiting.some((t) => t.state === 'Unknown') ? 'Not read' : 'To do'} · ${waiting.length}`
 
 /** "15 merged", or "15 merged · 1 canceled". */
 export function closedLine(closed: readonly Ticket[]): string {

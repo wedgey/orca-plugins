@@ -644,7 +644,7 @@ var plannedProfile = (spec) => {
   const m = PROFILE_LINE.exec(spec);
   return m ? { agent: m[1], model: m[2], effort: m[3] } : null;
 };
-function laneState({ ticket, task, tries, live, needsYou: needsYou2, idleMs }) {
+function laneState({ ticket, task, tries, live, needsYou: needsYou2, idleMs, unread }) {
   if (ticket.canceled && !ticket.prs.some((p) => p.state === "Merged")) return "Canceled";
   if (!ticket.open || ticket.prs.find((p) => p.state !== "Closed")?.state === "Merged") return "Merged";
   if (task?.status === "failed" && tries > MAX_RETRIES) return "Failed";
@@ -655,6 +655,7 @@ function laneState({ ticket, task, tries, live, needsYou: needsYou2, idleMs }) {
   if (live) return "Running";
   if (pr) return "PR open";
   if (task?.status === "completed") return "In review";
+  if (unread) return "Unknown";
   return ticket.blockers.length ? "Blocked" : "Queued";
 }
 function reviewState(pr) {
@@ -701,7 +702,7 @@ function laneOf(run2, ticket) {
   const worker = all.find((w) => w.dispatchId === task?.dispatchId) ?? tries.at(-1) ?? all.at(-1) ?? null;
   return { task, tries, worker, first: all[0] ?? null };
 }
-function buildTicket(t, run2, sessions, now, work) {
+function buildTicket(t, run2, sessions, now, work, unread) {
   const { task, tries, worker, first } = run2 ? laneOf(run2, t) : { task: null, tries: [], worker: null, first: null };
   const at = (w) => run2?.dispatches[w.dispatchId]?.dispatchedAt ?? "";
   const dispatch = worker && run2?.dispatches[worker.dispatchId];
@@ -711,7 +712,7 @@ function buildTicket(t, run2, sessions, now, work) {
   const lastOut = (run2 && worker ? lastActivity(run2, worker) : null) ?? (agent ? work.lastOutputAt : null);
   const live = !!worker?.live || !!agent && agent.state !== "Idle";
   const planned = task ? plannedProfile(task.spec) : null;
-  const state = laneState({ ticket: t, task, tries: tries.length, live, needsYou: !!question, idleMs: lastOut === null ? null : now - lastOut });
+  const state = laneState({ unread, ticket: t, task, tries: tries.length, live, needsYou: !!question, idleMs: lastOut === null ? null : now - lastOut });
   const firstFailure = tries.length ? run2?.dispatches[tries[0].dispatchId]?.failure ?? null : null;
   const stoppedEarly = task?.status === "dispatched" && !tries[0]?.live && !!firstFailure;
   const firstFailed = tries.length > 1 || tries.length === 1 && (task?.status === "failed" || stoppedEarly);
@@ -744,8 +745,8 @@ function buildTicket(t, run2, sessions, now, work) {
     ...t.status ? { status: t.status } : {}
   };
 }
-function buildEpic({ tracker, run: run2, stored, sessions, now, cap, lastReadAt, readError, work }) {
-  const tickets = tracker.tickets.map((t) => buildTicket(t, run2, sessions, now, work?.get(t.id)));
+function buildEpic({ tracker, run: run2, stored, sessions, now, cap, lastReadAt, readError, work, unread = false }) {
+  const tickets = tracker.tickets.map((t) => buildTicket(t, run2, sessions, now, work?.get(t.id), unread));
   const counts = countEpic(tickets, cap);
   const hasOrchestrator = !!run2?.run.coordinator && run2.run.coordinator in run2.terminals;
   const mergeReady = tickets.filter((t) => t.state === "Merge-ready");
@@ -1352,6 +1353,7 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
   let homes = {};
   const spaces = /* @__PURE__ */ new Map();
   const spaceReads = /* @__PURE__ */ new Map();
+  const runsRead = /* @__PURE__ */ new Set();
   const spaceErrors = /* @__PURE__ */ new Map();
   let ticketAt = /* @__PURE__ */ new Map();
   const repoAt = /* @__PURE__ */ new Map();
@@ -1530,6 +1532,7 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
         if ("states" in r) {
           for (const [id, state] of r.states) keep(id, state);
           orcaErrors.delete(r.env);
+          runsRead.add(r.env);
           if (r.env) backoff.delete(r.env);
           ok.add(`runs|${r.env}`);
         } else {
@@ -1833,11 +1836,15 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
       const cap = await laneCap();
       const sessionKeys = new Set(Object.keys(sessions));
       const epicRun = (id) => runs.get(id)?.kind ? null : runs.get(id) ?? null;
+      const unread = (id) => {
+        const env = envFor(id, false);
+        return !runs.has(id) && (!runsRead.has(env) || orcaErrors.has(env) || linkErrors.has(env));
+      };
       const at = /* @__PURE__ */ new Map();
       const epics = ids.map((id) => {
         const read = trackers.get(id);
         const tracker = read?.epic ?? (isJiraKey(id) ? { id, title: id, url: jiraUrls.get(id) ?? "", kind: "jira", tickets: [] } : { id, title: id, url: tm.parse(id)?.url ?? "", kind: tm.kind, tickets: [] });
-        return buildEpic({ work: workOf(tracker, epicRun(id), at), tracker, run: epicRun(id), stored: stored[id], sessions: sessionKeys, now: now(), cap, lastReadAt: read?.at ?? null, readError: ghErrors.get(id) ?? orcaErrors.get(epicRun(id)?.environment ?? null) ?? null });
+        return buildEpic({ unread: unread(id), work: workOf(tracker, epicRun(id), at), tracker, run: epicRun(id), stored: stored[id], sessions: sessionKeys, now: now(), cap, lastReadAt: read?.at ?? null, readError: ghErrors.get(id) ?? orcaErrors.get(epicRun(id)?.environment ?? null) ?? null });
       });
       ticketAt = at;
       epics.sort((a, b) => (b.startedAt ?? "").localeCompare(a.startedAt ?? ""));
@@ -1859,7 +1866,8 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
         });
       });
       built.sort((a, b) => (b.startedAt ?? "").localeCompare(a.startedAt ?? ""));
-      const { events, next } = diffActivity(snapshot, epics.filter((e) => trackers.has(e.id)), iso2());
+      const { events, next } = diffActivity(snapshot, epics.filter((e) => trackers.has(e.id) && !unread(e.id)), iso2());
+      for (const id of ids) if (unread(id) && snapshot[id]) next[id] = snapshot[id];
       for (const id of Object.keys(next)) if (!visible(id)) delete next[id];
       if (JSON.stringify(next) !== JSON.stringify(snapshot)) {
         snapshot = next;

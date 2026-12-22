@@ -11,8 +11,8 @@ import { ActivityTab } from './activity-tab'
 import { LanesTab } from './lanes-tab'
 import { RunList, goToRun, runView } from './run-card'
 import { AgentText, WorkList } from './work'
-import { closedLine, groupTickets, workingCount } from './work/derive'
-import { ago, askedLine, callouts, clamp, epicTitle, finishedLast, foldedAsks, foldedTitle, sourceName, totals, trackerName } from './shell-derive'
+import { closedLine, groupTickets, waitingLine, workingCount } from './work/derive'
+import { ago, askedLine, callouts, clamp, epicTitle, finishedLast, foldedAsks, foldedTitle, openTitle, sourceName, totals, trackerName } from './shell-derive'
 import { modelAtom, openClosedAtom, openEpicsAtom, openTicketsAtom, startOpenAtom, tabAtom } from './shell-state'
 
 const isFirstLoad = (e: Epic) => e.lastReadAt === null && e.tickets.length === 0
@@ -73,7 +73,7 @@ function Tickets({ epic, now }: { epic: Epic; now: number }) {
     <Stack gap="sm">
       {active.length > 0 && <Text muted size="xs">{`In progress · ${active.length}`}</Text>}
       {rows(active)}
-      {waiting.length > 0 && <Text muted size="xs">{`To do · ${waiting.length}`}</Text>}
+      {waiting.length > 0 && <Text muted size="xs">{waitingLine(waiting)}</Text>}
       {rows(waiting)}
       {closed.length > 0 && (
         <Collapsible title={closedLine(closed)} open={openClosed} onChange={(o) => update(openClosedAtom, (m) => ({ ...m, [epic.id]: o }))}>
@@ -92,9 +92,10 @@ const Orchestrator = ({ epic, now }: { epic: Epic; now: number }) => (
 function Group({ epic, index, now }: { epic: Epic; index: number; now: number }) {
   const open = read(openEpicsAtom)[epic.id] ?? index === 0
   return (
-    <Collapsible title={foldedTitle(epic)} description={epic.end === 'running' ? `${mergedLine(epic)} · ${lanesLine(epic)}` : mergedLine(epic)} open={open} onChange={(o) => update(openEpicsAtom, (m) => ({ ...m, [epic.id]: o }))}>
+    <Collapsible title={open ? openTitle(epic) : foldedTitle(epic)} description={epic.end === 'running' ? `${mergedLine(epic)} · ${lanesLine(epic)}` : mergedLine(epic)} open={open} onChange={(o) => update(openEpicsAtom, (m) => ({ ...m, [epic.id]: o }))}>
       {isFirstLoad(epic) ? loading(epic) : (
         <Stack gap="sm">
+          {epic.title !== epic.id && <Text weight="medium">{epic.title}</Text>}
           <EpicEnd epic={epic} />
           <Progress label={mergedLine(epic)} value={percent(epic)} />
           <Orchestrator epic={epic} now={now} />

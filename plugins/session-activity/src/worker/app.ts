@@ -110,6 +110,8 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
   /** Each runtime's workspaces with their agents and PRs, kept while it is down. */
   const spaces = new Map<string | null, Space[]>()
   const spaceReads = new Map<string | null, Promise<void>>()
+  /** The runtimes whose runs were read at least once. */
+  const runsRead = new Set<string | null>()
   const spaceErrors = new Map<string | null, string>()
   /** The ticket each workspace works, by `spaceKey`, from the last refresh. */
   let ticketAt = new Map<string, { epic: string; ticket: string }>()
@@ -341,6 +343,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
         if ('states' in r) {
           for (const [id, state] of r.states) keep(id, state)
           orcaErrors.delete(r.env)
+          runsRead.add(r.env)
           if (r.env) backoff.delete(r.env)
           ok.add(`runs|${r.env}`)
         } else {
@@ -705,11 +708,16 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
       const cap = await laneCap()
       const sessionKeys = new Set(Object.keys(sessions))
       const epicRun = (id: string) => (runs.get(id)?.kind ? null : (runs.get(id) ?? null))
+      /** No run is known, and a run list or the links that tie a run to the epic did not come. */
+      const unread = (id: string) => {
+        const env = envFor(id, false)
+        return !runs.has(id) && (!runsRead.has(env) || orcaErrors.has(env) || linkErrors.has(env))
+      }
       const at: typeof ticketAt = new Map()
       const epics: Epic[] = ids.map((id) => {
         const read = trackers.get(id)
         const tracker: TrackerEpic = read?.epic ?? (isJiraKey(id) ? { id, title: id, url: jiraUrls.get(id) ?? '', kind: 'jira', tickets: [] } : { id, title: id, url: tm.parse(id)?.url ?? '', kind: tm.kind, tickets: [] })
-        return buildEpic({ work: workOf(tracker, epicRun(id), at), tracker, run: epicRun(id), stored: stored[id], sessions: sessionKeys, now: now(), cap, lastReadAt: read?.at ?? null, readError: ghErrors.get(id) ?? orcaErrors.get(epicRun(id)?.environment ?? null) ?? null })
+        return buildEpic({ unread: unread(id), work: workOf(tracker, epicRun(id), at), tracker, run: epicRun(id), stored: stored[id], sessions: sessionKeys, now: now(), cap, lastReadAt: read?.at ?? null, readError: ghErrors.get(id) ?? orcaErrors.get(epicRun(id)?.environment ?? null) ?? null })
       })
       ticketAt = at
       epics.sort((a, b) => (b.startedAt ?? '').localeCompare(a.startedAt ?? ''))
@@ -732,7 +740,9 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
       })
       built.sort((a, b) => (b.startedAt ?? '').localeCompare(a.startedAt ?? ''))
       // Only epics read from the task manager feed the log: a placeholder has no tickets yet and would replay them all once read.
-      const { events, next } = diffActivity(snapshot, epics.filter((e) => trackers.has(e.id)), iso())
+      const { events, next } = diffActivity(snapshot, epics.filter((e) => trackers.has(e.id) && !unread(e.id)), iso())
+      // An epic whose run was not read keeps its last states, or its lanes would log as started again.
+      for (const id of ids) if (unread(id) && snapshot[id]) next[id] = snapshot[id]
       for (const id of Object.keys(next)) if (!visible(id)) delete next[id]
       if (JSON.stringify(next) !== JSON.stringify(snapshot)) {
         snapshot = next

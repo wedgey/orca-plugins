@@ -10,7 +10,7 @@ import { laneLine, lanesInUse, lanesOf, profileLine, stateTone } from './shell-d
 import { openLanesAtom } from './shell-state'
 
 /** What a lane row reads, from an epic ticket or a run's lane. */
-type LaneView = { key: string; title: string; state: LaneState; profile: Profile | null; prs: PullRequest[]; lastActivityAt: string | null; session: PluginRequests['session.open']['input'] | null }
+type LaneView = { key: string; title: string; openTitle: string; full: string; state: LaneState; profile: Profile | null; prs: PullRequest[]; lastActivityAt: string | null; session: PluginRequests['session.open']['input'] | null }
 
 /** Line 2: last activity (warning once stuck) and the lane's PR with its checks. */
 function LaneFacts({ lane, now }: { lane: LaneView; now: number }) {
@@ -33,8 +33,9 @@ function LaneRow({ lane, now }: { lane: LaneView; now: number }) {
     <Stack gap="xs">
       <Row gap="sm" align="start" wrap>
         <Box grow width="0%" minWidth={180}>
-          <Collapsible title={lane.title} open={open} onChange={(o) => update(openLanesAtom, (m) => ({ ...m, [lane.key]: o }))}>
+          <Collapsible title={open ? lane.openTitle : lane.title} open={open} onChange={(o) => update(openLanesAtom, (m) => ({ ...m, [lane.key]: o }))}>
             <Stack gap="sm">
+              <Text weight="medium">{lane.full}</Text>
               <LaneFacts lane={lane} now={now} />
               {profile && <KeyValue items={[{ label: 'Profile', value: profile }]} />}
               {lane.session && <SessionLink input={lane.session} place="lanes" label="Open lane session" />}
@@ -65,7 +66,7 @@ export function LanesTab({ epics, runs = [], lanes, now }: { epics: Epic[]; runs
           <Stack key={epic.id} gap="sm">
             <Text muted size="xs">{groupLine(epic)}</Text>
             {cards.map((t) => (
-              <LaneRow key={t.id} lane={{ ...t, key: t.id, title: `${labelOf(t.id)} ${t.title}`, session: t.hasSession ? { kind: 'lane', ticketId: t.id } : null }} now={now} />
+              <LaneRow key={t.id} lane={{ ...t, key: t.id, title: `${labelOf(t.id)} ${t.title}`, openTitle: labelOf(t.id), full: t.title, session: t.hasSession ? { kind: 'lane', ticketId: t.id } : null }} now={now} />
             ))}
             {queued.map((t) => (
               <Row key={t.id} gap="sm" align="center" wrap>
@@ -82,7 +83,7 @@ export function LanesTab({ epics, runs = [], lanes, now }: { epics: Epic[]; runs
         <Stack key={run.id} gap="sm">
           <Text muted size="xs">{`${shortName(run)} · ${plural(run.lanes.length, 'lane')}`}</Text>
           {run.lanes.map((l) => (
-            <LaneRow key={l.id} lane={{ ...l, key: `${run.id}:${l.id}`, title: laneName(run, l), session: l.hasSession ? { kind: 'lane', runId: run.id, laneId: l.id } : null }} now={now} />
+            <LaneRow key={l.id} lane={{ ...l, key: `${run.id}:${l.id}`, title: laneName(run, l), openTitle: run.kind === 'issue' ? `#${run.number}` : 'Lane', full: l.title, session: l.hasSession ? { kind: 'lane', runId: run.id, laneId: l.id } : null }} now={now} />
           ))}
         </Stack>
       ))}

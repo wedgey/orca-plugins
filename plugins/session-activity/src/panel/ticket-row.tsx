@@ -6,7 +6,7 @@ import { ReplyBox } from './reply-box'
 import { currentOf, modeOf } from './reply-box/derive'
 import { repliesAtom } from './reply-box/state'
 import { labelOf } from '../model/label'
-import { ago, numberOf, stateTone, titleCut } from './shell-derive'
+import { ago, numberOf, stateTone } from './shell-derive'
 import { detailItems, foldedLine, hiddenWhenOpen, issueUrl, openLine } from './ticket-row/derive'
 import { PrParts } from './pr-parts'
 import { AgentText } from './work'
@@ -49,10 +49,9 @@ function Detail({ ticket, epic, now }: { ticket: Ticket; epic: Epic; now: number
   }
   const note = ticket.state !== 'Failed' ? ticket.retry.firstError : null
   const details = read(openDetailsAtom)[ticket.id] ?? false
-  const name = `${labelOf(ticket.id)} ${ticket.title}`
   return (
     <Stack gap="sm">
-      {titleCut(name) && <Text weight="medium">{name}</Text>}
+      <Text weight="medium">{ticket.title}</Text>
       <AgentText agent={ticket.agent} now={now} />
       <LinksRow ticket={ticket} />
       <Blockers ticket={ticket} epic={epic} />
@@ -74,7 +73,7 @@ export function TicketRow({ ticket, epic, open, onOpenChange, now }: TicketRowPr
   return (
     <Row gap="sm" align="start" wrap>
       <Box grow width={TITLE_BASIS} minWidth={TITLE_MIN_WIDTH}>
-        <Collapsible title={`${labelOf(ticket.id)} ${ticket.title}`} description={open && hiddenWhenOpen(ticket, line) ? undefined : line ?? undefined} open={open} onChange={onOpenChange}>
+        <Collapsible title={open ? labelOf(ticket.id) : `${labelOf(ticket.id)} ${ticket.title}`} description={open && hiddenWhenOpen(ticket, line) ? undefined : line ?? undefined} open={open} onChange={onOpenChange}>
           <Detail ticket={ticket} epic={epic} now={now} />
         </Collapsible>
       </Box>

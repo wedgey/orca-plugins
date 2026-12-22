@@ -35,10 +35,11 @@ export type LaneInput = {
   live: boolean
   needsYou: boolean
   idleMs: number | null
+  unread?: boolean
 }
 
 /** The one lifecycle precedence: the first rule that holds wins. */
-export function laneState({ ticket, task, tries, live, needsYou, idleMs }: LaneInput): LaneState {
+export function laneState({ ticket, task, tries, live, needsYou, idleMs, unread }: LaneInput): LaneState {
   if (ticket.canceled && !ticket.prs.some((p) => p.state === 'Merged')) return 'Canceled'
   // `prs` is newest first: a merged PR with a newer open one is a follow-up still in flight.
   if (!ticket.open || ticket.prs.find((p) => p.state !== 'Closed')?.state === 'Merged') return 'Merged'
@@ -51,6 +52,7 @@ export function laneState({ ticket, task, tries, live, needsYou, idleMs }: LaneI
   if (pr) return 'PR open'
   // The lane reported done and its ticket is still open: someone has to look, so it is not Queued again.
   if (task?.status === 'completed') return 'In review'
+  if (unread) return 'Unknown'
   return ticket.blockers.length ? 'Blocked' : 'Queued'
 }
 
@@ -118,7 +120,7 @@ export function laneOf(run: OrcaRunState, ticket: { id: string; number: number }
   return { task, tries, worker, first: all[0] ?? null }
 }
 
-function buildTicket(t: TrackerTicket, run: OrcaRunState | null, sessions: ReadonlySet<string>, now: number, work: Work | undefined): Ticket {
+function buildTicket(t: TrackerTicket, run: OrcaRunState | null, sessions: ReadonlySet<string>, now: number, work: Work | undefined, unread: boolean): Ticket {
   const { task, tries, worker, first } = run ? laneOf(run, t) : { task: null, tries: [], worker: null, first: null }
   const at = (w: OrcaWorker) => run?.dispatches[w.dispatchId]?.dispatchedAt ?? ''
   const dispatch = worker && run?.dispatches[worker.dispatchId]
@@ -130,7 +132,7 @@ function buildTicket(t: TrackerTicket, run: OrcaRunState | null, sessions: Reado
   // A lane is live while an agent works in its workspace, whichever task sent it there.
   const live = !!worker?.live || (!!agent && agent.state !== 'Idle')
   const planned = task ? plannedProfile(task.spec) : null
-  const state = laneState({ ticket: t, task, tries: tries.length, live, needsYou: !!question, idleMs: lastOut === null ? null : now - lastOut })
+  const state = laneState({ unread, ticket: t, task, tries: tries.length, live, needsYou: !!question, idleMs: lastOut === null ? null : now - lastOut })
   const firstFailure = tries.length ? run?.dispatches[tries[0].dispatchId]?.failure ?? null : null
   // A single try failed when its task did, or when it stopped with a failure before reporting.
   const stoppedEarly = task?.status === 'dispatched' && !tries[0]?.live && !!firstFailure
@@ -178,13 +180,15 @@ export type BuildInput = {
   cap: number
   lastReadAt: string | null
   readError: ReadError | null
+  /** Orca did not say whether a run exists, so no run is no sign that nothing works. */
+  unread?: boolean
   /** By ticket id. */
   work?: ReadonlyMap<string, Work>
 }
 
 /** Pure: one epic of the model from the task manager's read and the Orca run (null when no run exists yet). */
-export function buildEpic({ tracker, run, stored, sessions, now, cap, lastReadAt, readError, work }: BuildInput): Epic {
-  const tickets = tracker.tickets.map((t) => buildTicket(t, run, sessions, now, work?.get(t.id)))
+export function buildEpic({ tracker, run, stored, sessions, now, cap, lastReadAt, readError, work, unread = false }: BuildInput): Epic {
+  const tickets = tracker.tickets.map((t) => buildTicket(t, run, sessions, now, work?.get(t.id), unread))
   const counts = countEpic(tickets, cap)
   const hasOrchestrator = !!run?.run.coordinator && run.run.coordinator in run.terminals
   const mergeReady = tickets.filter((t) => t.state === 'Merge-ready')

@@ -14,6 +14,8 @@ export const sourceName = (s: ReadError['source'] | undefined): string => ({ orc
 const FOLDED: Partial<Record<Epic['end'], string>> = { done: 'done', failed: 'ended', stopped: 'stopped' }
 /** A finished epic's folded title ends in its state, so it reads without opening. */
 export const foldedTitle = (e: Epic): string => (FOLDED[e.end] ? `${epicTitle(e)} · ${FOLDED[e.end]}` : epicTitle(e))
+/** The host cuts a Collapsible's title at one line with no tooltip: an open group shows its key there and the whole title in its body. */
+export const openTitle = (e: Epic): string => [labelOf(e.id), FOLDED[e.end]].filter(Boolean).join(' · ')
 /** Finished epics fold under the running ones; each side keeps its start order. */
 export const finishedLast = (epics: Epic[]): Epic[] => [...epics.filter((e) => e.end === 'running'), ...epics.filter((e) => e.end !== 'running')]
 
@@ -23,9 +25,6 @@ export function ago(from: string, now: number): string {
   if (mins < 1440) return `${Math.floor(mins / 60)} h${mins % 60 ? ` ${String(mins % 60).padStart(2, '0')} min` : ''}`
   return `${Math.floor(mins / 1440)} d`
 }
-
-/** The host cuts a Collapsible's title at one line, so a longer one is written in full in the open row. */
-export const titleCut = (title: string): boolean => title.length > 36
 
 /** Atoms have no line clamp, so the 2-line clamp is a length cut: about two lines at 350 wide. */
 export const QUESTION_MAX = 120
@@ -64,7 +63,7 @@ export function profileLine(p: Profile | null): string | undefined {
 }
 
 export const stateTone = (s: LaneState): Tone =>
-  ({ 'Needs you': 'warning', Failed: 'danger', Stuck: 'warning', Merged: 'success', Canceled: 'neutral', 'Merge-ready': 'success', Running: 'accent', 'In review': 'accent', 'PR open': 'accent', Queued: 'neutral', Blocked: 'neutral' })[s] as Tone
+  ({ 'Needs you': 'warning', Failed: 'danger', Stuck: 'warning', Merged: 'success', Canceled: 'neutral', 'Merge-ready': 'success', Running: 'accent', 'In review': 'accent', 'PR open': 'accent', Queued: 'neutral', Blocked: 'neutral', Unknown: 'neutral' })[s] as Tone
 
 /** A lane is stuck after this long without activity, so its line turns warning. */
 const STUCK_MS = 30 * 60_000

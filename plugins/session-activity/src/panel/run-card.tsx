@@ -6,8 +6,8 @@ import { PrParts } from './pr-parts'
 import { draft, send } from './reply-box'
 import { currentOf, modeOf } from './reply-box/derive'
 import { repliesAtom } from './reply-box/state'
-import { ageLine, badgeOf, foldOf, staleLine, laneName, plural, calloutOf, detailsOf, foldedLine, isLoading, moreLine, nowLine, openRunId, outcomeOf, progressOf, removable, sortRuns, stepNote, title } from './run-card/derive'
-import { stateTone, titleCut } from './shell-derive'
+import { ageLine, badgeOf, foldOf, staleLine, laneName, plural, calloutOf, detailsOf, foldedLine, isLoading, moreLine, nowLine, openRunId, openTitle, outcomeOf, progressOf, removable, sortRuns, stepNote, title } from './run-card/derive'
+import { stateTone } from './shell-derive'
 import { AgentText } from './work'
 import { modelAtom, moreRunsAtom, openRunsAtom, openStepsAtom } from './shell-state'
 
@@ -127,7 +127,7 @@ function Body({ run, now, withLanes, stale }: { run: Run; now: number; withLanes
   const agent = read(modelAtom)?.workspaces.find((w) => w.shownIn === run.id)?.agent
   return (
     <Stack gap="sm">
-      {titleCut(title(run)) && <Text weight="medium">{title(run)}</Text>}
+      <Text weight="medium">{run.title}</Text>
       {run.state !== 'Needs you' && <AgentText agent={agent} now={now} />}
       {stale && staleLine(run, now) && (
         // shortcut: Text takes no icon, so the stale line is warning text without the warning glyph (§12b).
@@ -185,7 +185,7 @@ export function RunCard({ run, open, now, withLanes, stale }: CardProps) {
     <Box border radius="md" padding="sm">
       <Row gap="sm" align="start" wrap>
         <Box grow width="0%" minWidth={180}>
-          <Collapsible title={title(run)} description={line ?? undefined} open={open} onChange={(o) => fold(run, o)}>
+          <Collapsible title={open ? openTitle(run) : title(run)} description={line ?? undefined} open={open} onChange={(o) => fold(run, o)}>
             <Body run={run} now={now} withLanes={withLanes} stale={stale} />
           </Collapsible>
         </Box>
