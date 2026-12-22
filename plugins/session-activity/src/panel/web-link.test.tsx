@@ -21,7 +21,7 @@ test('a link Orca did not open becomes a plain link and says so', async () => {
     const view = await boot(open)
     await view.press({ type: 'Link', text: 'SHOP-41' })
     assert.equal(view.find({ type: 'Link', text: 'SHOP-41' })?.props.href, url)
-    assert.ok(view.find({ type: 'Text', text: /Press again for your browser/ }))
+    assert.ok(view.find({ type: 'Text', text: /^Orca couldn't open it \((no desktop|boom)\)\. Press again for your browser\.$/ }))
     await view.unmount()
   }
 })

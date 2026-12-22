@@ -30,11 +30,11 @@ const base = (objective: string) => ({
   'gh repo view': { nameWithOwner: 'acme/app' },
   'gh api graphql': epicAns()
 }) as Record<string, any>
-async function mount(name: string, a: Record<string, any>, storage: Record<string, unknown> = {}) {
+async function mount(name: string, a: Record<string, any>, storage: Record<string, unknown> = {}, hostName = 'local') {
   const cli = fakeCli(a)
   let app: { stop(): void } | undefined
   const module = { default: (orca: any) => { const o = { ...orca, storage: { get: async (x: string) => storage[x] ?? null, set: async (x: string, v: any) => { storage[x] = structuredClone(v) } } }; app = start(o, { cli, now: () => NOW, isHere: () => false, softMs: 300 }) }, deactivate: () => app?.stop() }
-  const host = mockHost({ results: { 'workspace.readContext': { workspaceId: `identity:wt2:local:i-${name}`, branch: 'main', displayName: name, terminals: [] }, 'workspace.list': { workspaces: [], truncated: false }, 'notifications.show': { delivered: true } } } as any)
+  const host = mockHost({ results: { 'workspace.readContext': { workspaceId: `identity:wt2:${hostName}:i-${name}`, branch: 'main', displayName: name, terminals: [] }, 'workspace.list': { workspaces: [], truncated: false }, 'notifications.show': { delivered: true } } } as any)
   const w = await mountWorker(module as never, { host, events: ['agent.status.changed', 'workspace.changed'] })
   return { w, storage, cli, model: (await w.request('epics.get', {})) as Model }
 }
@@ -47,6 +47,16 @@ test('a session on the host shows as its workspace and opens through its environ
   assert.deepEqual(model.workspaces.map((s) => [s.name, s.agent?.state]), [['spur', 'Working']])
   assert.deepEqual(await w.request('session.open', { kind: 'workspace', workspaceId: model.workspaces[0].id }), { opened: true })
   assert.ok(cli.calls.some((c) => c.join(' ').includes('terminal switch --terminal term_spur') && envOf(c) === 'env_ssh'))
+  await w.deactivate()
+})
+
+test("a link opens on the host by the host's own workspace id, as the desktop's identity names the host and the host calls itself local", async () => {
+  const { w, cli } = await mount('spur', {
+    ...base('x'),
+    'orca tab create': (args: string[]) => (envOf(args) === 'env_ssh' && args[args.indexOf('--worktree') + 1] === 'id:r1::/work/spur' ? { ok: true, result: {} } : { ok: false, error: { message: 'selector_not_found' } })
+  }, {}, 'ssh%3Adev')
+  assert.deepEqual(await w.request('link.open', { url: 'https://github.com/acme/app/issues/1' }), { opened: true })
+  assert.equal(cli.calls.filter((c) => c[2] === 'create').length, 1)
   await w.deactivate()
 })
 

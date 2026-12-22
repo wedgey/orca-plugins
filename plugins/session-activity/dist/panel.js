@@ -304,15 +304,16 @@ var pending = /* @__PURE__ */ new Set();
 async function open2(url) {
   if (pending.has(url)) return;
   pending.add(url);
-  const opened = await plugin3.request("link.open", { url }).then((answer) => answer.opened, () => false);
+  const reason = await plugin3.request("link.open", { url }).then((answer) => answer.opened ? null : answer.reason, (e) => e instanceof Error ? e.message : String(e));
   pending.delete(url);
-  if (!opened) update3(failedAtom, (m) => ({ ...m, [url]: true }));
+  if (reason !== null) update3(failedAtom, (m) => ({ ...m, [url]: reason }));
 }
 function WebLink({ href, children }) {
-  if (!read3(failedAtom)[href]) return /* @__PURE__ */ jsx3(Link3, { onPress: () => void open2(href), children });
+  const reason = read3(failedAtom)[href];
+  if (reason === void 0) return /* @__PURE__ */ jsx3(Link3, { onPress: () => void open2(href), children });
   return /* @__PURE__ */ jsxs3(Fragment, { children: [
     /* @__PURE__ */ jsx3(Link3, { href, children }),
-    /* @__PURE__ */ jsx3(Text3, { size: "xs", tone: "warning", children: "Orca couldn't open it. Press again for your browser." })
+    /* @__PURE__ */ jsx3(Text3, { size: "xs", tone: "warning", children: `Orca couldn't open it (${reason}). Press again for your browser.` })
   ] });
 }
 

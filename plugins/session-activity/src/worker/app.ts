@@ -1480,10 +1480,13 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
   orca.panels.handle('link.open', async ({ url }): Out<'link.open'> => {
     if (!/^https?:\/\//i.test(url ?? '')) return { opened: false, reason: 'Not a web link.' }
     if (!focus) return { opened: false, reason: 'No workspace is focused.' }
+    // The host's own row first: an `identity:` id names the host as this computer does, and the host, which calls itself `local`, does not find it.
+    const [row] = familyOf(focus, spaces)
     const at = resolved(focus, trees)
-    if (at.env && down(at.env)) return { opened: false, reason: 'This host does not answer.' }
+    const env = row ? row.env : at.env
+    if (down(env)) return { opened: false, reason: 'This host does not answer.' }
     try {
-      await within(LINK_MS, orcaCli(cliFor(at.env), ['tab', 'create', '--url', url, '--worktree', selectorOf(at.workspaceId), '--focus']))
+      await within(LINK_MS, orcaCli(cliFor(env), ['tab', 'create', '--url', url, '--worktree', selectorOf(row?.id ?? at.workspaceId), '--focus']))
       return { opened: true }
     } catch (e) {
       orca.log(`tab create: ${message(e)}`)
