@@ -63,12 +63,25 @@ export function calloutOf(r: Run, now: number): { tone: Tone; text: string } | n
   }
 }
 
+/** A to-do list's count and bar; `word` is what it counts. Canceled items are no longer work. */
+export function stepProgress(steps: readonly { state: Step['state'] | 'Canceled' }[], word = 'steps'): { label: string; value: number; bar: boolean } {
+  const total = steps.filter((s) => s.state !== 'Canceled').length
+  const done = steps.filter((s) => s.state === 'Done').length
+  if (done === total) return { label: `All ${total} ${word} done`, value: 100, bar: false }
+  return { label: `${done} of ${total} ${word} done`, value: Math.round((100 * done) / total), bar: true }
+}
+
+/** "Now: <Doing step>", else "Next: <first To do>". */
+export function nextStep(steps: readonly Step[]): string | null {
+  const doing = steps.find((s) => s.state === 'Doing')
+  const next = steps.find((s) => s.state === 'To do')
+  return doing ? `Now: ${doing.title}` : next ? `Next: ${next.title}` : null
+}
+
 /** "2 of 5 steps done" with a bar; "All 5 steps done" with none; null once the run has ended or has no steps. */
 export function progressOf(r: Run): { label: string; value: number; bar: boolean } | null {
   if (!r.steps.length || finished(r) || r.state === 'Stopped') return null
-  const done = r.steps.length - left(r)
-  if (done === r.steps.length) return { label: `All ${r.steps.length} steps done`, value: 100, bar: false }
-  return { label: `${done} of ${r.steps.length} steps done`, value: Math.round((100 * done) / r.steps.length), bar: true }
+  return stepProgress(r.steps)
 }
 
 const NOW_STATES: RunState[] = ['Running', 'PR open', 'In review', 'Merge-ready', 'Stuck']
@@ -77,9 +90,9 @@ const NOW_STATES: RunState[] = ['Running', 'PR open', 'In review', 'Merge-ready'
 export function nowLine(r: Run, now: number): string | null {
   if (!NOW_STATES.includes(r.state)) return null
   const doing = r.steps.find((s) => s.state === 'Doing')
-  if (doing) return `Now: ${doing.title}${r.state !== 'Stuck' && doing.startedAt ? ` · ${ago(doing.startedAt, now)}` : ''}`
-  const next = r.steps.find((s) => s.state === 'To do')
-  return next ? `Next: ${next.title}` : null
+  const since = doing?.startedAt && r.state !== 'Stuck' ? ` · ${ago(doing.startedAt, now)}` : ''
+  const line = nextStep(r.steps)
+  return line && line + since
 }
 
 /** Started from Start, and its session has made no run yet: the card draws skeleton rows. */

@@ -15,6 +15,7 @@ import { AgentText, WorkList } from './work'
 import { closedLine, groupTickets, waitingLine, workingCount } from './work/derive'
 import { ago, askedLine, callouts, clamp, epicTitle, finishedLast, foldedAsks, foldedTitle, openTitle, sourceName, totals, trackerName } from './shell-derive'
 import { modelAtom, openClosedAtom, openEpicsAtom, openTicketsAtom, startOpenAtom, tabAtom } from './shell-state'
+import { WebLink } from './web-link'
 
 const isFirstLoad = (e: Epic) => e.lastReadAt === null && e.tickets.length === 0
 const mergedLine = (e: Epic) => `${e.counts.merged} of ${e.counts.total} merged`
@@ -174,7 +175,7 @@ function Header({ epics }: { epics: Epic[] }) {
   return (
     <Stack gap="sm">
       <Heading level={3}>{epicTitle(one)}</Heading>
-      <Row><Link href={one.url}>{`${labelOf(one.id)} on ${trackerName(one)}`}</Link></Row>
+      <Row><WebLink href={one.url}>{`${labelOf(one.id)} on ${trackerName(one)}`}</WebLink></Row>
       {!isFirstLoad(one) && <Progress label={mergedLine(one)} value={percent(one)} />}
       {!isFirstLoad(one) && (
         <Row gap="sm" align="center" wrap>
@@ -247,7 +248,7 @@ function EpicTabs({ epics, model, now }: { epics: Epic[]; model: Model; now: num
       {epics.length === 1 && (
         <Stack gap="sm">
           <Heading level={3}>{epicTitle(one)}</Heading>
-          <Row><Link href={one.url}>{`${labelOf(one.id)} on ${trackerName(one)}`}</Link></Row>
+          <Row><WebLink href={one.url}>{`${labelOf(one.id)} on ${trackerName(one)}`}</WebLink></Row>
           {isFirstLoad(one) ? loading(one) : <Progress label={mergedLine(one)} value={percent(one)} />}
           {!isFirstLoad(one) && <Text muted size="xs">{lanesLine(one)}</Text>}
           {!isFirstLoad(one) && <Orchestrator epic={one} now={now} />}

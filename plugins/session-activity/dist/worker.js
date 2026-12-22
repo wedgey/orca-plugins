@@ -280,8 +280,9 @@ async function orca(cli2, args) {
 }
 var PROBE_MS = 5e3;
 var within = (ms, p) => Promise.race([p, new Promise((_, reject) => setTimeout(() => reject(new CliError("failed", "timed out")), ms).unref?.())]);
+var selectorOf = (workspaceId) => workspaceId.startsWith("identity:") ? workspaceId : `id:${workspaceId}`;
 async function locate(cli2, workspaceId, probeMs = PROBE_MS, skip = () => false) {
-  const selector = workspaceId.startsWith("identity:") ? workspaceId : `id:${workspaceId}`;
+  const selector = selectorOf(workspaceId);
   const show = async (environment) => {
     const { worktree } = await orca(cli2, ["worktree", "show", "--worktree", selector, ...environment ? ["--environment", environment] : []]);
     return { projectId: worktree?.projectId ?? null, environment };
@@ -382,6 +383,21 @@ function dispatchOf(show) {
     failure: show?.dispatch?.lastFailure ?? show?.dispatch?.terminationReason ?? null
   };
 }
+var tasksOf = (t) => t.tasks.map((x) => ({
+  id: x.id,
+  title: x.task_title ?? "",
+  spec: x.spec ?? "",
+  status: x.status,
+  result: x.result ?? null,
+  dispatchId: x.dispatch_id ?? null,
+  parentId: x.parent_id ?? x.parentId ?? null,
+  deps: (() => {
+    const d = parseJson(x.deps);
+    return Array.isArray(d) ? d.map(String) : [];
+  })(),
+  createdAt: isoOf(x.created_at)
+}));
+var readTasks = async (cli2, runId) => tasksOf(await orca(cli2, ["orchestration", "task-list", "--run", runId, "--full"]));
 async function readRun(cli2, run2, terminals, cache) {
   const scope = ["--run", run2.id];
   const [t, w, inbox] = await Promise.all([
@@ -412,20 +428,7 @@ async function readRun(cli2, run2, terminals, cache) {
   const dispatches = Object.fromEntries(read);
   return {
     run: run2,
-    tasks: t.tasks.map((x) => ({
-      id: x.id,
-      title: x.task_title ?? "",
-      spec: x.spec ?? "",
-      status: x.status,
-      result: x.result ?? null,
-      dispatchId: x.dispatch_id ?? null,
-      parentId: x.parent_id ?? x.parentId ?? null,
-      deps: (() => {
-        const d = parseJson(x.deps);
-        return Array.isArray(d) ? d.map(String) : [];
-      })(),
-      createdAt: isoOf(x.created_at)
-    })),
+    tasks: tasksOf(t),
     workers,
     dispatches,
     asks: asksOf(inbox.messages ?? []),
@@ -447,6 +450,32 @@ var keyIn = (key, text) => new RegExp(`(?<![A-Za-z0-9])${key}(?![A-Za-z0-9])`, "
 var numberIn = (n, branch) => new RegExp(`(?<=^|[/_-])(?<![A-Za-z][A-Za-z0-9_]*-)${n}(?=$|[/_-])`).test(branch);
 var NOT_DONE = /cancel|won['’]?t (do|fix)|declined|rejected|duplicate|obsolete/i;
 var fromJira = (e) => Object.assign(e instanceof Error ? e : new Error(String(e)), { source: "jira" });
+var fieldsOf = (c) => ({
+  id: c.key,
+  number: Number(c.key.slice(c.key.lastIndexOf("-") + 1)),
+  title: c.title,
+  url: c.url,
+  open: c.status?.categoryKey !== "done",
+  canceled: c.status?.categoryKey === "done" && NOT_DONE.test(c.status.name ?? ""),
+  ...c.status?.name ? { status: c.status.name } : {}
+});
+var SUBTASKS_MS = 1e4;
+var IS_SUBTASK = /^sub-?task$/i;
+async function jiraSubtasks(cli2, tickets) {
+  const parents = tickets.filter((t) => !IS_SUBTASK.test(t.issueType?.name ?? "")).map((t) => t.key);
+  const byParent = /* @__PURE__ */ new Map();
+  if (!parents.length) return byParent;
+  try {
+    const rows = await within(SUBTASKS_MS, orca(cli2, ["jira", "search", `parent in (${parents.join(", ")})`, "--limit", "100"])) ?? [];
+    for (const r of rows) {
+      const parent = r.parent?.key;
+      if (parent) byParent.set(parent, [...byParent.get(parent) ?? [], { ...fieldsOf(r), doing: r.status?.categoryKey === "indeterminate" }]);
+    }
+    return byParent;
+  } catch {
+    return null;
+  }
+}
 async function jiraEpic(cli2, key) {
   const [issue, children] = await Promise.all([
     orca(cli2, ["jira", "issue", key]),
@@ -456,24 +485,24 @@ async function jiraEpic(cli2, key) {
     throw fromJira(e);
   });
   if (issue?.issueType?.name !== "Epic" && !children?.length) return null;
+  const subtasks = await jiraSubtasks(cli2, children ?? []);
   return {
     id: issue.key,
     title: issue.title,
     url: issue.url,
     kind: "jira",
     tickets: (children ?? []).map((c) => ({
-      id: c.key,
-      number: Number(c.key.slice(c.key.lastIndexOf("-") + 1)),
-      title: c.title,
-      url: c.url,
-      open: c.status?.categoryKey !== "done",
-      canceled: c.status?.categoryKey === "done" && NOT_DONE.test(c.status.name ?? ""),
+      ...fieldsOf(c),
       blockers: [],
       prs: [],
-      ...c.status?.name ? { status: c.status.name } : {}
+      ...subtasks ? { subtasks: subtasks.get(c.key) ?? [] } : {}
     }))
   };
 }
+var keepSubtasks = (epic, before) => ({
+  ...epic,
+  tickets: epic.tickets.map((t) => t.subtasks ? t : { ...t, subtasks: before?.tickets.find((b) => b.id === t.id)?.subtasks })
+});
 var prMatches = (key, pr) => keyIn(key, pr.branch) || keyIn(key, pr.title) || numberIn(key.slice(key.lastIndexOf("-") + 1), pr.branch);
 function withPrs(epic, prs) {
   return {
@@ -622,18 +651,22 @@ function familyOf(focus, spaces) {
 }
 var agentNow = ({ terminal: _, paneKey: __, ...a }) => a;
 var spaceKey = (s) => `${s.env ?? ""}|${s.id}`;
+var prNow = (pr) => {
+  if (!pr) return null;
+  const { title: _, ...rest } = pr;
+  return rest;
+};
 function workspaceOf(s, focused, shownIn) {
   const top = topAgent(s.agents);
-  const { title: prTitle = null, ...pr } = s.pr ?? {};
   return {
     id: spaceKey(s),
-    title: s.issue?.title ?? top?.title ?? prTitle ?? s.name,
+    title: s.issue?.title ?? top?.title ?? s.pr?.title ?? s.name,
     name: s.name,
     branch: s.branch,
     focused,
     shownIn,
     issue: s.issue,
-    pr: s.pr && pr,
+    pr: prNow(s.pr),
     agent: top && agentNow(top),
     agents: s.agents.length,
     lastActivityAt: iso(s.lastOutputAt)
@@ -708,7 +741,19 @@ function laneOf(run2, ticket) {
   const worker = all.find((w) => w.dispatchId === task?.dispatchId) ?? tries.at(-1) ?? all.at(-1) ?? null;
   return { task, tries, worker, first: all[0] ?? null };
 }
-function buildTicket(t, run2, sessions, now, work, unread) {
+var STEP_STATE = { pending: "To do", ready: "To do", dispatched: "Doing", completed: "Done", blocked: "Blocked", failed: "Failed" };
+function subtaskState(s, task, working) {
+  if (s.canceled) return "Canceled";
+  if (!s.open) return "Done";
+  const step = task && STEP_STATE[task.status] || "To do";
+  return step === "To do" && (working || s.doing) ? "Doing" : step;
+}
+function buildSubtask(s, run2, work) {
+  const working = !!work?.agent && work.agent.state !== "Idle";
+  return { id: s.id, title: s.title, url: s.url, state: subtaskState(s, run2 && laneOf(run2, s).task, working), pr: work?.pr ?? null, ...s.status ? { status: s.status } : {} };
+}
+function buildTicket(t, run2, sessions, now, works, unread) {
+  const work = works?.get(t.id);
   const { task, tries, worker, first } = run2 ? laneOf(run2, t) : { task: null, tries: [], worker: null, first: null };
   const at = (w) => run2?.dispatches[w.dispatchId]?.dispatchedAt ?? "";
   const dispatch = worker && run2?.dispatches[worker.dispatchId];
@@ -750,11 +795,12 @@ function buildTicket(t, run2, sessions, now, work, unread) {
     holdsLane: live,
     question,
     agent: agent && agentNow(agent),
-    ...t.status ? { status: t.status } : {}
+    ...t.status ? { status: t.status } : {},
+    ...t.subtasks?.length ? { subtasks: t.subtasks.map((s) => buildSubtask(s, run2, works?.get(s.id))) } : {}
   };
 }
 function buildEpic({ tracker, run: run2, stored, sessions, now, cap, lastReadAt, readError, work, unread = false }) {
-  const tickets = tracker.tickets.map((t) => buildTicket(t, run2, sessions, now, work?.get(t.id), unread));
+  const tickets = tracker.tickets.map((t) => buildTicket(t, run2, sessions, now, work, unread));
   const counts = countEpic(tickets, cap);
   const hasOrchestrator = !!run2?.run.coordinator && run2.run.coordinator in run2.terminals;
   const mergeReady = tickets.filter((t) => t.state === "Merge-ready");
@@ -783,8 +829,8 @@ function buildEpic({ tracker, run: run2, stored, sessions, now, cap, lastReadAt,
 }
 
 // src/worker/contract-copy.ts
-var CONTRACT = "# Epic contract\n\nYou are the orchestrator of one epic. The Session Activity panel reads Orca and the task manager to show the owner where every ticket stands, so follow these rules exactly: the panel only sees what they produce.\n\n## Run and tasks\n\n1. Read the epic and its sub-issues. Each sub-issue is one ticket. Read each ticket's \"Blocked by\" links.\n2. Create one run for the epic: `orca orchestration run-create --objective \"<epic link> <epic title>\" --json`. The epic link comes first. One run per epic; never start a second run for the same epic.\n3. Create one task per ticket: `orca orchestration task-create --run <run> --task-title \"#<n> <ticket title>\" --deps '<json array of the task ids it waits on>' --spec-file - --json`. The title starts with `#<n>`, the ticket number. The spec's first line is the planned profile, `profile: <agent> \xB7 <model> \xB7 <effort>`, then the ticket link and what the lane must do.\n4. Pick the profile from the tier table below. Start at most the owner's lane cap of lanes at once (3 unless the owner says otherwise).\n\n| Ticket | Profile |\n|---|---|\n| Mechanical: a rename, a copy change, a config value | `claude \xB7 haiku \xB7 low` |\n| Ordinary: a feature or fix with a clear spec | `claude \xB7 sonnet \xB7 medium` |\n| Hard: design choices left open, many files, a spike | `claude \xB7 opus \xB7 high` |\n\n## Lanes\n\n5. Start each lane when its deps are merged: `orca orchestration worker-start --run <run> --task <task> --agent <agent> --model <model> --effort <effort> --worktree new-top-level --json`, with the profile from its spec line.\n6. Tell every lane to:\n   - work only on its ticket, in its own worktree and branch;\n   - open one PR whose body contains `Closes #<n>` for its ticket, and link it in Orca with `orca worktree set --worktree current --issue <n> --pr <pr number> --json`;\n   - ask with `orca orchestration ask --question \"<question>\" --json` only for a real unknown it cannot settle from the ticket, the code or the repo's rules, then end its turn and wait for the answer;\n   - mark its task done with `orca orchestration task-update` when its PR is merge-ready or merged, or failed with the reason when it cannot finish.\n7. Answer a lane's question yourself when the ticket or the repo settles it. Otherwise leave it for the owner, who answers from the panel.\n\n## Retry and stuck\n\n8. A lane that fails gets one retry, one tier higher: `orca orchestration worker-start --task <task> --retry-of <dispatch id> --agent <agent> --model <model> --effort <effort> --json`. A second failure ends the ticket as failed; do not retry again.\n9. A lane with no activity for 30 minutes is stuck. Read it with `orca orchestration worker-read`; if it waits on something the owner must do, ask the owner, otherwise stop it and retry it as a failure.\n\n## Review and merge\n\n10. Every PR gets a fresh reviewer, a new agent that did not write it. The reviewer posts one PR comment whose first line is `Reviewer: <reviewing|changes requested|approved> \xB7 <N> findings`, and a new comment in that form for every round. The lane fixes the findings and asks for the next round.\n11. A PR is merge-ready when the reviewer approved it and its checks pass. Merge it the way the repo's own rules say (its AGENTS.md, CONTRIBUTING.md or the owner's notes). When they do not allow you to merge, stop at merge-ready and tell the owner which PRs are ready.\n12. The epic is done when every ticket is merged. Close the epic issue only then.\n";
-var SKILL_MD = "---\nname: run-epic\ndescription: Runs one epic as its orchestrator under the Session Activity contract, so the panel can follow every ticket. Use when asked to \"run epic <id or link>\" or to orchestrate a GitHub epic's sub-issues with Orca lanes.\n---\n\n# Epic contract\n\nYou are the orchestrator of one epic. The Session Activity panel reads Orca and the task manager to show the owner where every ticket stands, so follow these rules exactly: the panel only sees what they produce.\n\n## Run and tasks\n\n1. Read the epic and its sub-issues. Each sub-issue is one ticket. Read each ticket's \"Blocked by\" links.\n2. Create one run for the epic: `orca orchestration run-create --objective \"<epic link> <epic title>\" --json`. The epic link comes first. One run per epic; never start a second run for the same epic.\n3. Create one task per ticket: `orca orchestration task-create --run <run> --task-title \"#<n> <ticket title>\" --deps '<json array of the task ids it waits on>' --spec-file - --json`. The title starts with `#<n>`, the ticket number. The spec's first line is the planned profile, `profile: <agent> \xB7 <model> \xB7 <effort>`, then the ticket link and what the lane must do.\n4. Pick the profile from the tier table below. Start at most the owner's lane cap of lanes at once (3 unless the owner says otherwise).\n\n| Ticket | Profile |\n|---|---|\n| Mechanical: a rename, a copy change, a config value | `claude \xB7 haiku \xB7 low` |\n| Ordinary: a feature or fix with a clear spec | `claude \xB7 sonnet \xB7 medium` |\n| Hard: design choices left open, many files, a spike | `claude \xB7 opus \xB7 high` |\n\n## Lanes\n\n5. Start each lane when its deps are merged: `orca orchestration worker-start --run <run> --task <task> --agent <agent> --model <model> --effort <effort> --worktree new-top-level --json`, with the profile from its spec line.\n6. Tell every lane to:\n   - work only on its ticket, in its own worktree and branch;\n   - open one PR whose body contains `Closes #<n>` for its ticket, and link it in Orca with `orca worktree set --worktree current --issue <n> --pr <pr number> --json`;\n   - ask with `orca orchestration ask --question \"<question>\" --json` only for a real unknown it cannot settle from the ticket, the code or the repo's rules, then end its turn and wait for the answer;\n   - mark its task done with `orca orchestration task-update` when its PR is merge-ready or merged, or failed with the reason when it cannot finish.\n7. Answer a lane's question yourself when the ticket or the repo settles it. Otherwise leave it for the owner, who answers from the panel.\n\n## Retry and stuck\n\n8. A lane that fails gets one retry, one tier higher: `orca orchestration worker-start --task <task> --retry-of <dispatch id> --agent <agent> --model <model> --effort <effort> --json`. A second failure ends the ticket as failed; do not retry again.\n9. A lane with no activity for 30 minutes is stuck. Read it with `orca orchestration worker-read`; if it waits on something the owner must do, ask the owner, otherwise stop it and retry it as a failure.\n\n## Review and merge\n\n10. Every PR gets a fresh reviewer, a new agent that did not write it. The reviewer posts one PR comment whose first line is `Reviewer: <reviewing|changes requested|approved> \xB7 <N> findings`, and a new comment in that form for every round. The lane fixes the findings and asks for the next round.\n11. A PR is merge-ready when the reviewer approved it and its checks pass. Merge it the way the repo's own rules say (its AGENTS.md, CONTRIBUTING.md or the owner's notes). When they do not allow you to merge, stop at merge-ready and tell the owner which PRs are ready.\n12. The epic is done when every ticket is merged. Close the epic issue only then.\n";
+var CONTRACT = "# Epic contract\n\nYou are the orchestrator of one epic. The Session Activity panel reads Orca and the task manager to show the owner where every ticket stands, so follow these rules exactly: the panel only sees what they produce.\n\n## Run and tasks\n\n1. Read the epic and its sub-issues. Each sub-issue is one ticket. Read each ticket's \"Blocked by\" links. A ticket's own sub-issues (subtasks in Jira) are its subtasks: they are part of its one task and lane, never tasks of their own.\n2. Create one run for the epic: `orca orchestration run-create --objective \"<epic link> <epic title>\" --json`. The epic link comes first. One run per epic; never start a second run for the same epic.\n3. Create one task per ticket: `orca orchestration task-create --run <run> --task-title \"#<n> <ticket title>\" --deps '<json array of the task ids it waits on>' --spec-file - --json`. The title starts with `#<n>`, the ticket number. The spec's first line is the planned profile, `profile: <agent> \xB7 <model> \xB7 <effort>`, then the ticket link and what the lane must do.\n4. Pick the profile from the tier table below. Start at most the owner's lane cap of lanes at once (3 unless the owner says otherwise).\n\n| Ticket | Profile |\n|---|---|\n| Mechanical: a rename, a copy change, a config value | `claude \xB7 haiku \xB7 low` |\n| Ordinary: a feature or fix with a clear spec | `claude \xB7 sonnet \xB7 medium` |\n| Hard: design choices left open, many files, a spike | `claude \xB7 opus \xB7 high` |\n\n## Lanes\n\n5. Start each lane when its deps are merged: `orca orchestration worker-start --run <run> --task <task> --agent <agent> --model <model> --effort <effort> --worktree new-top-level --json`, with the profile from its spec line.\n6. Tell every lane to:\n   - work only on its ticket, in its own worktree and branch;\n   - open one PR whose body contains `Closes #<n>` for its ticket and for each of its subtasks it finished, and link it in Orca with `orca worktree set --worktree current --issue <n> --pr <pr number> --json`;\n   - ask with `orca orchestration ask --question \"<question>\" --json` only for a real unknown it cannot settle from the ticket, the code or the repo's rules, then end its turn and wait for the answer;\n   - mark its task done with `orca orchestration task-update` when its PR is merge-ready or merged, or failed with the reason when it cannot finish.\n7. Answer a lane's question yourself when the ticket or the repo settles it. Otherwise leave it for the owner, who answers from the panel.\n\n## Retry and stuck\n\n8. A lane that fails gets one retry, one tier higher: `orca orchestration worker-start --task <task> --retry-of <dispatch id> --agent <agent> --model <model> --effort <effort> --json`. A second failure ends the ticket as failed; do not retry again.\n9. A lane with no activity for 30 minutes is stuck. Read it with `orca orchestration worker-read`; if it waits on something the owner must do, ask the owner, otherwise stop it and retry it as a failure.\n\n## Review and merge\n\n10. Every PR gets a fresh reviewer, a new agent that did not write it. The reviewer posts one PR comment whose first line is `Reviewer: <reviewing|changes requested|approved> \xB7 <N> findings`, and a new comment in that form for every round. The lane fixes the findings and asks for the next round.\n11. A PR is merge-ready when the reviewer approved it and its checks pass. Merge it the way the repo's own rules say (its AGENTS.md, CONTRIBUTING.md or the owner's notes). When they do not allow you to merge, stop at merge-ready and tell the owner which PRs are ready.\n12. The epic is done when every ticket is merged. Close the epic issue only then.\n";
+var SKILL_MD = "---\nname: run-epic\ndescription: Runs one epic as its orchestrator under the Session Activity contract, so the panel can follow every ticket. Use when asked to \"run epic <id or link>\" or to orchestrate a GitHub epic's sub-issues with Orca lanes.\n---\n\n# Epic contract\n\nYou are the orchestrator of one epic. The Session Activity panel reads Orca and the task manager to show the owner where every ticket stands, so follow these rules exactly: the panel only sees what they produce.\n\n## Run and tasks\n\n1. Read the epic and its sub-issues. Each sub-issue is one ticket. Read each ticket's \"Blocked by\" links. A ticket's own sub-issues (subtasks in Jira) are its subtasks: they are part of its one task and lane, never tasks of their own.\n2. Create one run for the epic: `orca orchestration run-create --objective \"<epic link> <epic title>\" --json`. The epic link comes first. One run per epic; never start a second run for the same epic.\n3. Create one task per ticket: `orca orchestration task-create --run <run> --task-title \"#<n> <ticket title>\" --deps '<json array of the task ids it waits on>' --spec-file - --json`. The title starts with `#<n>`, the ticket number. The spec's first line is the planned profile, `profile: <agent> \xB7 <model> \xB7 <effort>`, then the ticket link and what the lane must do.\n4. Pick the profile from the tier table below. Start at most the owner's lane cap of lanes at once (3 unless the owner says otherwise).\n\n| Ticket | Profile |\n|---|---|\n| Mechanical: a rename, a copy change, a config value | `claude \xB7 haiku \xB7 low` |\n| Ordinary: a feature or fix with a clear spec | `claude \xB7 sonnet \xB7 medium` |\n| Hard: design choices left open, many files, a spike | `claude \xB7 opus \xB7 high` |\n\n## Lanes\n\n5. Start each lane when its deps are merged: `orca orchestration worker-start --run <run> --task <task> --agent <agent> --model <model> --effort <effort> --worktree new-top-level --json`, with the profile from its spec line.\n6. Tell every lane to:\n   - work only on its ticket, in its own worktree and branch;\n   - open one PR whose body contains `Closes #<n>` for its ticket and for each of its subtasks it finished, and link it in Orca with `orca worktree set --worktree current --issue <n> --pr <pr number> --json`;\n   - ask with `orca orchestration ask --question \"<question>\" --json` only for a real unknown it cannot settle from the ticket, the code or the repo's rules, then end its turn and wait for the answer;\n   - mark its task done with `orca orchestration task-update` when its PR is merge-ready or merged, or failed with the reason when it cannot finish.\n7. Answer a lane's question yourself when the ticket or the repo settles it. Otherwise leave it for the owner, who answers from the panel.\n\n## Retry and stuck\n\n8. A lane that fails gets one retry, one tier higher: `orca orchestration worker-start --task <task> --retry-of <dispatch id> --agent <agent> --model <model> --effort <effort> --json`. A second failure ends the ticket as failed; do not retry again.\n9. A lane with no activity for 30 minutes is stuck. Read it with `orca orchestration worker-read`; if it waits on something the owner must do, ask the owner, otherwise stop it and retry it as a failure.\n\n## Review and merge\n\n10. Every PR gets a fresh reviewer, a new agent that did not write it. The reviewer posts one PR comment whose first line is `Reviewer: <reviewing|changes requested|approved> \xB7 <N> findings`, and a new comment in that form for every round. The lane fixes the findings and asks for the next round.\n11. A PR is merge-ready when the reviewer approved it and its checks pass. Merge it the way the repo's own rules say (its AGENTS.md, CONTRIBUTING.md or the owner's notes). When they do not allow you to merge, stop at merge-ready and tell the owner which PRs are ready.\n12. The epic is done when every ticket is merged. Close the epic issue only then.\n";
 
 // src/worker/github.ts
 var EPIC_QUERY = `query($owner: String!, $repo: String!, $n: Int!) {
@@ -795,6 +841,7 @@ var EPIC_QUERY = `query($owner: String!, $repo: String!, $n: Int!) {
         nodes {
           number title url state stateReason
           blockedBy(first: 20) { nodes { number url state } }
+          subIssues(first: 50) { nodes { number title url state stateReason } }
           closedByPullRequestsReferences(first: 5, includeClosedPrs: true) {
             nodes {
               number url state isDraft createdAt headRefName reviewDecision
@@ -891,7 +938,8 @@ function parseEpic(res) {
       open: t.state === "OPEN",
       canceled: canceled(t),
       blockers: t.blockedBy.nodes.filter((b) => b.state === "OPEN").map((b) => idOf(b.url)),
-      prs: t.closedByPullRequestsReferences.nodes.map(toPr).sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      prs: t.closedByPullRequestsReferences.nodes.map(toPr).sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+      ...t.subIssues?.nodes.length ? { subtasks: t.subIssues.nodes.map((s) => ({ id: idOf(s.url), number: s.number, title: s.title, url: s.url, open: s.state === "OPEN", canceled: canceled(s) })) } : {}
     }))
   };
 }
@@ -1011,7 +1059,23 @@ function runOfObjective(objective, runId, parse) {
   if (o.startsWith(TASK_PREFIX)) return { kind: "task", id: `task:${runId}`, title: o.slice(TASK_PREFIX.length).trim() };
   return null;
 }
-var STEP_STATE = { pending: "To do", ready: "To do", dispatched: "Doing", completed: "Done", blocked: "Blocked", failed: "Failed" };
+var inOrder = (tasks) => [...tasks].sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? ""));
+function stepsOf(given) {
+  const tasks = inOrder(given);
+  const titles = new Map(tasks.map((t) => [t.id, t.title]));
+  const done = new Set(tasks.filter((t) => t.status === "completed").map((t) => t.id));
+  return tasks.map((t) => {
+    const state = STEP_STATE[t.status] ?? "To do";
+    return {
+      id: t.id,
+      title: t.title,
+      state,
+      startedAt: null,
+      waitsFor: (t.deps ?? []).filter((d) => !done.has(d)).map((d) => titles.get(d) ?? d),
+      error: state === "Failed" ? t.result || "Failed" : null
+    };
+  });
+}
 function runState({ open, canceled: canceled2, prs, steps, kind, hasRun, live, needsYou: needsYou2, idleMs }) {
   if (needsYou2) return "Needs you";
   if (!live && steps.some((s) => s.state === "Failed")) return "Failed";
@@ -1052,20 +1116,8 @@ function buildRun({ id, kind, title, issue, run: run2, stored, sessions, now, la
   const live = !!run2 && !!handle && handle in run2.terminals;
   const pane = handle ? run2?.panes?.[handle] : void 0;
   const agent = pane?.paneKey ? run2?.agents?.[pane.paneKey] : void 0;
-  const tasks = [...run2?.tasks ?? []].sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? ""));
-  const titles = new Map(tasks.map((t) => [t.id, t.title]));
-  const done = new Set(tasks.filter((t) => t.status === "completed").map((t) => t.id));
-  const steps = tasks.map((t) => {
-    const state2 = STEP_STATE[t.status] ?? "To do";
-    return {
-      id: t.id,
-      title: t.title,
-      state: state2,
-      startedAt: null,
-      waitsFor: (t.deps ?? []).filter((d) => !done.has(d)).map((d) => titles.get(d) ?? d),
-      error: state2 === "Failed" ? t.result || "Failed" : null
-    };
-  });
+  const tasks = inOrder(run2?.tasks ?? []);
+  const steps = stepsOf(tasks);
   const lanes = run2 ? tasks.filter((t) => run2.workers.some((w) => w.taskId === t.id)).map((t) => laneFor(run2, t, sessions, now)) : [];
   const waiting = live && (agent?.state === "waiting" || agent?.state === "blocked");
   const question = waiting ? { text: agent.message?.trim() || "The session is waiting for you.", askedAt: new Date(agent.updatedAt ?? Date.parse(run2.run.createdAt)).toISOString(), replySupported: false } : lanes.find((l) => l.question)?.question ?? null;
@@ -1134,7 +1186,13 @@ var withStepStarts = (r, snap2) => ({
   steps: r.steps.map((s) => s.state === "Doing" ? { ...s, startedAt: snap2?.steps[s.id]?.since ?? null } : s)
 });
 var quoted = (s) => s.replace(/\s+/g, " ").trim().replace(/["\\`$]/g, "\\$&");
-var STEPS_LINE = 'Track your steps as tasks in this Orca run: create one task per step with `orca orchestration task-create --run <run> --task-title "<step>"`, set it `dispatched` when you start it and `completed` or `failed` when it ends.';
+var STEPS_LINE = 'Track your steps as tasks in this Orca run: create one task per step with `orca orchestration task-create --run <run> --task-title "<step>" --spec "<what it covers>"`, set it `dispatched` when you start it and `completed` or `failed` when it ends.';
+var ASK_STEPS = [
+  "Keep a to-do list for this work in Orca, so that the Session Activity panel shows it.",
+  `Create this session's Orca run once: \`orca orchestration run-create --objective "${TASK_PREFIX}<this work in a few words>" --json\`.`,
+  STEPS_LINE,
+  "Then go on with your work."
+].join("\n\n");
 function runPromptFor(work, notes) {
   const objective = work.kind === "issue" ? `${ISSUE_PREFIX}${work.url} ${work.title}` : `${TASK_PREFIX}${work.text}`;
   return [
@@ -1310,7 +1368,8 @@ var POLL_MS = 3e4;
 var GITHUB_MS = 3e4;
 var MAX_POLL_MS = 48e4;
 var READ_MS = 15e3;
-var JIRA_MS = 3e4;
+var LINK_MS = 1e4;
+var JIRA_MS = 4e4;
 var BACKOFF_MS = 6e4;
 var MAX_BACKOFF_MS = 3e5;
 var SOFT_MS = 5e3;
@@ -1351,6 +1410,7 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
   let runSnapshot = {};
   let sessions = {};
   const runs = /* @__PURE__ */ new Map();
+  const todos = /* @__PURE__ */ new Map();
   const issues = /* @__PURE__ */ new Map();
   const orcaErrors = /* @__PURE__ */ new Map();
   const trackers = /* @__PURE__ */ new Map();
@@ -1423,14 +1483,14 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
   const checking = /* @__PURE__ */ new Map();
   const repoReads = /* @__PURE__ */ new Map();
   async function repoRead(env, key, path) {
-    let asked = repoReads.get(key);
-    const out = !!asked;
-    if (!asked) {
-      asked = viaEnv(env, tmFor(env).repoOf(path)).then((repo) => (repo && repoAt.set(key, repo), repo), () => null).finally(() => repoReads.delete(key));
-      repoReads.set(key, asked);
+    let asked2 = repoReads.get(key);
+    const out = !!asked2;
+    if (!asked2) {
+      asked2 = viaEnv(env, tmFor(env).repoOf(path)).then((repo) => (repo && repoAt.set(key, repo), repo), () => null).finally(() => repoReads.delete(key));
+      repoReads.set(key, asked2);
     }
-    if (!env || await settles(asked, out ? 0 : budget())) return asked;
-    void asked.then((repo) => void (repo && !stopped && refresh()));
+    if (!env || await settles(asked2, out ? 0 : budget())) return asked2;
+    void asked2.then((repo) => void (repo && !stopped && refresh()));
     return null;
   }
   const trackerReads = /* @__PURE__ */ new Map();
@@ -1579,16 +1639,31 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
     });
     const [all2, { last: terminals, panes }] = await (take(sweptRuns, environment) ?? Promise.all([readRuns(c), readTerminalList(c)]));
     const newest = /* @__PURE__ */ new Map();
+    const plain = /* @__PURE__ */ new Map();
     for (const r of all2) {
       const named2 = runOfObjective(r.objective, r.id, tm.parse);
       const id = named2 ? named2.id : idOf(r) ?? lineage.get(`${environment}|${r.id}`)?.epic;
       if (id && (!newest.has(id) || newest.get(id).run.createdAt < r.createdAt)) newest.set(id, { run: r, kind: named2?.kind });
+      if (!named2 && !id && r.coordinator && r.coordinator in terminals && (plain.get(r.coordinator)?.createdAt ?? "") < r.createdAt) plain.set(r.coordinator, r);
     }
     const ties = [...lineage].filter(([key]) => key.startsWith(`${environment}|`)).map(([key, l]) => [key, l.epic]);
     for (const [id, n] of newest) if (removedBefore(id, n)) newest.delete(id);
     const agentsRead = newest.size ? (earlyAgents ?? readAgents(c)).catch((e) => (orca2.log(`agent list: ${message(e)}`), {})) : {};
+    void readTodos(environment, plain);
     const [agents, reads] = await Promise.all([agentsRead, Promise.all([...newest].map(([, { run: run2 }]) => early.get(run2.id) ?? readRun(c, run2, terminals, dispatchCache)))]);
     return { ties, states: new Map([...newest].map(([id, { run: run2, kind }], i) => [id, { ...reads[i], run: run2, terminals, environment, agents, panes, ...kind && { kind } }])) };
+  }
+  const todoReads = /* @__PURE__ */ new Set();
+  async function readTodos(env, sessions2) {
+    if (todoReads.has(env)) return;
+    todoReads.add(env);
+    const before = todos.get(env);
+    const lists = await Promise.all(
+      [...sessions2].map(async ([handle, r]) => [handle, await viaEnv(env, readTasks(cliFor(env), r.id)).then(stepsOf, () => before?.get(handle) ?? [])])
+    );
+    todoReads.delete(env);
+    todos.set(env, new Map(lists.filter(([, steps]) => steps.length)));
+    if (!stopped) publish();
   }
   const idOf = (r) => {
     const named2 = runOfObjective(r.objective, r.id, tm.parse);
@@ -1678,7 +1753,7 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
         const check = async (id, isEpic) => {
           const out = checking.has(id);
           if (!out && due(id, env) && !suspect(env)) {
-            const asked2 = (async () => {
+            const asked3 = (async () => {
               try {
                 linkCheck.set(id, { epic: await isEpic(), next: now() + LINK_RECHECK_MS });
               } catch (e) {
@@ -1690,10 +1765,10 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
                 linkCheck.set(id, { epic: false, next: now() + Math.max(ghDelay, LINK_RECHECK_MS), error: message(e) });
               }
             })().finally(() => checking.delete(id));
-            checking.set(id, asked2);
+            checking.set(id, asked3);
           }
-          const asked = checking.get(id);
-          if (asked && !(env ? await settles(asked, out ? 0 : budget()) : (await asked, true))) void asked.then(() => void (!stopped && refresh()));
+          const asked2 = checking.get(id);
+          if (asked2 && !(env ? await settles(asked2, out ? 0 : budget()) : (await asked2, true))) void asked2.then(() => void (!stopped && refresh()));
           if (linkCheck.get(id)?.epic) found.set(id, env);
         };
         await Promise.all(links2.filter(links).map(async (l) => {
@@ -1796,10 +1871,12 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
   async function readJira(id, env, reads) {
     const repos = [...jiraRepos.get(id) ?? []];
     for (const repo of repos) void headsOf(reads, env, repo);
-    const epic = await jiraOf(reads, env, id).catch((e) => {
+    const read = await jiraOf(reads, env, id).catch((e) => {
       throw Object.assign(e instanceof Error ? e : new Error(String(e)), { source: "jira" });
     });
-    if (!epic) throw Object.assign(new Error(`${id} is not a Jira epic`), { source: "jira" });
+    if (!read) throw Object.assign(new Error(`${id} is not a Jira epic`), { source: "jira" });
+    if (read.tickets.some((t) => !t.subtasks)) orca2.log(`jira ${id}: the subtasks were not read; the last ones stay`);
+    const epic = keepSubtasks(read, trackers.get(id)?.epic);
     const seen = [];
     const prs = await Promise.all(
       repos.map(async (repo) => {
@@ -1861,10 +1938,12 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
         return !runs.has(id) && (!runsRead.has(env) || orcaErrors.has(env) || linkErrors.has(env) || late());
       };
       const at = /* @__PURE__ */ new Map();
+      const inner = new Set(ids.filter((id) => !runs.has(id) && !stored[id] && ids.some((e) => e !== id && trackers.get(e)?.epic?.tickets.some((t) => t.id === id))));
+      const started = ids.filter((id) => !inner.has(id));
       const epics = ids.map((id) => {
         const read = trackers.get(id);
         const tracker = read?.epic ?? (isJiraKey(id) ? { id, title: id, url: jiraUrls.get(id) ?? "", kind: "jira", tickets: [] } : { id, title: id, url: tm.parse(id)?.url ?? "", kind: tm.kind, tickets: [] });
-        return buildEpic({ unread: unread(id), work: workOf(tracker, epicRun(id), at), tracker, run: epicRun(id), stored: stored[id], sessions: sessionKeys, now: now(), cap, lastReadAt: read?.at ?? null, readError: ghErrors.get(id) ?? orcaErrors.get(envFor(id, false)) ?? null });
+        return buildEpic({ unread: unread(id), work: workOf(tracker, epicRun(id), at, started), tracker, run: epicRun(id), stored: stored[id], sessions: sessionKeys, now: now(), cap, lastReadAt: read?.at ?? null, readError: ghErrors.get(id) ?? orcaErrors.get(envFor(id, false)) ?? null });
       });
       ticketAt = at;
       epics.sort((a, b) => (b.startedAt ?? "").localeCompare(a.startedAt ?? ""));
@@ -1906,7 +1985,7 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
       }
       const shown = new Set(ids);
       const shownRuns = new Set(runIds);
-      const inUse = epics.reduce((n, e) => n + e.counts.activeLanes, 0) + built.reduce((n, r) => n + r.lanes.filter((l) => l.holdsLane).length, 0);
+      const inUse = epics.reduce((n, e) => n + (inner.has(e.id) ? 0 : e.counts.activeLanes), 0) + built.reduce((n, r) => n + r.lanes.filter((l) => l.holdsLane).length, 0);
       all = {
         epics,
         runs: built,
@@ -1954,8 +2033,11 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
     const pane = run2?.run.coordinator ? run2.panes?.[run2.run.coordinator] : void 0;
     return !!pane && (run2.environment ?? null) === s.env && (pane.worktreeId === s.id || pane.path === s.path);
   };
-  function workOf(tracker, run2, at) {
+  function workOf(tracker, run2, at, started) {
     const found = /* @__PURE__ */ new Map();
+    const add = (id, s) => found.set(id, [...found.get(id) ?? [], s]);
+    const parentOf = new Map(tracker.tickets.filter((t) => !started.includes(t.id)).flatMap((t) => (t.subtasks ?? []).map((s) => [s.id, t.id])));
+    const subtasks = tracker.tickets.flatMap((t) => t.subtasks ?? []).filter((s) => parentOf.has(s.id)).map((s) => ({ ...s, prs: [] }));
     for (const [env, rows] of spaces) {
       const ties = (s) => {
         const t = treeOf(s);
@@ -1965,21 +2047,34 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
       for (const s of rows) {
         if (!s.repoId || !repos.has(s.repoId)) continue;
         const task = treeOf(s)?.task;
-        const ticket = ticketFor(s, tracker.tickets, task ? run2?.tasks.find((t) => t.id === task)?.title : null);
+        const title = task ? run2?.tasks.find((t) => t.id === task)?.title : null;
+        const link = { linked: s.linked, branch: null, pr: null };
+        const ticket = ticketFor(link, tracker.tickets) ?? ticketFor(link, subtasks) ?? ticketFor(s, tracker.tickets, title) ?? ticketFor(s, subtasks, title);
         if (!ticket) continue;
-        found.set(ticket.id, [...found.get(ticket.id) ?? [], s]);
-        at.set(spaceKey(s), { epic: tracker.id, ticket: ticket.id });
+        const parent = parentOf.get(ticket.id);
+        add(ticket.id, s);
+        if (parent) add(parent, s);
+        at.set(spaceKey(s), [...at.get(spaceKey(s)) ?? [], { epic: tracker.id, ticket: parent ?? ticket.id }]);
       }
     }
-    return new Map([...found].map(([id, own]) => [id, { agent: topAgent(own.flatMap((s) => s.agents)), lastOutputAt: Math.max(0, ...own.map((s) => s.lastOutputAt ?? 0)) || null }]));
+    return new Map([...found].map(([id, own]) => [id, { agent: topAgent(own.flatMap((s) => s.agents)), lastOutputAt: Math.max(0, ...own.map((s) => s.lastOutputAt ?? 0)) || null, pr: own.map((s) => prNow(s.pr)).find(Boolean) ?? null }]));
   }
   const cards = /* @__PURE__ */ new Map();
+  const asked = /* @__PURE__ */ new Set();
+  const canAsk = (s) => {
+    const terminal = topAgent(s.agents)?.terminal;
+    return !!terminal && ![...runs.values()].some((r) => (r.environment ?? null) === s.env && r.run.coordinator === terminal);
+  };
   function workspacesOf(mine) {
     cards.clear();
     return familyOf(focus, spaces).flatMap((s, i) => {
-      const add = (own, shownIn, id = spaceKey(s)) => (cards.set(id, own), { ...workspaceOf(own, i === 0, shownIn), id });
-      const at = ticketAt.get(spaceKey(s));
-      const ticket = at && mine.has(at.epic) ? all.epics.find((e) => e.id === at.epic)?.tickets.find((t) => t.id === at.ticket) : void 0;
+      const add = (own, shownIn, id = spaceKey(s)) => {
+        cards.set(id, own);
+        const steps = own.agents.map((a) => a.terminal && todos.get(s.env)?.get(a.terminal)).find(Boolean);
+        return { ...workspaceOf(own, i === 0, shownIn), id, ...steps ? { steps } : canAsk(own) ? { todo: asked.has(`${s.env}|${topAgent(own.agents).terminal}`) ? "asked" : "ask" } : {} };
+      };
+      const at = ticketAt.get(spaceKey(s))?.find((a) => mine.has(a.epic));
+      const ticket = at ? all.epics.find((e) => e.id === at.epic)?.tickets.find((t) => t.id === at.ticket) : void 0;
       const closed = (ticket?.state === "Merged" || ticket?.state === "Canceled") && s.agents.some((a) => a.state !== "Idle");
       const asks = ticket?.state === "Failed" && s.agents.some((a) => a.state === "Needs you");
       if (ticket) return [add(s, closed || asks ? null : ticket.id)];
@@ -2407,13 +2502,46 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
       return show(s?.environment, handle2, handle2 ? s?.panes?.[handle2]?.paneKey : null, "This run has no session.");
     }
     const found = kind === "lane" && ticketId ? ticketOf(ticketId) : null;
-    const here = found && showAgent(everywhere.filter((s) => ticketAt.get(spaceKey(s))?.ticket === found.ticket.id));
+    const here = found && showAgent(everywhere.filter((s) => ticketAt.get(spaceKey(s))?.some((a) => a.ticket === found.ticket.id)));
     if (here) return here;
     const lane = found?.run ? laneOf(found.run, found.ticket).worker : null;
     const handleRun = kind === "lane" ? found?.run : epicId ? runs.get(tm.parse(epicId)?.id ?? epicId) : null;
     const handle = kind === "lane" ? lane?.terminal : handleRun?.run.coordinator;
     const paneKey = lane && found?.run?.dispatches[lane.dispatchId]?.paneKey;
     return show(handleRun?.environment, handle, paneKey, kind === "lane" ? "This ticket has no lane session." : "This epic has no orchestrator session.");
+  });
+  orca2.panels.handle("steps.ask", async ({ workspaceId }) => {
+    const card = cards.get(workspaceId);
+    const terminal = card && topAgent(card.agents)?.terminal;
+    const none = { sent: false, reason: "This workspace has no session." };
+    if (!terminal) return none;
+    if (!canAsk(card)) return { sent: false, reason: "This session already has a list." };
+    try {
+      const c = cliFor(card.env);
+      const [rows, { panes }] = await viaEnv(card.env, Promise.all([readSpaces(c, card.env), readTerminalList(c)]));
+      const agent = rows.flatMap((s) => s.agents).find((a) => a.terminal === terminal);
+      if (!agent || !panes[terminal]?.agent) return none;
+      if (agent.state === "Needs you") return { sent: false, reason: "The session waits for you. Answer it first." };
+      await orca(c, ["terminal", "send", "--terminal", terminal, "--text", ASK_STEPS, "--enter"]);
+      asked.add(`${card.env}|${terminal}`);
+      publish();
+      return { sent: true };
+    } catch (e) {
+      return { sent: false, reason: message(e) };
+    }
+  });
+  orca2.panels.handle("link.open", async ({ url }) => {
+    if (!/^https?:\/\//i.test(url ?? "")) return { opened: false, reason: "Not a web link." };
+    if (!focus) return { opened: false, reason: "No workspace is focused." };
+    const at = resolved(focus, trees);
+    if (at.env && down(at.env)) return { opened: false, reason: "This host does not answer." };
+    try {
+      await within(LINK_MS, orca(cliFor(at.env), ["tab", "create", "--url", url, "--worktree", selectorOf(at.workspaceId), "--focus"]));
+      return { opened: true };
+    } catch (e) {
+      orca2.log(`tab create: ${message(e)}`);
+      return { opened: false, reason: message(e) };
+    }
   });
   orca2.panels.handle("settings.skill", async () => ({ skill: await orchestratorSkill() }));
   registerStartEpic(orca2);

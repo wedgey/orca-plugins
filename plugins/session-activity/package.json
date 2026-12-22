@@ -9,7 +9,8 @@
     "check:dist": "node scripts/check-dist.mjs",
     "test": "orca plugin test .",
     "bench": "SPEED_BENCH=1 orca plugin test .",
-    "check": "npm run typecheck && npm run check:dist && npm test && orca plugin check ."
+    "check:panel": "for t in 0 1 2; do CHECK_THIRD=$t orca plugin check . || exit 1; done",
+    "check": "npm run typecheck && npm run check:dist && npm test && npm run check:panel"
   },
   "devDependencies": {
     "@types/node": "^20.19.43",

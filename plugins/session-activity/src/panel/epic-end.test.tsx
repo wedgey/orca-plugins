@@ -21,12 +21,14 @@ test('all merged: a success Callout, Remove from panel and its helper', async ()
 })
 
 test('merge-ready: one Link per PR, PR number then ticket number, to the PR url', async () => {
-  const view = await mount(panel, { host: served(model(mergeReady())) })
+  const opened: unknown[] = []
+  const view = await mount(panel, { host: served(model(mergeReady()), { 'link.open': (i: unknown) => (opened.push(i), { opened: true }) }) })
   assert.deepEqual(['tone', 'icon'].map((k) => view.find({ type: 'Callout' })!.props[k]), ['neutral', 'info'])
   assert.equal(view.find({ type: 'Callout' })!.props.title, '#1103 is ready to merge. Merge the 2 PRs and the orchestrator closes the epic.')
   const link = view.find({ type: 'Link', text: 'PR #1116 · #1105' })
   assert.ok(link && view.find({ type: 'Link', text: 'PR #1119 · #1104' }))
-  assert.equal(JSON.stringify(view.tree()).includes('https://github.com/wedgey/orca-plugins/pull/1116'), true)
+  await view.press({ type: 'Link', text: 'PR #1116 · #1105' })
+  assert.deepEqual(opened, [{ url: 'https://github.com/wedgey/orca-plugins/pull/1116' }])
   assert.ok(view.find({ type: 'Button', text: 'Remove from panel' }))
   await view.unmount()
 })

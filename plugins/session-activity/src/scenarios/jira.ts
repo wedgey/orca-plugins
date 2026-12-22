@@ -12,6 +12,10 @@ const jira = (n: number, title: string, state: Ticket['state'], status: string, 
 const tickets = [
   jira(41, 'Coupon field', 'In review', 'In Progress', {
     branch: 'feat/41-coupon-field',
+    subtasks: [
+      { id: 'SHOP-51', title: 'Validate the code', url: `${site}/SHOP-51`, state: 'Done', status: 'Done', pr: null },
+      { id: 'SHOP-52', title: 'Show the discount', url: `${site}/SHOP-52`, state: 'Doing', status: 'In Progress', pr: null }
+    ],
     verdict: { state: 'changes requested', findings: 2 },
     prs: [{ number: 71, url: 'https://github.com/acme/shop/pull/71', state: 'Open', checks: { done: 2, total: 3, failing: 0, running: true }, review: null }]
   }),

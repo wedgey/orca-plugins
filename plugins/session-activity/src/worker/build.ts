@@ -1,6 +1,6 @@
 import { countEpic } from '../model/count'
-import type { Epic, LaneState, Profile, Question, ReadError, Ticket } from '../model/types'
-import type { TrackerEpic, TrackerPr, TrackerTicket } from './github'
+import type { Epic, LaneState, Profile, PullRequest, Question, ReadError, StepState, Subtask, Ticket } from '../model/types'
+import type { TrackerEpic, TrackerPr, TrackerSubtask, TrackerTicket } from './github'
 import { isJiraKey, keyIn } from './jira'
 import type { OrcaRunState, OrcaTask, OrcaWorker } from './orca'
 import { agentNow, type SpaceAgent } from './spaces'
@@ -120,7 +120,24 @@ export function laneOf(run: OrcaRunState, ticket: { id: string; number: number }
   return { task, tries, worker, first: all[0] ?? null }
 }
 
-function buildTicket(t: TrackerTicket, run: OrcaRunState | null, sessions: ReadonlySet<string>, now: number, work: Work | undefined, unread: boolean): Ticket {
+/** An Orca task's status as a step of a to-do list. */
+export const STEP_STATE: Record<string, StepState> = { pending: 'To do', ready: 'To do', dispatched: 'Doing', completed: 'Done', blocked: 'Blocked', failed: 'Failed' }
+
+/** The task manager's end wins, then a task the run made for it, then a sign that work on it began. */
+export function subtaskState(s: Pick<TrackerSubtask, 'open' | 'canceled' | 'doing'>, task: Pick<OrcaTask, 'status'> | null, working: boolean): Subtask['state'] {
+  if (s.canceled) return 'Canceled'
+  if (!s.open) return 'Done'
+  const step = (task && STEP_STATE[task.status]) || 'To do'
+  return step === 'To do' && (working || s.doing) ? 'Doing' : step
+}
+
+function buildSubtask(s: TrackerSubtask, run: OrcaRunState | null, work: Work | undefined): Subtask {
+  const working = !!work?.agent && work.agent.state !== 'Idle'
+  return { id: s.id, title: s.title, url: s.url, state: subtaskState(s, run && laneOf(run, s).task, working), pr: work?.pr ?? null, ...(s.status ? { status: s.status } : {}) }
+}
+
+function buildTicket(t: TrackerTicket, run: OrcaRunState | null, sessions: ReadonlySet<string>, now: number, works: ReadonlyMap<string, Work> | undefined, unread: boolean): Ticket {
+  const work = works?.get(t.id)
   const { task, tries, worker, first } = run ? laneOf(run, t) : { task: null, tries: [], worker: null, first: null }
   const at = (w: OrcaWorker) => run?.dispatches[w.dispatchId]?.dispatchedAt ?? ''
   const dispatch = worker && run?.dispatches[worker.dispatchId]
@@ -166,12 +183,13 @@ function buildTicket(t: TrackerTicket, run: OrcaRunState | null, sessions: Reado
     holdsLane: live,
     question,
     agent: agent && agentNow(agent),
-    ...(t.status ? { status: t.status } : {})
+    ...(t.status ? { status: t.status } : {}),
+    ...(t.subtasks?.length ? { subtasks: t.subtasks.map((s) => buildSubtask(s, run, works?.get(s.id))) } : {})
   }
 }
 
-/** The agent in a ticket's workspace, and when that workspace last printed (ms). */
-export type Work = { agent: SpaceAgent | null; lastOutputAt: number | null }
+/** The agent in the workspaces of a ticket (its subtasks' included) or a subtask, when they last printed (ms), and their PR, which only a subtask reads. */
+export type Work = { agent: SpaceAgent | null; lastOutputAt: number | null; pr?: PullRequest | null }
 
 export type BuildInput = {
   tracker: TrackerEpic
@@ -185,13 +203,13 @@ export type BuildInput = {
   readError: ReadError | null
   /** Orca did not say whether a run exists, so no run is no sign that nothing works. */
   unread?: boolean
-  /** By ticket id. */
+  /** By ticket or subtask id. */
   work?: ReadonlyMap<string, Work>
 }
 
 /** Pure: one epic of the model from the task manager's read and the Orca run (null when no run exists yet). */
 export function buildEpic({ tracker, run, stored, sessions, now, cap, lastReadAt, readError, work, unread = false }: BuildInput): Epic {
-  const tickets = tracker.tickets.map((t) => buildTicket(t, run, sessions, now, work?.get(t.id), unread))
+  const tickets = tracker.tickets.map((t) => buildTicket(t, run, sessions, now, work, unread))
   const counts = countEpic(tickets, cap)
   const hasOrchestrator = !!run?.run.coordinator && run.run.coordinator in run.terminals
   const mergeReady = tickets.filter((t) => t.state === 'Merge-ready')

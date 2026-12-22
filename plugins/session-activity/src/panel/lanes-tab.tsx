@@ -1,4 +1,4 @@
-import { Badge, Box, Collapsible, KeyValue, Link, Row, Stack, Text, read, update } from 'orca'
+import { Badge, Box, Collapsible, KeyValue, Row, Stack, Text, read, update } from 'orca'
 import type { PluginRequests } from 'orca'
 import { shortName } from '../model/run-order'
 import type { Epic, Lanes, LaneState, Profile, PullRequest, Run } from '../model/types'
@@ -8,6 +8,7 @@ import { laneName, plural } from './run-card/derive'
 import { labelOf } from '../model/label'
 import { laneLine, lanesInUse, lanesOf, profileLine, stateTone } from './shell-derive'
 import { openLanesAtom } from './shell-state'
+import { WebLink } from './web-link'
 
 /** What a lane row reads, from an epic ticket or a run's lane. */
 type LaneView = { key: string; title: string; openTitle: string; full: string; state: LaneState; profile: Profile | null; prs: PullRequest[]; lastActivityAt: string | null; session: PluginRequests['session.open']['input'] | null }
@@ -71,9 +72,8 @@ export function LanesTab({ epics, runs = [], lanes, now }: { epics: Epic[]; runs
             {queued.map((t) => (
               <Row key={t.id} gap="sm" align="center" wrap>
                 <Badge tone="neutral">Queued</Badge>
-                <Text size="xs" muted>
-                  <Link href={t.url}>{labelOf(t.id)}</Link> starts when a lane is free
-                </Text>
+                <WebLink href={t.url}>{labelOf(t.id)}</WebLink>
+                <Text size="xs" muted>starts when a lane is free</Text>
               </Row>
             ))}
           </Stack>

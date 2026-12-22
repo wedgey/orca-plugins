@@ -1,9 +1,10 @@
-import { Button, Callout, Link, Row, Stack, Text, plugin, set } from 'orca'
+import { Button, Callout, Row, Stack, Text, plugin, set } from 'orca'
 import { labelOf } from '../model/label'
 import type { Epic, Model } from '../model/types'
 import { LaneLink } from './lane-link'
 import { ago, sourceName, trackerName } from './shell-derive'
 import { modelAtom } from './shell-state'
+import { WebLink } from './web-link'
 
 /** A failed press leaves the button as it was, so pressing again is the retry; the worker's epics.changed does the rest. */
 const settle = (p: Promise<unknown>) => p.catch(() => undefined)
@@ -40,7 +41,7 @@ export function EpicEnd({ epic }: { epic: Epic }) {
         <Callout tone="neutral" icon="info" title={`${n} is ready to merge. Merge the ${prs(epic.mergeReadyPrs.length)} and the orchestrator closes the epic.`}>
           <Stack gap="xs">
             <Row gap="md" wrap>
-              {epic.mergeReadyPrs.map((pr) => <Link key={pr.number} href={pr.url}>{`PR #${pr.number} · ${labelOf(pr.ticketId)}`}</Link>)}
+              {epic.mergeReadyPrs.map((pr) => <WebLink key={pr.number} href={pr.url}>{`PR #${pr.number} · ${labelOf(pr.ticketId)}`}</WebLink>)}
             </Row>
             <Remove epic={epic} />
           </Stack>
@@ -55,7 +56,7 @@ export function EpicEnd({ epic }: { epic: Epic }) {
             {(ticket?.hasSession || pr) && (
               <Row gap="md" wrap>
                 {ticket?.hasSession && <LaneLink ticketId={ticket.id} place="end" />}
-                {pr && <Link href={pr.url}>{`PR #${pr.number}`}</Link>}
+                {pr && <WebLink href={pr.url}>{`PR #${pr.number}`}</WebLink>}
               </Row>
             )}
             <Remove epic={epic} />

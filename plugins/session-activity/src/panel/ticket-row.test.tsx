@@ -134,3 +134,16 @@ test('a canceled row shows a grey Canceled badge and its Jira status, not Merged
   assert.equal(view.find({ type: 'Collapsible', text: /#1104 Order list page/ })?.props.description, 'Closed - Canceled')
   await view.unmount()
 })
+
+test('a ticket shows its subtasks as an epic shows its tickets: the count, and each with its state, link and PR', async () => {
+  const folded = await one('subtasks', false)
+  assert.match(String(folded.find({ type: 'Collapsible', text: /#1106/ })?.props.description), / · 1 of 3 subtasks done$/)
+  await folded.unmount()
+  const view = await one('subtasks', true)
+  assert.deepEqual(view.errors, [])
+  assert.ok(view.findAll({ type: 'Progress' }).some((p) => p.props.label === '1 of 3 subtasks done' && p.props.value === 33))
+  assert.deepEqual(view.findAll({ type: 'ListItem' }).map((i) => i.props.title), ['#1121 Query the totals', '#1122 Draw the chart', '#1123 Empty state', '#1124 Export to CSV'])
+  assert.ok(view.find({ type: 'Badge', text: 'Doing' }))
+  assert.ok(view.find({ type: 'Link', text: 'PR #1130' }))
+  await view.unmount()
+})

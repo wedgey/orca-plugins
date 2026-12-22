@@ -14,7 +14,7 @@ const pr = (number: number, state: PullRequest['state'], checks: Checks, review:
 const idOf = (n: number) => `wedgey/orca-plugins#${n}`
 const row = (n: number, title: string, state: LaneState, extra: Partial<Ticket>) => ticket(1103, n, title, state, { profile: opus, ...extra })
 
-/** The thirteen states of L5, with the data the board draws. */
+/** The thirteen states of L5, with the data the board draws, and a ticket with subtasks. */
 export const rows: Record<string, Ticket> = {
   queued: row(1109, 'Copy and message keys', 'Queued', { profile: haiku, planned: true }),
   blocked: row(1108, 'Returns editor', 'Blocked', { profile: null, blockers: [idOf(1105), idOf(1106)] }),
@@ -26,6 +26,16 @@ export const rows: Record<string, Ticket> = {
   'checks-failing': row(1105, 'Order details', 'PR open', { profile: sonnet, branch: 'wedgey/1105-order-detail', prs: [pr(1116, 'Open', { done: 9, total: 12, failing: 1, running: true })] }),
   'review-required': row(1114, 'Route and nav entry', 'In review', { profile: haiku, verdict: { state: 'reviewing', findings: null }, prs: [pr(1115, 'Open', ok(8), 'Review required')] }),
   'merge-ready': row(1114, 'Route and nav entry', 'Merge-ready', { profile: haiku, verdict: { state: 'approved', findings: null }, prs: [pr(1115, 'Open', ok(8), 'Approved')] }),
+  subtasks: row(1106, 'Order totals chart', 'Running', {
+    startedAt: mins(18),
+    lastActivityAt: mins(1),
+    subtasks: [
+      { id: idOf(1121), title: 'Query the totals', url: 'https://github.com/wedgey/orca-plugins/issues/1121', state: 'Done', pr: null },
+      { id: idOf(1122), title: 'Draw the chart', url: 'https://github.com/wedgey/orca-plugins/issues/1122', state: 'Doing', pr: pr(1130, 'Draft', ok(3)) },
+      { id: idOf(1123), title: 'Empty state', url: 'https://github.com/wedgey/orca-plugins/issues/1123', state: 'To do', pr: null },
+      { id: idOf(1124), title: 'Export to CSV', url: 'https://github.com/wedgey/orca-plugins/issues/1124', state: 'Canceled', pr: null }
+    ]
+  }),
   merged: row(1104, 'Order list page', 'Merged', { profile: sonnet, lastActivityAt: mins(41), prs: [pr(1119, 'Merged', ok(14), 'Approved')] }),
   failed: row(1112, 'Seed data for e2e', 'Failed', { hasSession: true, branch: 'wedgey/1112-seed-data', error: 'Seed script times out after 120 s on the CI runner.', retry: { count: 1, max: 1, firstProfile: sonnet, firstError: null }, prs: [pr(1117, 'Draft', { done: 3, total: 5, failing: 2, running: false })] }),
   stuck: row(1106, 'Order totals chart', 'Stuck', { hasSession: true, startedAt: mins(52), lastActivityAt: mins(34), branch: 'wedgey/1106-order-totals' })

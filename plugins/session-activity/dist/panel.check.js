@@ -133,9 +133,9 @@ var TITLES = {
 var titleOf = (n) => TITLES[n] ?? `Ticket ${n}`;
 function epicWith(number, total, merged2, states = [], extra = {}) {
   const base = number;
-  const all = [...states, ...Array(merged2).fill("Merged")];
-  while (all.length < total) all.push("Queued");
-  const tickets2 = all.map(
+  const all2 = [...states, ...Array(merged2).fill("Merged")];
+  while (all2.length < total) all2.push("Queued");
+  const tickets2 = all2.map(
     (s, i) => ticket(number, base + i + 1, titleOf(base + i + 1), s, s === "Needs you" ? { question: { text: "Which way?", askedAt: "2026-12-06T10:00:00Z", replySupported: true } } : s === "Failed" ? { error: "check failed twice" } : {})
   );
   return epic(number, TITLES[number] ?? `Epic ${number}`, tickets2, { counts: countEpic(tickets2, 3), ...extra });
@@ -198,6 +198,10 @@ var jira = (n, title, state, status, extra = {}) => ticket(40, n, title, state, 
 var tickets = [
   jira(41, "Coupon field", "In review", "In Progress", {
     branch: "feat/41-coupon-field",
+    subtasks: [
+      { id: "SHOP-51", title: "Validate the code", url: `${site}/SHOP-51`, state: "Done", status: "Done", pr: null },
+      { id: "SHOP-52", title: "Show the discount", url: `${site}/SHOP-52`, state: "Doing", status: "In Progress", pr: null }
+    ],
     verdict: { state: "changes requested", findings: 2 },
     prs: [{ number: 71, url: "https://github.com/acme/shop/pull/71", state: "Open", checks: { done: 2, total: 3, failing: 0, running: true }, review: null }]
   }),
@@ -256,6 +260,16 @@ var rows = {
   "checks-failing": row(1105, "Order details", "PR open", { profile: sonnet, branch: "wedgey/1105-order-detail", prs: [pr2(1116, "Open", { done: 9, total: 12, failing: 1, running: true })] }),
   "review-required": row(1114, "Route and nav entry", "In review", { profile: haiku, verdict: { state: "reviewing", findings: null }, prs: [pr2(1115, "Open", ok(8), "Review required")] }),
   "merge-ready": row(1114, "Route and nav entry", "Merge-ready", { profile: haiku, verdict: { state: "approved", findings: null }, prs: [pr2(1115, "Open", ok(8), "Approved")] }),
+  subtasks: row(1106, "Order totals chart", "Running", {
+    startedAt: mins(18),
+    lastActivityAt: mins(1),
+    subtasks: [
+      { id: idOf(1121), title: "Query the totals", url: "https://github.com/wedgey/orca-plugins/issues/1121", state: "Done", pr: null },
+      { id: idOf(1122), title: "Draw the chart", url: "https://github.com/wedgey/orca-plugins/issues/1122", state: "Doing", pr: pr2(1130, "Draft", ok(3)) },
+      { id: idOf(1123), title: "Empty state", url: "https://github.com/wedgey/orca-plugins/issues/1123", state: "To do", pr: null },
+      { id: idOf(1124), title: "Export to CSV", url: "https://github.com/wedgey/orca-plugins/issues/1124", state: "Canceled", pr: null }
+    ]
+  }),
   merged: row(1104, "Order list page", "Merged", { profile: sonnet, lastActivityAt: mins(41), prs: [pr2(1119, "Merged", ok(14), "Approved")] }),
   failed: row(1112, "Seed data for e2e", "Failed", { hasSession: true, branch: "wedgey/1112-seed-data", error: "Seed script times out after 120 s on the CI runner.", retry: { count: 1, max: 1, firstProfile: sonnet, firstError: null }, prs: [pr2(1117, "Draft", { done: 3, total: 5, failing: 2, running: false })] }),
   stuck: row(1106, "Order totals chart", "Stuck", { hasSession: true, startedAt: mins(52), lastActivityAt: mins(34), branch: "wedgey/1106-order-totals" })
@@ -906,6 +920,8 @@ var epicAtWork = () => {
     { epics: [e], lanes: { inUse: 1, cap: 3 } }
   );
 };
+var step2 = (id4, title, state) => ({ id: id4, title, state, startedAt: null, waitsFor: [], error: null });
+var todo = () => [step2("t1", "Draw both layouts", "Done"), step2("t2", "Measure the checkout time", "Doing"), step2("t3", "Write the comparison", "To do")];
 var unread = () => {
   const e = epic(1103, "Order history: list and detail", [ticket(1103, 1104, "Order list", "Merged"), ticket(1103, 1105, "Order details with every line item and its refunds", "Unknown"), ticket(1103, 1106, "Terms page", "Unknown")], {
     readError: { source: "orca", message: "orca timed out" }
@@ -921,6 +937,9 @@ var tiles2 = {
   "work-needs-you": workModel([work({ agent: agent("Needs you", { message: "Keep the old layout behind a flag?" }) })]),
   "work-linked-issue": workModel([work({ issue: { label: "SHOP-41", title: "Coupon total rounds down", url: "https://example.atlassian.net/browse/SHOP-41" }, title: "Coupon total rounds down", pr: pr3(1180, "Draft") })]),
   "work-children": workModel([work(), child("fix-flaky-cart", { title: "Fix the flaky cart test" }), child("gate-1174", { title: "Close the content gaps", agent: null, pr: pr3(1174, "Merged") })]),
+  "work-todo": workModel([work({ steps: todo() })]),
+  "work-todo-ask": workModel([work({ todo: "ask" })]),
+  "work-todo-asked": workModel([work({ todo: "asked" })]),
   "work-epic": epicAtWork(),
   "work-run-unread": unread(),
   "work-unreachable": workModel([], { workspacesError: { lastReadAt: null } }),
@@ -929,9 +948,12 @@ var tiles2 = {
 var workScenarios = Object.fromEntries(
   Object.entries(tiles2).flatMap(([name, m]) => [name, `${name}-narrow`].map((n) => [n, { requests: { "epics.get": m } }]))
 );
+workScenarios["work-todo-open"] = { requests: { "epics.get": tiles2["work-todo"] }, persisted: { plugin: { "open-steps": { [work().id]: true } } } };
 
 // src/panel.check.ts
-var panel_check_default = defineCheck({ ...empty, ...epicEnd, ...jiraEpic, ...reply, ...runCard, ...shell, ...startEpic, ...statusBar, ...ticketRow, ...workScenarios });
+var all = { ...empty, ...epicEnd, ...jiraEpic, ...reply, ...runCard, ...shell, ...startEpic, ...statusBar, ...ticketRow, ...workScenarios };
+var third = process.env.CHECK_THIRD;
+var panel_check_default = defineCheck(third ? Object.fromEntries(Object.entries(all).filter((_, i) => i % 3 === Number(third))) : all);
 export {
   panel_check_default as default
 };

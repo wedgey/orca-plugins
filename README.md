@@ -13,6 +13,14 @@ Add this repository as a catalog in Orca (it serves `orca-catalog.json` from the
 **Session Activity** or **Command Queue** from the plugin list. Orca installs each plugin from its committed files, so no
 build is needed on your machine.
 
+## What Session Activity shows
+
+- **Subtasks.** A ticket's row shows its GitHub sub-issues or Jira subtasks, as an epic shows its tickets. The ticket's lane does them.
+- **A to-do list without a ticket.** A session's card shows the tasks of its own Orca run. If the session has no list, press
+  **Ask for a to-do list** on the card: the panel sends the session one prompt that asks it to keep one.
+- **Links.** Issue and PR links open in Orca's browser, beside the focused workspace. If Orca cannot open one, a second press opens your
+  system browser.
+
 ## The orchestrator skill
 
 Session Activity installs its `run-epic` skill when its worker starts, the same way Orca installs its

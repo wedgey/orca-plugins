@@ -119,7 +119,7 @@ test('the Lanes tab: the shared cap, a line per epic, lanes as rows, queued as a
   assert.ok(view.find({ type: 'Link', text: 'PR #31' }))
   assert.ok(view.find({ type: 'Text', text: 'Checks 3/3' }))
   assert.ok(view.find({ type: 'Text', text: 'keeps its lane while it waits' }))
-  assert.ok(view.find({ type: 'Text', text: /#1109.*starts when a lane is free/ }))
+  assert.ok(view.find({ type: 'Row', text: /#1109.*starts when a lane is free/s }))
   assert.equal(view.find({ type: 'Link', text: 'Open lane session' }), null, 'a folded row hides its session link')
   await view.toggle({ type: 'Collapsible', text: /#1105 Order details/ })
   assert.equal((view.persisted.plugin['open-lanes'] as Record<string, boolean>)['wedgey/orca-plugins#1105'], true)

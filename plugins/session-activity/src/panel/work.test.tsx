@@ -1,7 +1,7 @@
 import { assert, mockHost, mount, test } from 'orca/testing'
 import * as panel from '../panel'
 import type { Model } from '../model/types'
-import { agent, epicAtWork, work, workModel } from '../scenarios/work'
+import { agent, epicAtWork, todo, work, workModel } from '../scenarios/work'
 import { ticket } from '../scenarios/shell-fixtures'
 import { agentLine, cardsOf, closedLine, groupTickets, waitingLine, workBadge, workLine } from './work/derive'
 
@@ -104,4 +104,33 @@ test('a host that does not answer says so, and never "No activity yet"', async (
   assert.ok(view.find({ type: 'Callout', text: /Couldn't reach Orca/ }))
   assert.ok(!text(view).includes('No activity yet'))
   await view.unmount()
+})
+
+test("a session's own to-do list shows its count and the step it is on, and opens to every step", async () => {
+  const view = await boot(workModel([work({ steps: todo() })]))
+  assert.deepEqual(view.errors, [])
+  assert.equal(view.find({ type: 'Progress' })?.props.label, '1 of 3 steps done')
+  assert.ok(view.find({ type: 'Text', text: 'Now: Measure the checkout time' }))
+  assert.equal(view.find({ type: 'Link', text: 'Ask for a to-do list' }), null)
+  await view.press({ type: 'Link', text: 'Show 3 steps' })
+  assert.deepEqual(view.findAll({ type: 'ListItem' }).map((i) => i.props.title), ['Draw both layouts', 'Measure the checkout time', 'Write the comparison'])
+  await view.unmount()
+})
+
+test('a session with no list can be asked for one, but not while it waits for you or when the worker says it has a run', async () => {
+  const asked: unknown[] = []
+  const view = await mount(panel, { host: mockHost({ requests: { 'epics.get': workModel([work({ todo: 'ask' })]), 'steps.ask': (i: unknown) => (asked.push(i), { sent: false, reason: 'The session waits for you. Answer it first.' }) } as never }) })
+  await view.press({ type: 'Link', text: 'Ask for a to-do list' })
+  assert.deepEqual(asked, [{ workspaceId: work().id }])
+  assert.ok(view.find({ type: 'Text', text: 'Not sent. The session waits for you. Answer it first.' }))
+  await view.unmount()
+  const sent = await boot(workModel([work({ todo: 'asked' })]))
+  assert.ok(sent.find({ type: 'Text', text: /^Asked for a to-do list/ }))
+  assert.ok(sent.find({ type: 'Link', text: 'Ask again' }))
+  await sent.unmount()
+  for (const w of [work(), work({ todo: 'ask', agent: agent('Needs you') })]) {
+    const none = await boot(workModel([w]))
+    assert.equal(none.find({ type: 'Link', text: /to-do list/ }), null)
+    await none.unmount()
+  }
 })

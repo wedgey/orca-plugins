@@ -1,6 +1,7 @@
 // Pure reads of one ticket for the row: every line the row draws is a unit test here.
 import type { KeyValueItem, Tone } from 'orca'
 import type { Epic, PullRequest, Ticket } from '../../model/types'
+import { stepProgress } from '../run-card/derive'
 import { ago, numberOf, profileLine } from '../shell-derive'
 import { agentLine } from '../work/derive'
 
@@ -55,8 +56,14 @@ const workingLine = (t: Ticket, now: number) => (t.agent?.state === 'Working' ? 
 /** The Jira status and the state in one line; an open row says the agent's work in its body. */
 export const openLine = (t: Ticket, now: number): string | null => [t.status, stateLine(t, now)].filter(Boolean).join(' · ') || null
 
-/** One line under a folded title: the agent's work, then the state. Null draws no description. */
-export const foldedLine = (t: Ticket, now: number): string | null => [workingLine(t, now), openLine(t, now)].filter(Boolean).join(' · ') || null
+/** The ticket's subtasks done of those not canceled; null when it has none left to count. */
+export const subtaskProgress = (t: Ticket) => (t.subtasks?.some((s) => s.state !== 'Canceled') ? stepProgress(t.subtasks, 'subtasks') : null)
+
+/** A closed ticket's subtasks say nothing more about it. */
+const subtasksLine = (t: Ticket) => (t.state === 'Merged' || t.state === 'Canceled' ? null : subtaskProgress(t)?.label)
+
+/** One line under a folded title: the agent's work, the state, then its subtasks. Null draws no description. */
+export const foldedLine = (t: Ticket, now: number): string | null => [workingLine(t, now), openLine(t, now), subtasksLine(t)].filter(Boolean).join(' · ') || null
 
 function stateLine(t: Ticket, now: number): string | null {
   const pr = reviewPr(t)

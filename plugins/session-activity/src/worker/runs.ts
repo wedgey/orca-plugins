@@ -1,5 +1,5 @@
 import type { LaneState, Question, ReadError, Run, RunActivityEvent, RunLane, RunState, Step, StepState } from '../model/types'
-import { lastActivity, laneState, questionOf, reviewState, STUCK_MS, isTry } from './build'
+import { lastActivity, laneState, questionOf, reviewState, STEP_STATE, STUCK_MS, isTry } from './build'
 import type { TrackerIssue, TrackerPr } from './github'
 import type { OrcaRunState, OrcaTask } from './orca'
 
@@ -24,7 +24,26 @@ export function runOfObjective(
   return null
 }
 
-const STEP_STATE: Record<string, StepState> = { pending: 'To do', ready: 'To do', dispatched: 'Doing', completed: 'Done', blocked: 'Blocked', failed: 'Failed' }
+const inOrder = (tasks: readonly OrcaTask[]) => [...tasks].sort((a, b) => (a.createdAt ?? '').localeCompare(b.createdAt ?? ''))
+
+/** Orca tasks as a to-do list, in creation order. */
+export function stepsOf(given: readonly OrcaTask[]): Step[] {
+  const tasks = inOrder(given)
+  const titles = new Map(tasks.map((t) => [t.id, t.title]))
+  const done = new Set(tasks.filter((t) => t.status === 'completed').map((t) => t.id))
+  return tasks.map((t) => {
+    const state = STEP_STATE[t.status] ?? 'To do'
+    // shortcut: Orca's task row has no start time, so a Doing step's start is when the worker first saw it Doing (withStepStarts); read it from Orca if a task gains one.
+    return {
+      id: t.id,
+      title: t.title,
+      state,
+      startedAt: null,
+      waitsFor: (t.deps ?? []).filter((d) => !done.has(d)).map((d) => titles.get(d) ?? d),
+      error: state === 'Failed' ? t.result || 'Failed' : null
+    }
+  })
+}
 
 export type RunStateInput = {
   open: boolean
@@ -106,21 +125,8 @@ export function buildRun({ id, kind, title, issue, run, stored, sessions, now, l
   const live = !!run && !!handle && handle in run.terminals
   const pane = handle ? run?.panes?.[handle] : undefined
   const agent = pane?.paneKey ? run?.agents?.[pane.paneKey] : undefined
-  const tasks = [...(run?.tasks ?? [])].sort((a, b) => (a.createdAt ?? '').localeCompare(b.createdAt ?? ''))
-  const titles = new Map(tasks.map((t) => [t.id, t.title]))
-  const done = new Set(tasks.filter((t) => t.status === 'completed').map((t) => t.id))
-  const steps: Step[] = tasks.map((t) => {
-    const state = STEP_STATE[t.status] ?? 'To do'
-    // shortcut: Orca's task row has no start time, so a Doing step's start is when the worker first saw it Doing (withStepStarts); read it from Orca if a task gains one.
-    return {
-      id: t.id,
-      title: t.title,
-      state,
-      startedAt: null,
-      waitsFor: (t.deps ?? []).filter((d) => !done.has(d)).map((d) => titles.get(d) ?? d),
-      error: state === 'Failed' ? t.result || 'Failed' : null
-    }
-  })
+  const tasks = inOrder(run?.tasks ?? [])
+  const steps = stepsOf(tasks)
   // Tasks the session dispatched to their own workers are lanes; the session's own steps have no worker row.
   const lanes = run ? tasks.filter((t) => run.workers.some((w) => w.taskId === t.id)).map((t) => laneFor(run, t, sessions, now)) : []
   // shortcut: the session itself asks nothing through Orca, so a waiting or blocked agent on its pane is its question and the reply goes through Open session; a lane's ask is answered in the panel.
@@ -206,7 +212,15 @@ export const withStepStarts = (r: Run, snap: RunSnapshot[string] | undefined): R
 const quoted = (s: string) => s.replace(/\s+/g, ' ').trim().replace(/["\\`$]/g, '\\$&')
 
 export const STEPS_LINE =
-  'Track your steps as tasks in this Orca run: create one task per step with `orca orchestration task-create --run <run> --task-title "<step>"`, set it `dispatched` when you start it and `completed` or `failed` when it ends.'
+  'Track your steps as tasks in this Orca run: create one task per step with `orca orchestration task-create --run <run> --task-title "<step>" --spec "<what it covers>"`, set it `dispatched` when you start it and `completed` or `failed` when it ends.'
+
+/** What the panel sends a session that keeps no list, when the person asks for one. */
+export const ASK_STEPS = [
+  'Keep a to-do list for this work in Orca, so that the Session Activity panel shows it.',
+  `Create this session's Orca run once: \`orca orchestration run-create --objective "${TASK_PREFIX}<this work in a few words>" --json\`.`,
+  STEPS_LINE,
+  'Then go on with your work.'
+].join('\n\n')
 
 /** The session's first prompt for an issue or a task: the work, the run to create (its objective names the kind), the steps line, the PR link for an issue, the notes. */
 export function runPromptFor(work: { kind: 'issue'; url: string; number: number; title: string } | { kind: 'task'; text: string }, notes?: string): string {

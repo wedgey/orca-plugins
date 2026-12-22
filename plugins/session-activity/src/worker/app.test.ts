@@ -1041,7 +1041,7 @@ test('first sight of a linked Jira epic reads it from Jira once: the link check\
   const { w, cli, model } = await mount(jiraLinked())
   assert.equal(model.epics.find((e) => e.id === SHOP)!.tickets.length, 3)
   assert.equal(cli.calls.filter((c) => c[1] === 'jira' && c[2] === 'issue').length, 1)
-  assert.equal(cli.calls.filter((c) => c[1] === 'jira' && c[2] === 'search').length, 1)
+  assert.equal(cli.calls.filter((c) => c[1] === 'jira' && c[2] === 'search').length, 2, 'the tickets, then their subtasks')
   await w.deactivate()
 })
 
