@@ -50,13 +50,18 @@ test('a session on the host shows as its workspace and opens through its environ
   await w.deactivate()
 })
 
-test("a link opens on the host by the host's own workspace id, as the desktop's identity names the host and the host calls itself local", async () => {
+test("a link on a host opens through open-url, by the host's own workspace id", async () => {
+  let down = false
   const { w, cli } = await mount('spur', {
     ...base('x'),
-    'orca tab create': (args: string[]) => (envOf(args) === 'env_ssh' && args[args.indexOf('--worktree') + 1] === 'id:r1::/work/spur' ? { ok: true, result: {} } : { ok: false, error: { message: 'selector_not_found' } })
+    // A host answers a paired desktop so: it looks for a browser of its own and has none.
+    'orca tab create': { ok: false, error: { message: 'Browser automation is unavailable on this host.' } },
+    'orca open-url': (args: string[]) => (down ? { ok: false, error: { message: 'No paired Orca desktop.\nOpen it in a browser yourself: https://x' } } : envOf(args) === 'env_ssh' && args[args.indexOf('--worktree') + 1] === 'id:r1::/work/spur' ? { ok: true, result: {} } : { ok: false, error: { message: 'selector_not_found' } })
   }, {}, 'ssh%3Adev')
   assert.deepEqual(await w.request('link.open', { url: 'https://github.com/acme/app/issues/1' }), { opened: true })
-  assert.equal(cli.calls.filter((c) => c[2] === 'create').length, 1)
+  assert.deepEqual(cli.calls.filter((c) => c[1] === 'open-url' || c[1] === 'tab').map((c) => c.slice(1, 4)), [['open-url', '--url', 'https://github.com/acme/app/issues/1']])
+  down = true
+  assert.deepEqual(await w.request('link.open', { url: 'https://github.com/acme/app/issues/1' }), { opened: false, reason: 'No paired Orca desktop.' })
   await w.deactivate()
 })
 

@@ -2538,11 +2538,12 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
     const env = row ? row.env : at.env;
     if (down(env)) return { opened: false, reason: "This host does not answer." };
     try {
-      await within(LINK_MS, orca(cliFor(env), ["tab", "create", "--url", url, "--worktree", selectorOf(row?.id ?? at.workspaceId), "--focus"]));
+      const to = ["--url", url, "--worktree", selectorOf(row?.id ?? at.workspaceId)];
+      await within(LINK_MS, orca(cliFor(env), env ? ["open-url", ...to] : ["tab", "create", ...to, "--focus"]));
       return { opened: true };
     } catch (e) {
-      orca2.log(`tab create: ${message(e)}`);
-      return { opened: false, reason: message(e) };
+      orca2.log(`link: ${message(e)}`);
+      return { opened: false, reason: message(e).split("\n")[0] };
     }
   });
   orca2.panels.handle("settings.skill", async () => ({ skill: await orchestratorSkill() }));

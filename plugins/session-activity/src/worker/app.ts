@@ -1486,11 +1486,14 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     const env = row ? row.env : at.env
     if (down(env)) return { opened: false, reason: 'This host does not answer.' }
     try {
-      await within(LINK_MS, orcaCli(cliFor(env), ['tab', 'create', '--url', url, '--worktree', selectorOf(row?.id ?? at.workspaceId), '--focus']))
+      const to = ['--url', url, '--worktree', selectorOf(row?.id ?? at.workspaceId)]
+      // A host asked by a paired desktop takes `tab create` for its own browser, which it seldom has; `open-url` opens the tab on the desktop.
+      await within(LINK_MS, orcaCli(cliFor(env), env ? ['open-url', ...to] : ['tab', 'create', ...to, '--focus']))
       return { opened: true }
     } catch (e) {
-      orca.log(`tab create: ${message(e)}`)
-      return { opened: false, reason: message(e) }
+      orca.log(`link: ${message(e)}`)
+      // open-url adds a second line with the url, which the panel shows as a link already.
+      return { opened: false, reason: message(e).split('\n')[0] }
     }
   })
 
