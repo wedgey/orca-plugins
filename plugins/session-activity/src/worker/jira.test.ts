@@ -2,7 +2,7 @@ import { assert, test } from 'orca/testing'
 import { CliError } from './cli'
 import { fakeCli, fixture } from './fixtures'
 import { listPrHeads, prsQuery, readPrs } from './github'
-import { isJiraKey, jiraEpic, keyIn, numberIn, parseJiraUrl, prMatches, withPrs } from './jira'
+import { isJiraKey, jiraEpic, keepSubtasks, keyIn, numberIn, parseJiraUrl, prMatches, withPrs } from './jira'
 
 test('a Jira key is told apart from GitHub and task ids', () => {
   assert.equal(isJiraKey('SHOP-40'), true)
@@ -32,7 +32,8 @@ test('recorded shape: the epic, its children with their Jira states, read throug
   const epic = (await jiraEpic(cli, 'SHOP-40'))!
   assert.deepEqual(cli.calls, [
     ['orca', 'jira', 'issue', 'SHOP-40', '--json'],
-    ['orca', 'jira', 'search', 'parent = SHOP-40', '--limit', '100', '--json']
+    ['orca', 'jira', 'search', 'parent = SHOP-40', '--limit', '100', '--json'],
+    ['orca', 'jira', 'search', 'parent in (SHOP-41, SHOP-42, SHOP-43)', '--limit', '100', '--json']
   ])
   assert.equal(epic.id, 'SHOP-40')
   assert.equal(epic.kind, 'jira')
@@ -129,4 +130,31 @@ test('a done ticket whose status says it was not done is canceled; Done, Closed 
     ['SHOP-55', false, true], ['SHOP-56', false, true], ['SHOP-57', false, true], ['SHOP-58', false, true],
     ['SHOP-59', false, false], ['SHOP-60', false, false], ['SHOP-61', true, false]
   ])
+})
+
+const jiraSub = (n: number, parent: string, name: string, categoryKey: string) => ({ key: `SHOP-${n}`, title: `Part ${n}`, url: `https://example.atlassian.net/browse/SHOP-${n}`, issueType: { name: 'Sub-task' }, status: { name, categoryKey }, parent: { key: parent } })
+
+test("subtasks: one search reads every ticket's, each under its own parent", async () => {
+  const cli = fakeCli({
+    'orca jira issue': fixture('orca-jira-issue-epic.json'),
+    'orca jira search parent in': { ok: true, result: [jiraSub(51, 'SHOP-41', 'Done', 'done'), jiraSub(52, 'SHOP-41', 'In Progress', 'indeterminate'), jiraSub(53, 'SHOP-42', 'To Do', 'new')] },
+    'orca jira search': fixture('orca-jira-search-children.json')
+  })
+  const epic = (await jiraEpic(cli, 'SHOP-40'))!
+  assert.deepEqual(epic.tickets.map((t) => t.subtasks?.map((s) => [s.id, s.open, s.doing, s.status])), [[['SHOP-51', false, false, 'Done'], ['SHOP-52', true, true, 'In Progress']], [['SHOP-53', true, false, 'To Do']], []])
+})
+
+test('a failed subtask read keeps the epic and the subtasks of the read before it', async () => {
+  const answers = { 'orca jira issue': fixture('orca-jira-issue-epic.json'), 'orca jira search': fixture('orca-jira-search-children.json') }
+  const before = (await jiraEpic(fakeCli({ 'orca jira search parent in': { ok: true, result: [jiraSub(51, 'SHOP-41', 'Done', 'done')] }, ...answers }), 'SHOP-40'))!
+  const read = (await jiraEpic(fakeCli({ 'orca jira search parent in': () => { throw new Error('boom') }, ...answers }), 'SHOP-40'))!
+  assert.equal(read.tickets.length, 3)
+  assert.deepEqual(keepSubtasks(read, before).tickets[0].subtasks?.map((s) => s.id), ['SHOP-51'])
+})
+
+test("a linked story with subtasks shows as an epic does, and its subtasks are not asked for children", async () => {
+  const story = { ok: true, result: { key: 'SHOP-41', title: 'Coupon field', url: 'https://example.atlassian.net/browse/SHOP-41', issueType: { name: 'Story' } } }
+  const cli = fakeCli({ 'orca jira issue': story, 'orca jira search': { ok: true, result: [jiraSub(51, 'SHOP-41', 'To Do', 'new')] } })
+  assert.deepEqual((await jiraEpic(cli, 'SHOP-41'))?.tickets.map((t) => t.id), ['SHOP-51'])
+  assert.equal(cli.calls.length, 2)
 })

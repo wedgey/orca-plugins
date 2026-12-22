@@ -157,18 +157,24 @@ export const agentNow = ({ terminal: _, paneKey: __, ...a }: SpaceAgent): AgentN
 /** A workspace's id in the model; worktree ids repeat across environments. */
 export const spaceKey = (s: Pick<Space, 'env' | 'id'>): string => `${s.env ?? ''}|${s.id}`
 
+/** The PR as the model holds it, without the title that only names a card. */
+export const prNow = (pr: Space['pr']): PullRequest | null => {
+  if (!pr) return null
+  const { title: _, ...rest } = pr
+  return rest
+}
+
 export function workspaceOf(s: Space, focused: boolean, shownIn: string | null): Workspace {
   const top = topAgent(s.agents)
-  const { title: prTitle = null, ...pr } = s.pr ?? {}
   return {
     id: spaceKey(s),
-    title: s.issue?.title ?? top?.title ?? prTitle ?? s.name,
+    title: s.issue?.title ?? top?.title ?? s.pr?.title ?? s.name,
     name: s.name,
     branch: s.branch,
     focused,
     shownIn,
     issue: s.issue,
-    pr: s.pr && (pr as PullRequest),
+    pr: prNow(s.pr),
     agent: top && agentNow(top),
     agents: s.agents.length,
     lastActivityAt: iso(s.lastOutputAt)

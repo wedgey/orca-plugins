@@ -1,6 +1,6 @@
 // Work with no ticket or run: the workspace's own card, and an epic whose ticket is worked by a later task.
 import type { CheckScenario } from 'orca/testing'
-import type { AgentNow, Model, Workspace } from '../model/types'
+import type { AgentNow, Model, Step, Workspace } from '../model/types'
 import { epic, ticket } from './shell-fixtures'
 import { minsAgo, pr } from './run-fixtures'
 
@@ -44,6 +44,10 @@ export const epicAtWork = (): Model => {
   )
 }
 
+const step = (id: string, title: string, state: Step['state']): Step => ({ id, title, state, startedAt: null, waitsFor: [], error: null })
+/** The session keeps its own list in an Orca run that names no ticket. */
+export const todo = (): Step[] => [step('t1', 'Draw both layouts', 'Done'), step('t2', 'Measure the checkout time', 'Doing'), step('t3', 'Write the comparison', 'To do')]
+
 /** Orca did not answer, so no ticket says Queued: only GitHub's side is known. */
 const unread = (): Model => {
   const e = epic(1103, 'Order history: list and detail', [ticket(1103, 1104, 'Order list', 'Merged'), ticket(1103, 1105, 'Order details with every line item and its refunds', 'Unknown'), ticket(1103, 1106, 'Terms page', 'Unknown')], {
@@ -63,6 +67,7 @@ const tiles: Record<string, Model> = {
   'work-needs-you': workModel([work({ agent: agent('Needs you', { message: 'Keep the old layout behind a flag?' }) })]),
   'work-linked-issue': workModel([work({ issue: { label: 'SHOP-41', title: 'Coupon total rounds down', url: 'https://example.atlassian.net/browse/SHOP-41' }, title: 'Coupon total rounds down', pr: pr(1180, 'Draft') })]),
   'work-children': workModel([work(), child('fix-flaky-cart', { title: 'Fix the flaky cart test' }), child('gate-1174', { title: 'Close the content gaps', agent: null, pr: pr(1174, 'Merged') })]),
+  'work-todo': workModel([work({ steps: todo() })]),
   'work-epic': epicAtWork(),
   'work-run-unread': unread(),
   'work-unreachable': workModel([], { workspacesError: { lastReadAt: null } }),
@@ -72,3 +77,4 @@ const tiles: Record<string, Model> = {
 export const workScenarios: Record<string, CheckScenario> = Object.fromEntries(
   Object.entries(tiles).flatMap(([name, m]) => [name, `${name}-narrow`].map((n) => [n, { requests: { 'epics.get': m } }]))
 )
+workScenarios['work-todo-open'] = { requests: { 'epics.get': tiles['work-todo'] }, persisted: { plugin: { 'open-steps': { [work().id]: true } } } }

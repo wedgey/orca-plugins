@@ -61,6 +61,20 @@ export type Workspace = {
   agent: AgentNow | null
   agents: number
   lastActivityAt: string | null
+  /** The session's own to-do list: the tasks of an Orca run it made that names no epic, issue or task. Absent without one. */
+  steps?: Step[]
+}
+
+/** A child of a ticket: a GitHub sub-issue or a Jira subtask. The ticket's lane does it, so it has a step's states and no lane of its own. */
+export type Subtask = {
+  id: string
+  title: string
+  url: string
+  state: StepState | 'Canceled'
+  /** The Jira status name; absent for GitHub. */
+  status?: string
+  /** The PR of a workspace made for this subtask alone. */
+  pr: PullRequest | null
 }
 
 export type Ticket = {
@@ -93,6 +107,8 @@ export type Ticket = {
   agent: AgentNow | null
   /** The Jira status name (`In Progress`); absent for GitHub. */
   status?: string
+  /** Absent when it has none. */
+  subtasks?: Subtask[]
 }
 
 /** From `countEpic`, the one place counts are made: the panel and the status bar both read these. */
@@ -245,6 +261,10 @@ declare module 'orca' {
       input: { kind: 'lane' | 'orchestrator' | 'run' | 'workspace'; workspaceId?: string; ticketId?: string; epicId?: string; runId?: string; laneId?: string }
       output: { opened: true } | { opened: false; reason: string }
     }
+    /** Asks the workspace's session to keep its to-do list in Orca. */
+    'steps.ask': { input: { workspaceId: string }; output: { sent: true } | { sent: false; reason: string } }
+    /** Opens a web link in Orca's browser, beside the focused workspace. */
+    'link.open': { input: { url: string }; output: { opened: true } | { opened: false; reason: string } }
     'settings.skill': { input: Record<string, never>; output: { skill: string | null } }
   }
   interface PluginPanelEvents {

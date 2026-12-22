@@ -47,10 +47,12 @@ const PROBE_MS = 5_000
 export const within = <T>(ms: number, p: Promise<T>): Promise<T> =>
   Promise.race([p, new Promise<never>((_, reject) => setTimeout(() => reject(new CliError('failed', 'timed out')), ms).unref?.())])
 
+/** The CLI's name for a workspace. A plugin gets `identity:<key>` for a host-scoped one; that is already a selector. */
+export const selectorOf = (workspaceId: string): string => (workspaceId.startsWith('identity:') ? workspaceId : `id:${workspaceId}`)
+
 /** Orca's project id of a workspace, such as `github:owner/repo`, and the saved environment whose Orca knows it (null for this computer's). */
 export async function locate(cli: Cli, workspaceId: string, probeMs = PROBE_MS, skip: (environment: string) => boolean = () => false): Promise<Location> {
-  // A plugin gets `identity:<key>` for a host-scoped workspace; that is already a selector.
-  const selector = workspaceId.startsWith('identity:') ? workspaceId : `id:${workspaceId}`
+  const selector = selectorOf(workspaceId)
   const show = async (environment: string | null): Promise<Location> => {
     const { worktree } = await orca(cli, ['worktree', 'show', '--worktree', selector, ...(environment ? ['--environment', environment] : [])])
     return { projectId: worktree?.projectId ?? null, environment }
@@ -195,6 +197,24 @@ export function dispatchOf(show: any): OrcaDispatch {
   }
 }
 
+const tasksOf = (t: any): OrcaTask[] =>
+  (t.tasks as any[]).map((x) => ({
+    id: x.id,
+    title: x.task_title ?? '',
+    spec: x.spec ?? '',
+    status: x.status,
+    result: x.result ?? null,
+    dispatchId: x.dispatch_id ?? null,
+    parentId: x.parent_id ?? x.parentId ?? null,
+    deps: (() => {
+      const d = parseJson(x.deps)
+      return Array.isArray(d) ? d.map(String) : []
+    })(),
+    createdAt: isoOf(x.created_at)
+  }))
+
+export const readTasks = async (cli: Cli, runId: string): Promise<OrcaTask[]> => tasksOf(await orca(cli, ['orchestration', 'task-list', '--run', runId, '--full']))
+
 /** One run's lanes. `cache` keeps each dispatch's `worker-show` across reads. */
 export async function readRun(cli: Cli, run: OrcaRun, terminals: Record<string, number>, cache: Map<string, OrcaDispatch>): Promise<OrcaRunState> {
   const scope = ['--run', run.id]
@@ -227,20 +247,7 @@ export async function readRun(cli: Cli, run: OrcaRun, terminals: Record<string, 
   const dispatches: Record<string, OrcaDispatch> = Object.fromEntries(read)
   return {
     run,
-    tasks: (t.tasks as any[]).map((x) => ({
-      id: x.id,
-      title: x.task_title ?? '',
-      spec: x.spec ?? '',
-      status: x.status,
-      result: x.result ?? null,
-      dispatchId: x.dispatch_id ?? null,
-      parentId: x.parent_id ?? x.parentId ?? null,
-      deps: (() => {
-        const d = parseJson(x.deps)
-        return Array.isArray(d) ? d.map(String) : []
-      })(),
-      createdAt: isoOf(x.created_at)
-    })),
+    tasks: tasksOf(t),
     workers,
     dispatches,
     asks: asksOf(inbox.messages ?? []),

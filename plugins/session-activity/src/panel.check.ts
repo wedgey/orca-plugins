@@ -10,4 +10,8 @@ import { statusBar } from './scenarios/status-bar'
 import { ticketRow } from './scenarios/ticket-row'
 import { workScenarios } from './scenarios/work'
 
-export default defineCheck({ ...empty, ...epicEnd, ...jiraEpic, ...reply, ...runCard, ...shell, ...startEpic, ...statusBar, ...ticketRow, ...workScenarios })
+const all = { ...empty, ...epicEnd, ...jiraEpic, ...reply, ...runCard, ...shell, ...startEpic, ...statusBar, ...ticketRow, ...workScenarios }
+
+/** `orca plugin check` stops after 60 s for all scenarios together, so `npm run check` runs them in thirds; without CHECK_THIRD every scenario runs. */
+const third = process.env.CHECK_THIRD
+export default defineCheck(third ? Object.fromEntries(Object.entries(all).filter((_, i) => i % 3 === Number(third))) : all)

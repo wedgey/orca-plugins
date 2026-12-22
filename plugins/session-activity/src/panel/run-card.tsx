@@ -1,4 +1,4 @@
-import { Badge, Box, Button, atom, Callout, Collapsible, KeyValue, Link, List, ListItem, Progress, Row, Skeleton, Stack, Text, Textarea, plugin, read, set, update } from 'orca'
+import { Badge, Box, Button, atom, Callout, Collapsible, KeyValue, Link, Progress, Row, Skeleton, Stack, Text, Textarea, plugin, read, set, update } from 'orca'
 import { shortName } from '../model/run-order'
 import type { Epic, Run } from '../model/types'
 import { SessionLink } from './lane-link'
@@ -6,10 +6,12 @@ import { PrParts } from './pr-parts'
 import { draft, send } from './reply-box'
 import { currentOf, modeOf } from './reply-box/derive'
 import { repliesAtom } from './reply-box/state'
-import { ageLine, badgeOf, foldOf, staleLine, laneName, plural, calloutOf, detailsOf, foldedLine, isLoading, moreLine, nowLine, openRunId, openTitle, outcomeOf, progressOf, removable, sortRuns, stepNote, title } from './run-card/derive'
+import { ageLine, badgeOf, foldOf, staleLine, laneName, plural, calloutOf, detailsOf, foldedLine, isLoading, moreLine, nowLine, openRunId, openTitle, outcomeOf, progressOf, removable, sortRuns, title } from './run-card/derive'
 import { stateTone } from './shell-derive'
 import { AgentText } from './work'
 import { modelAtom, moreRunsAtom, openRunsAtom, openStepsAtom } from './shell-state'
+import { Steps } from './steps'
+import { WebLink } from './web-link'
 
 /** Runs drawn before "+N more run"; U4 draws two. */
 export const RUNS_SHOWN = 2
@@ -63,7 +65,7 @@ function LinksRow({ run, now }: { run: Run; now: number }) {
   if (outcome) {
     return (
       <Row gap="sm" align="center" wrap>
-        <Link href={outcome.pr.url}>{`PR #${outcome.pr.number}`}</Link>
+        <WebLink href={outcome.pr.url}>{`PR #${outcome.pr.number}`}</WebLink>
         <Text size="xs" muted>{outcome.text}</Text>
       </Row>
     )
@@ -72,7 +74,7 @@ function LinksRow({ run, now }: { run: Run; now: number }) {
   if (!run.url && !pr) return null
   return (
     <Row gap="sm" align="center" wrap>
-      {run.url && <Link href={run.url}>Issue</Link>}
+      {run.url && <WebLink href={run.url}>Issue</WebLink>}
       {pr && <PrParts pr={pr} />}
     </Row>
   )
@@ -97,20 +99,6 @@ function Lanes({ run }: { run: Run }) {
         )
       })}
     </Stack>
-  )
-}
-
-const STEP_TONE = { Doing: 'accent', Blocked: 'neutral', Failed: 'danger' } as const
-
-function Steps({ run, now }: { run: Run; now: number }) {
-  return (
-    <List label="Steps">
-      {run.steps.map((s) => (
-        <ListItem key={s.id} title={s.title} description={stepNote(s, now) ?? undefined} icon={s.state === 'Done' ? 'check' : undefined}>
-          {s.state in STEP_TONE ? <Badge tone={STEP_TONE[s.state as keyof typeof STEP_TONE]}>{s.state}</Badge> : <Text muted size="xs">{s.state}</Text>}
-        </ListItem>
-      ))}
-    </List>
   )
 }
 
@@ -161,7 +149,7 @@ function Body({ run, now, withLanes, stale }: { run: Run; now: number; withLanes
           {sessionHere && <OpenSession run={run} />}
         </Row>
       )}
-      {steps && <Steps run={run} now={now} />}
+      {steps && <Steps steps={run.steps} now={now} />}
       {steps && details.length > 0 && <KeyValue label="Details" items={details} />}
       {removable(run) && (
         <Stack gap="xs">

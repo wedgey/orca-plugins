@@ -1,8 +1,9 @@
-import { Badge, Link, List, ListItem, RelativeTime, Row, Text } from 'orca'
+import { Badge, List, ListItem, RelativeTime, Row, Text } from 'orca'
 import { shortName } from '../model/run-order'
 import { isRunEvent, type Model } from '../model/types'
 import { labelOf } from '../model/label'
 import { eventLine, numberOf, runEventLine } from './shell-derive'
+import { WebLink } from './web-link'
 
 /** shortcut: the node cap is 5000, so only the newest 50 draw; paging comes if the log gets long. */
 const ACTIVITY_MAX = 50
@@ -25,7 +26,7 @@ export function ActivityTab({ model }: { model: Model }) {
             <Row gap="xs" align="center">
               <RelativeTime at={Date.parse(ev.at)} muted />
               <Text muted size="xs">·</Text>
-              {href ? <Link href={href}>{name}</Link> : <Text muted size="xs">{name}</Text>}
+              {href ? <WebLink href={href}>{name}</WebLink> : <Text muted size="xs">{name}</Text>}
               {ev.type === 'Needs you' && who && state.get(who) === 'Needs you' && <Badge tone="warning">Needs you</Badge>}
             </Row>
           </ListItem>

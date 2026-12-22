@@ -4,7 +4,9 @@ import type { Cli } from './cli'
 /** One ticket as the task manager sees it. `canceled`: closed as not done (Jira cancel/won't do, GitHub not planned or duplicate). */
 export type TrackerPr = PullRequest & { createdAt: string; branch: string; verdict: Verdict | null }
 /** `status` is the Jira status name; absent for GitHub. */
-export type TrackerTicket = { id: string; number: number; title: string; url: string; open: boolean; canceled?: boolean; blockers: string[]; prs: TrackerPr[]; status?: string }
+export type TrackerTicket = { id: string; number: number; title: string; url: string; open: boolean; canceled?: boolean; blockers: string[]; prs: TrackerPr[]; status?: string; subtasks?: TrackerSubtask[] }
+/** `doing`: Jira says work on it began; GitHub has no such state. */
+export type TrackerSubtask = Pick<TrackerTicket, 'id' | 'number' | 'title' | 'url' | 'open' | 'canceled' | 'status'> & { doing?: boolean }
 export type TrackerEpic = { id: string; title: string; url: string; kind: 'github' | 'jira'; tickets: TrackerTicket[] }
 export type OpenEpic = { id: string; title: string; ticketCount: number }
 /** An issue started on its own: its open state and its linked PRs, newest first. */
@@ -37,6 +39,7 @@ export const EPIC_QUERY = `query($owner: String!, $repo: String!, $n: Int!) {
         nodes {
           number title url state stateReason
           blockedBy(first: 20) { nodes { number url state } }
+          subIssues(first: 50) { nodes { number title url state stateReason } }
           closedByPullRequestsReferences(first: 5, includeClosedPrs: true) {
             nodes {
               number url state isDraft createdAt headRefName reviewDecision
@@ -114,9 +117,10 @@ type GhIssue = {
   stateReason?: 'COMPLETED' | 'NOT_PLANNED' | 'DUPLICATE' | 'REOPENED' | null
   blockedBy: Node<{ number: number; url: string; state: 'OPEN' | 'CLOSED' }>
   closedByPullRequestsReferences: Node<GhPr>
+  subIssues?: Node<Pick<GhIssue, 'number' | 'title' | 'url' | 'state' | 'stateReason'>>
 }
 export type GhIssueResponse = Gql<{ repository: { issue: (Omit<GhIssue, 'blockedBy'> & { subIssuesSummary?: { total: number } }) | null } | null }>
-export type GhEpicResponse = Gql<{ repository: { issue: (Omit<GhIssue, 'blockedBy' | 'closedByPullRequestsReferences'> & { subIssues: Node<GhIssue> }) | null } | null }>
+export type GhEpicResponse = Gql<{ repository: { issue: (Omit<GhIssue, 'blockedBy' | 'closedByPullRequestsReferences' | 'subIssues'> & { subIssues: Node<GhIssue> }) | null } | null }>
 
 const canceled = (i: Pick<GhIssue, 'state' | 'stateReason'>) => i.state === 'CLOSED' && (i.stateReason === 'NOT_PLANNED' || i.stateReason === 'DUPLICATE')
 
@@ -177,7 +181,8 @@ export function parseEpic(res: GhEpicResponse): TrackerEpic {
       open: t.state === 'OPEN',
       canceled: canceled(t),
       blockers: t.blockedBy.nodes.filter((b) => b.state === 'OPEN').map((b) => idOf(b.url)),
-      prs: t.closedByPullRequestsReferences.nodes.map(toPr).sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      prs: t.closedByPullRequestsReferences.nodes.map(toPr).sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+      ...(t.subIssues?.nodes.length ? { subtasks: t.subIssues.nodes.map((s) => ({ id: idOf(s.url), number: s.number, title: s.title, url: s.url, open: s.state === 'OPEN', canceled: canceled(s) })) } : {})
     }))
   }
 }

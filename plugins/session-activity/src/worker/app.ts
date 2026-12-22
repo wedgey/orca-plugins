@@ -1,19 +1,19 @@
 import { existsSync } from 'node:fs'
 import type { PluginRequests } from 'orca'
 import type { OrcaWorkerApi } from 'orca/worker'
-import { isRunEvent, type ActivityEvent, type Epic, type Model, type ReadError, type Run, type RunActivityEvent, type StartError } from '../model/types'
+import { isRunEvent, type ActivityEvent, type Epic, type Model, type ReadError, type Run, type RunActivityEvent, type StartError, type Step } from '../model/types'
 import { registerStartEpic } from './start-epic'
 import { appendActivity, diffActivity, type Snapshot } from './activity'
 import { buildEpic, currentAsks, laneOf, questionOf, type StoredEpic, type Work } from './build'
 import { CliError, type Cli } from './cli'
 import { CONTRACT } from './contract-copy'
 import { gitHub, listPrHeads, readPrs, type PrHead, type TaskManager, type TitledPr, type TrackerEpic, type TrackerIssue } from './github'
-import { isJiraKey, jiraEpic, parseJiraUrl, prMatches, withPrs } from './jira'
+import { isJiraKey, jiraEpic, keepSubtasks, parseJiraUrl, prMatches, withPrs } from './jira'
 import { notifier } from './notifications'
 import { homesOf, owned, resolved, type Focus, type Home, type Tree } from './focus'
-import { links as linksAny, locate, within, orca as orcaCli, readAgents, readLinks, readRun, readRuns, readTerminalList, type Location, type OrcaDispatch, type OrcaRunState, type OrcaWorker, type WorktreeLinks } from './orca'
-import { buildRun, diffRuns, runOfObjective, runPromptFor, withStepStarts, type RunSnapshot, type StoredRun } from './runs'
-import { familyOf, readSpaces, spaceKey, ticketFor, topAgent, workspaceOf, type Space } from './spaces'
+import { links as linksAny, locate, within, orca as orcaCli, readAgents, readLinks, readRun, readRuns, readTasks, readTerminalList, selectorOf, type Location, type OrcaDispatch, type OrcaRunState, type OrcaWorker, type WorktreeLinks } from './orca'
+import { ASK_STEPS, buildRun, diffRuns, runOfObjective, runPromptFor, stepsOf, withStepStarts, type RunSnapshot, type StoredRun } from './runs'
+import { familyOf, prNow, readSpaces, spaceKey, ticketFor, topAgent, workspaceOf, type Space } from './spaces'
 import { statusBar } from './status-bar'
 
 export const POLL_MS = 30_000
@@ -21,8 +21,8 @@ export const GITHUB_MS = 30_000
 export const MAX_POLL_MS = 480_000
 /** One runtime's whole read; an offline environment must not hold up the others for the CLI's 30 s timeout. */
 const READ_MS = 15_000
-/** A Jira read through an environment: the owner's take longer than READ_MS. */
-const JIRA_MS = 30_000
+/** A Jira read through an environment, its subtasks' (SUBTASKS_MS) included: the owner's take longer than READ_MS. */
+const JIRA_MS = 40_000
 /** A runtime that times out or cannot be reached is skipped this long, doubled per failure up to the max, so it never holds up a refresh. */
 export const BACKOFF_MS = 60_000
 export const MAX_BACKOFF_MS = 300_000
@@ -97,6 +97,8 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
   let sessions: Record<string, Session> = {}
   /** Every Orca run the panel shows, epics' and issue or task runs' (`kind` set), by id. */
   const runs = new Map<string, OrcaRunState>()
+  /** By runtime, then terminal: the to-do list of each open session whose run names no epic, issue or task. Kept while a runtime is down. */
+  const todos = new Map<string | null, Map<string, Step[]>>()
   const issues = new Map<string, { issue: TrackerIssue; at: string }>()
   /** Each runtime's read error; null keys this computer's Orca. */
   const orcaErrors = new Map<string | null, ReadError>()
@@ -394,19 +396,37 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     earlyAgents?.catch(() => {})
     const [all, { last: terminals, panes }] = await (take(sweptRuns, environment) ?? Promise.all([readRuns(c), readTerminalList(c)]))
     const newest = new Map<string, { run: (typeof all)[number]; kind?: 'issue' | 'task' }>()
+    /** The newest run of each open session that names nothing the panel shows. */
+    const plain = new Map<string, (typeof all)[number]>()
     for (const r of all) {
       const named = runOfObjective(r.objective, r.id, tm.parse)
       // An objective that names no epic may still be one by its lanes' worktrees.
       const id = named ? named.id : (idOf(r) ?? lineage.get(`${environment}|${r.id}`)?.epic)
       if (id && (!newest.has(id) || newest.get(id)!.run.createdAt < r.createdAt)) newest.set(id, { run: r, kind: named?.kind })
+      if (!named && !id && r.coordinator && r.coordinator in terminals && (plain.get(r.coordinator)?.createdAt ?? '') < r.createdAt) plain.set(r.coordinator, r)
     }
     const ties = [...lineage].filter(([key]) => key.startsWith(`${environment}|`)).map(([key, l]): [string, string] => [key, l.epic])
     for (const [id, n] of newest) if (removedBefore(id, n)) newest.delete(id)
     // Beside the run reads, not before them: awaiting it first adds a round trip to every refresh.
     const agentsRead = newest.size ? (earlyAgents ?? readAgents(c)).catch((e) => (orca.log(`agent list: ${message(e)}`), {})) : {}
+    void readTodos(environment, plain)
     const [agents, reads] = await Promise.all([agentsRead, Promise.all([...newest].map(([, { run }]) => early.get(run.id) ?? readRun(c, run, terminals, dispatchCache)))])
     // An early read holds the last list's run and no terminals; this refresh's replace them.
     return { ties, states: new Map([...newest].map(([id, { run, kind }], i) => [id, { ...reads[i], run, terminals, environment, agents, panes, ...(kind && { kind }) }] as const)) }
+  }
+
+  const todoReads = new Set<string | null>()
+  /** Reads the lists of these sessions, by terminal, and posts them. Never awaited: a slow list must not make the run read beside it late. */
+  async function readTodos(env: string | null, sessions: ReadonlyMap<string, { id: string }>) {
+    if (todoReads.has(env)) return
+    todoReads.add(env)
+    const before = todos.get(env)
+    const lists = await Promise.all(
+      [...sessions].map(async ([handle, r]) => [handle, await viaEnv(env, readTasks(cliFor(env), r.id)).then(stepsOf, () => before?.get(handle) ?? [])] as const)
+    )
+    todoReads.delete(env)
+    todos.set(env, new Map(lists.filter(([, steps]) => steps.length)))
+    if (!stopped) publish()
   }
 
   /** The epic, issue or task a run's objective names; the run prefix comes first, as a task's text can hold an issue link that the epic parse would take. */
@@ -659,10 +679,11 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     const repos = [...(jiraRepos.get(id) ?? [])]
     // The PR lists do not need the epic, so they go out beside it.
     for (const repo of repos) void headsOf(reads, env, repo)
-    const epic = await jiraOf(reads, env, id).catch((e: unknown) => {
+    const read = await jiraOf(reads, env, id).catch((e: unknown) => {
       throw Object.assign(e instanceof Error ? e : new Error(String(e)), { source: 'jira' })
     })
-    if (!epic) throw Object.assign(new Error(`${id} is not a Jira epic`), { source: 'jira' })
+    if (!read) throw Object.assign(new Error(`${id} is not a Jira epic`), { source: 'jira' })
+    const epic = keepSubtasks(read, trackers.get(id)?.epic)
     const seen: { env: string | null; repo: string; heads: PrHead[] }[] = []
     const prs = await Promise.all(
       repos.map(async (repo) => {
@@ -738,7 +759,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
       const epics: Epic[] = ids.map((id) => {
         const read = trackers.get(id)
         const tracker: TrackerEpic = read?.epic ?? (isJiraKey(id) ? { id, title: id, url: jiraUrls.get(id) ?? '', kind: 'jira', tickets: [] } : { id, title: id, url: tm.parse(id)?.url ?? '', kind: tm.kind, tickets: [] })
-        return buildEpic({ unread: unread(id), work: workOf(tracker, epicRun(id), at), tracker, run: epicRun(id), stored: stored[id], sessions: sessionKeys, now: now(), cap, lastReadAt: read?.at ?? null, readError: ghErrors.get(id) ?? orcaErrors.get(envFor(id, false)) ?? null })
+        return buildEpic({ unread: unread(id), work: workOf(tracker, epicRun(id), at, ids), tracker, run: epicRun(id), stored: stored[id], sessions: sessionKeys, now: now(), cap, lastReadAt: read?.at ?? null, readError: ghErrors.get(id) ?? orcaErrors.get(envFor(id, false)) ?? null })
       })
       ticketAt = at
       epics.sort((a, b) => (b.startedAt ?? '').localeCompare(a.startedAt ?? ''))
@@ -846,9 +867,13 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
   /**
    * Each ticket's agent, from the workspaces that work it; `at` learns which ticket each workspace works.
    * Only a repo that already holds one of the epic's workspaces is searched: #12 is another ticket elsewhere.
+   * A subtask's workspace works its ticket too, unless that ticket is shown as an epic (`shown`), whose own ticket the subtask then is.
    */
-  function workOf(tracker: TrackerEpic, run: OrcaRunState | null, at: typeof ticketAt): Map<string, Work> {
+  function workOf(tracker: TrackerEpic, run: OrcaRunState | null, at: typeof ticketAt, shown: readonly string[]): Map<string, Work> {
     const found = new Map<string, Space[]>()
+    const add = (id: string, s: Space) => found.set(id, [...(found.get(id) ?? []), s])
+    const parentOf = new Map(tracker.tickets.filter((t) => !shown.includes(t.id)).flatMap((t) => (t.subtasks ?? []).map((s) => [s.id, t.id] as const)))
+    const targets = [...tracker.tickets, ...tracker.tickets.flatMap((t) => t.subtasks ?? []).filter((s) => parentOf.has(s.id)).map((s) => ({ ...s, prs: [] }))]
     for (const [env, rows] of spaces) {
       const ties = (s: Space) => {
         const t = treeOf(s)
@@ -858,13 +883,15 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
       for (const s of rows) {
         if (!s.repoId || !repos.has(s.repoId)) continue
         const task = treeOf(s)?.task
-        const ticket = ticketFor(s, tracker.tickets, task ? run?.tasks.find((t) => t.id === task)?.title : null)
+        const ticket = ticketFor(s, targets, task ? run?.tasks.find((t) => t.id === task)?.title : null)
         if (!ticket) continue
-        found.set(ticket.id, [...(found.get(ticket.id) ?? []), s])
-        at.set(spaceKey(s), { epic: tracker.id, ticket: ticket.id })
+        const parent = parentOf.get(ticket.id)
+        add(ticket.id, s)
+        if (parent) add(parent, s)
+        at.set(spaceKey(s), { epic: tracker.id, ticket: parent ?? ticket.id })
       }
     }
-    return new Map([...found].map(([id, own]) => [id, { agent: topAgent(own.flatMap((s) => s.agents)), lastOutputAt: Math.max(0, ...own.map((s) => s.lastOutputAt ?? 0)) || null }]))
+    return new Map([...found].map(([id, own]) => [id, { agent: topAgent(own.flatMap((s) => s.agents)), lastOutputAt: Math.max(0, ...own.map((s) => s.lastOutputAt ?? 0)) || null, pr: own.map((s) => prNow(s.pr)).find(Boolean) ?? null }]))
   }
 
   /** What each workspace card opens, by its id in the last model posted. */
@@ -877,7 +904,11 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
   function workspacesOf(mine: ReadonlySet<string>): Model['workspaces'] {
     cards.clear()
     return familyOf(focus, spaces).flatMap((s, i) => {
-      const add = (own: Space, shownIn: string | null, id = spaceKey(s)) => (cards.set(id, own), { ...workspaceOf(own, i === 0, shownIn), id })
+      const add = (own: Space, shownIn: string | null, id = spaceKey(s)) => {
+        cards.set(id, own)
+        const steps = own.agents.map((a) => a.terminal && todos.get(s.env)?.get(a.terminal)).find(Boolean)
+        return { ...workspaceOf(own, i === 0, shownIn), id, ...(steps ? { steps } : {}) }
+      }
       const at = ticketAt.get(spaceKey(s))
       const ticket = at && mine.has(at.epic) ? all.epics.find((e) => e.id === at.epic)?.tickets.find((t) => t.id === at.ticket) : undefined
       // A closed ticket says nothing of an agent that still works or waits there, nor a failed one of an agent that waits.
@@ -1403,6 +1434,37 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     // shortcut: only a lane falls back to agent.resume; the orchestrator's pane key is not in the run, add it when the Mac run shows one.
     const paneKey = lane && found?.run?.dispatches[lane.dispatchId]?.paneKey
     return show(handleRun?.environment, handle, paneKey, kind === 'lane' ? 'This ticket has no lane session.' : 'This epic has no orchestrator session.')
+  })
+
+  orca.panels.handle('steps.ask', async ({ workspaceId }): Out<'steps.ask'> => {
+    const card = cards.get(workspaceId)
+    const terminal = card && topAgent(card.agents)?.terminal
+    const none = { sent: false as const, reason: 'This workspace has no session.' }
+    if (!terminal) return none
+    try {
+      // Read again now: text and Enter sent to a session that waits on a permission prompt would answer the prompt.
+      const rows = await viaEnv(card.env, readSpaces(cliFor(card.env), card.env))
+      const agent = rows.flatMap((s) => s.agents).find((a) => a.terminal === terminal)
+      if (!agent) return none
+      if (agent.state === 'Needs you') return { sent: false, reason: 'The session waits for you. Answer it first.' }
+      await orcaCli(cliFor(card.env), ['terminal', 'send', '--terminal', terminal, '--text', ASK_STEPS, '--enter'])
+      return { sent: true }
+    } catch (e) {
+      return { sent: false, reason: message(e) }
+    }
+  })
+
+  orca.panels.handle('link.open', async ({ url }): Out<'link.open'> => {
+    if (!/^https?:\/\//i.test(url ?? '')) return { opened: false, reason: 'Not a web link.' }
+    if (!focus) return { opened: false, reason: 'No workspace is focused.' }
+    const at = resolved(focus, trees)
+    try {
+      await orcaCli(cliFor(at.env), ['tab', 'create', '--url', url, '--worktree', selectorOf(at.workspaceId), '--focus'])
+      return { opened: true }
+    } catch (e) {
+      orca.log(`tab create: ${message(e)}`)
+      return { opened: false, reason: message(e) }
+    }
   })
 
   orca.panels.handle('settings.skill', async () => ({ skill: await orchestratorSkill() }))

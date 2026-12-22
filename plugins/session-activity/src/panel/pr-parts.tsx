@@ -1,6 +1,7 @@
-import { Link, Text } from 'orca'
+import { Text } from 'orca'
 import type { PullRequest } from '../model/types'
 import { prSegments } from './ticket-row/derive'
+import { WebLink } from './web-link'
 
 /**
  * "PR #n" and its facts as separate items of a wrapping Row, spaced by its gap.
@@ -10,7 +11,7 @@ export function PrParts({ pr, checksOnly = false }: { pr: PullRequest; checksOnl
   const parts = prSegments(pr).filter((s) => !checksOnly || (s.text !== pr.state && s.text !== pr.review))
   return (
     <>
-      <Link href={pr.url}>{`PR #${pr.number}`}</Link>
+      <WebLink href={pr.url}>{`PR #${pr.number}`}</WebLink>
       {parts.map((s) => <Text key={s.text} size="xs" tone={s.tone}>{s.text}</Text>)}
     </>
   )

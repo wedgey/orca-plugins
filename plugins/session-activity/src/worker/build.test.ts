@@ -1,5 +1,5 @@
 import { assert, test } from 'orca/testing'
-import { APPROVAL_SLACK_MS, buildEpic, laneOf, laneState, plannedProfile, STUCK_MS, type LaneInput } from './build'
+import { APPROVAL_SLACK_MS, buildEpic, laneOf, laneState, plannedProfile, STUCK_MS, type LaneInput, subtaskState } from './build'
 import type { TrackerEpic, TrackerPr, TrackerTicket } from './github'
 import type { OrcaRunState, OrcaWorker } from './orca'
 
@@ -380,4 +380,15 @@ test('a lane is Stuck by its own silence, whatever else prints in its workspace'
   const agent = { state: 'Working' as const, agent: 'claude', title: 'x', step: null, message: null, since: null, terminal: run.workers[0].terminal, paneKey: null }
   const t = buildEpic({ tracker: tracker(ticket()), run, stored: undefined, sessions: new Set(), now: NOW, cap: 3, lastReadAt: null, readError: null, work: new Map([[ticket().id, { agent, lastOutputAt: NOW }]]) }).tickets[0]
   assert.equal(t.state, 'Stuck')
+})
+
+test("a subtask's state: the task manager's end, then the run's task, then a sign that work began", () => {
+  const open = { open: true }
+  assert.equal(subtaskState({ open: false }, null, true), 'Done')
+  assert.equal(subtaskState({ open: false, canceled: true }, { status: 'completed' }, false), 'Canceled')
+  assert.equal(subtaskState(open, { status: 'completed' }, true), 'Done')
+  assert.equal(subtaskState(open, { status: 'failed' }, false), 'Failed')
+  assert.equal(subtaskState(open, { status: 'pending' }, true), 'Doing')
+  assert.equal(subtaskState({ open: true, doing: true }, null, false), 'Doing')
+  assert.equal(subtaskState(open, null, false), 'To do')
 })

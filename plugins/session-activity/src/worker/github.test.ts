@@ -116,3 +116,13 @@ test('an issue closed as not planned or duplicate is canceled; completed or no r
   assert.equal(parseIssue(issueAnswer(n, { state: 'CLOSED', stateReason: 'NOT_PLANNED' }) as any).canceled, true)
   assert.equal(parseIssue(issueAnswer(n, { state: 'CLOSED', stateReason: 'COMPLETED' }) as any).canceled, false)
 })
+
+test("a ticket's own sub-issues are its subtasks; a ticket without any has none", () => {
+  const answer = fixture('gh-epic-handwritten.json')
+  const [first] = answer.data.repository.issue.subIssues.nodes
+  const sub = (number: number, state: string, stateReason: string | null = null) => ({ number, title: `Part ${number}`, url: `https://github.com/acme/app/issues/${number}`, state, stateReason })
+  first.subIssues = { nodes: [sub(21, 'CLOSED', 'COMPLETED'), sub(22, 'OPEN'), sub(23, 'CLOSED', 'NOT_PLANNED')] }
+  const [ticket, next] = parseEpic(answer).tickets
+  assert.deepEqual(ticket.subtasks?.map((s) => [s.id, s.open, s.canceled]), [['acme/app#21', false, false], ['acme/app#22', true, false], ['acme/app#23', false, true]])
+  assert.equal(next.subtasks, undefined)
+})

@@ -1,10 +1,11 @@
-import { Box, Button, Callout, Field, Link, Row, Select, Spinner, Stack, Tab, Tabs, Text, Textarea, read, set } from 'orca'
+import { Box, Button, Callout, Field, Row, Select, Spinner, Stack, Tab, Tabs, Text, Textarea, read, set } from 'orca'
 import type { StartEpicProps } from './seams'
 import { labelOf } from '../model/label'
 import { numberOf } from './shell-derive'
 import { modelAtom } from './shell-state'
 import { blank, formAtom, issuesAtom, listAtom, loadEpics, loadIssues, loadList, resetStart, skillAtom, startEpic, tabOf } from './start-epic/state'
 import type { Form, Kind } from './start-epic/state'
+import { WebLink } from './web-link'
 
 /** "#1103", "#1103 and #1140", "#1, #2 and #3". */
 const hashes = (ids: string[]) => {
@@ -113,7 +114,7 @@ function Body({ f, onOpenChange }: { f: Form; onOpenChange: (open: boolean) => v
         {list.node === 'none' && <Text>{list.repo ? `There are no open ${plural} in ${list.repo}.` : `There are no open ${plural} here.`}</Text>}
         <Row gap="md" align="center">
           {cancelButton}
-          {list.node === 'none' && list.repo && <Link href={`https://github.com/${list.repo}`}>Open GitHub</Link>}
+          {list.node === 'none' && list.repo && <WebLink href={`https://github.com/${list.repo}`}>Open GitHub</WebLink>}
         </Row>
       </Stack>
     )
