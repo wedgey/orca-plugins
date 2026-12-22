@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "session-activity",
   "name": "Session Activity",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Shows what your workspace and those made from it work on, ticket or not, and which agents need you.",
   "screenshots": [
     {
