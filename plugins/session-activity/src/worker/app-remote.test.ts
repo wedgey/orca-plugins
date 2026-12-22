@@ -50,18 +50,24 @@ test('a session on the host shows as its workspace and opens through its environ
   await w.deactivate()
 })
 
-test("a link on a host opens through open-url, by the host's own workspace id", async () => {
-  let down = false
+test("a link on a host opens by a command run on the host, by the host's own workspace id; a server without SSH falls back to open-url", async () => {
+  const answer = { create: true, openUrl: true }
+  const ok = { ok: true, result: {} }
+  const no = (message: string) => ({ ok: false, error: { message } })
   const { w, cli } = await mount('spur', {
     ...base('x'),
-    // A host answers a paired desktop so: it looks for a browser of its own and has none.
-    'orca tab create': { ok: false, error: { message: 'Browser automation is unavailable on this host.' } },
-    'orca open-url': (args: string[]) => (down ? { ok: false, error: { message: 'No paired Orca desktop.\nOpen it in a browser yourself: https://x' } } : envOf(args) === 'env_ssh' && args[args.indexOf('--worktree') + 1] === 'id:r1::/work/spur' ? { ok: true, result: {} } : { ok: false, error: { message: 'selector_not_found' } })
+    'orca tab create': (args: string[]) => (envOf(args) ? no('Browser automation is unavailable on this host.') : !answer.create ? no('dev: Connection refused') : args[args.indexOf('--worktree') + 1] === 'id:r1::/work/spur' ? ok : no('selector_not_found')),
+    'orca open-url': () => (answer.openUrl ? ok : no('No paired Orca desktop.'))
   }, {}, 'ssh%3Adev')
-  assert.deepEqual(await w.request('link.open', { url: 'https://github.com/acme/app/issues/1' }), { opened: true })
-  assert.deepEqual(cli.calls.filter((c) => c[1] === 'open-url' || c[1] === 'tab').map((c) => c.slice(1, 4)), [['open-url', '--url', 'https://github.com/acme/app/issues/1']])
-  down = true
-  assert.deepEqual(await w.request('link.open', { url: 'https://github.com/acme/app/issues/1' }), { opened: false, reason: 'No paired Orca desktop.' })
+  const open = () => w.request('link.open', { url: 'https://github.com/acme/app/issues/1' })
+  const tried = () => cli.calls.map((c, i) => [c[1], cli.via[i], envOf(c)]).filter(([c]) => c === 'tab' || c === 'open-url')
+  assert.deepEqual(await open(), { opened: true })
+  assert.deepEqual(tried(), [['tab', 'env_ssh', null]])
+  answer.create = false
+  assert.deepEqual(await open(), { opened: true })
+  assert.deepEqual(tried().at(-1), ['open-url', null, 'env_ssh'])
+  answer.openUrl = false
+  assert.deepEqual(await open(), { opened: false, reason: 'dev: Connection refused' })
   await w.deactivate()
 })
 
