@@ -4,7 +4,7 @@ Orca plugins by wedgey. An npm-workspaces monorepo: each plugin lives in `plugin
 
 | Plugin | What it does |
 |---|---|
-| `plugins/session-activity` | A right-sidebar panel that shows the agent sessions of an epic and which of them need you. |
+| `plugins/session-activity` | A right-sidebar panel that shows what the focused workspace and the workspaces made from it work on, with or without a ticket, and which agents need you. Needs Orca 1.4.318 or newer. |
 | `plugins/command-queue` | Queues heavy tests, builds and e2e runs from parallel agents across local, SSH and devcontainer hosts. See [its README](plugins/command-queue/README.md). |
 
 ## Install a plugin

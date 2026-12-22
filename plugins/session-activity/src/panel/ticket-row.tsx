@@ -7,8 +7,9 @@ import { currentOf, modeOf } from './reply-box/derive'
 import { repliesAtom } from './reply-box/state'
 import { labelOf } from '../model/label'
 import { ago, numberOf, stateTone } from './shell-derive'
-import { detailItems, foldedLine, hiddenWhenOpen, issueUrl } from './ticket-row/derive'
+import { detailItems, foldedLine, hiddenWhenOpen, issueUrl, openLine } from './ticket-row/derive'
 import { PrParts } from './pr-parts'
+import { AgentText } from './work'
 import { openDetailsAtom } from './shell-state'
 
 /** Beside the description a Badge needs this much room; under it the Row wraps and the Badge drops below. */
@@ -50,11 +51,13 @@ function Detail({ ticket, epic, now }: { ticket: Ticket; epic: Epic; now: number
   const details = read(openDetailsAtom)[ticket.id] ?? false
   return (
     <Stack gap="sm">
+      <Text weight="medium">{ticket.title}</Text>
+      <AgentText agent={ticket.agent} now={now} />
       <LinksRow ticket={ticket} />
       <Blockers ticket={ticket} epic={epic} />
       {note && <Text size="xs">{`First try failed: ${note}`}</Text>}
       {ticket.state === 'Failed' && ticket.error && <Text size="xs" tone="danger">{ticket.error}</Text>}
-      {(ticket.state === 'Failed' || ticket.state === 'Stuck') && ticket.hasSession && <LaneLink ticketId={ticket.id} place="row" />}
+      {(ticket.state === 'Failed' || ticket.state === 'Stuck' || ticket.agent) && ticket.state !== 'Needs you' && ticket.hasSession && <LaneLink ticketId={ticket.id} place="row" />}
       <ReplyBox ticket={ticket} epic={epic} now={now} />
       {items.length > 0 && (
         <Collapsible title="Details" open={details} onChange={(o) => update(openDetailsAtom, (m) => ({ ...m, [ticket.id]: o }))}>
@@ -66,11 +69,11 @@ function Detail({ ticket, epic, now }: { ticket: Ticket; epic: Epic; now: number
 }
 
 export function TicketRow({ ticket, epic, open, onOpenChange, now }: TicketRowProps) {
-  const line = foldedLine(ticket, now)
+  const line = open ? openLine(ticket, now) : foldedLine(ticket, now)
   return (
     <Row gap="sm" align="start" wrap>
       <Box grow width={TITLE_BASIS} minWidth={TITLE_MIN_WIDTH}>
-        <Collapsible title={`${labelOf(ticket.id)} ${ticket.title}`} description={open && hiddenWhenOpen(ticket, line) ? undefined : line ?? undefined} open={open} onChange={onOpenChange}>
+        <Collapsible title={open ? labelOf(ticket.id) : `${labelOf(ticket.id)} ${ticket.title}`} description={open && hiddenWhenOpen(ticket, line) ? undefined : line ?? undefined} open={open} onChange={onOpenChange}>
           <Detail ticket={ticket} epic={epic} now={now} />
         </Collapsible>
       </Box>

@@ -32,6 +32,16 @@ test('In review: the reviewer is reviewing or asked for changes', () => {
   assert.equal(laneState(lane({ ticket: { prs: [pr({ verdict: { state: 'changes requested', findings: 2 } })] } })), 'In review')
   assert.equal(laneState(lane({ ticket: { prs: [pr({ review: 'Changes requested' })] } })), 'In review')
 })
+test('In review: a lane that reported done on an open ticket with no PR is not Queued again', () => {
+  const task = { status: 'completed' } as LaneInput['task']
+  assert.equal(laneState(lane({ task })), 'In review')
+  assert.equal(laneState(lane({ task, live: true })), 'Running', 'a later agent works there')
+})
+test('laneOf: a title that starts with the number and a colon names the ticket; a bare count does not', () => {
+  const run = (title: string) => ({ tasks: [{ id: 't', title, parentId: null }], workers: [], dispatches: {} }) as unknown as OrcaRunState
+  const of = (title: string) => laneOf(run(title), { id: 'acme/app#12', number: 12 }).task?.id ?? null
+  assert.deepEqual(['#12', '12: store all', 'Review of #12', '12 fixes', 'Fix 12: x'].map(of), ['t', 't', 't', null, null])
+})
 test('Merge-ready: approved with green checks; running or failing checks hold it back', () => {
   const approved = { verdict: { state: 'approved', findings: null } } as const
   assert.equal(laneState(lane({ ticket: { prs: [pr(approved)] } })), 'Merge-ready')
@@ -348,4 +358,26 @@ test('epic end: a canceled ticket is finished and out of the count', () => {
   assert.equal(e.end, 'done')
   const ready = ticket({ id: 'acme/app#3', number: 3, prs: [pr({ verdict: { state: 'approved', findings: 0 } })] })
   assert.equal(build(null, merged, canceled, ready).end, 'merge-ready')
+})
+
+test('a silent first terminal does not make a ticket Stuck while a later agent works in its workspace', () => {
+  const now = Date.parse('2026-12-06T03:00:00Z')
+  const run = {
+    run: { id: 'r', objective: '', coordinator: 'c', createdAt: '2026-12-06T01:00:00Z' },
+    tasks: [{ id: 't', title: '#12 x', spec: '', status: 'completed', result: null, dispatchId: 'd', parentId: null }],
+    workers: [{ dispatchId: 'd', taskId: 't', live: false, attention: [], terminal: 'old' }],
+    dispatches: { d: { profile: null, dispatchedAt: '2026-12-06T01:00:00Z', paneKey: null, failure: null } },
+    terminals: { old: now - 45 * 60_000 }, asks: [], agents: {}
+  } as unknown as OrcaRunState
+  const ticket = { id: 'acme/app#12', number: 12, title: 'x', url: '', open: true, canceled: false, prs: [], blockers: [] } as unknown as TrackerTicket
+  const agent = { state: 'Working' as const, agent: 'claude', title: 'fixes', step: null, message: null, since: null, terminal: 'new', paneKey: null }
+  const epic = buildEpic({ tracker: { id: 'acme/app#9', title: 'E', url: '', kind: 'github', tickets: [ticket] } as TrackerEpic, run, stored: undefined, sessions: new Set(), now, cap: 3, lastReadAt: null, readError: null, work: new Map([[ticket.id, { agent, lastOutputAt: now - 1000 }]]) })
+  assert.equal(epic.tickets[0].state, 'Running')
+})
+
+test('a lane is Stuck by its own silence, whatever else prints in its workspace', () => {
+  const run = runOf([{ live: true, agent: 'claude', lastOut: NOW - 45 * 60_000 }])
+  const agent = { state: 'Working' as const, agent: 'claude', title: 'x', step: null, message: null, since: null, terminal: run.workers[0].terminal, paneKey: null }
+  const t = buildEpic({ tracker: tracker(ticket()), run, stored: undefined, sessions: new Set(), now: NOW, cap: 3, lastReadAt: null, readError: null, work: new Map([[ticket().id, { agent, lastOutputAt: NOW }]]) }).tickets[0]
+  assert.equal(t.state, 'Stuck')
 })

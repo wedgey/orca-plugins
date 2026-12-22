@@ -1,6 +1,8 @@
 // The model the worker serves to the panel and the status bar. Every field is one a panel ticket reads.
 
 export type LaneState =
+  /** Its run was not read, so whether a lane works on it is not known. */
+  | 'Unknown'
   | 'Queued'
   | 'Blocked'
   | 'Running'
@@ -30,6 +32,37 @@ export type Verdict = { state: 'reviewing' | 'changes requested' | 'approved'; f
 
 export type Question = { text: string; askedAt: string; replySupported: boolean }
 
+/** What an agent does now, read from its workspace. It stands beside the ticket's state: a ticket can be In review while its agent works. */
+export type AgentNow = {
+  state: 'Working' | 'Needs you' | 'Idle'
+  agent: string
+  /** What the session works on: its Orca task, else the session's own name. */
+  title: string | null
+  /** What it does this moment, while it works. */
+  step: string | null
+  /** Its last words, while it waits for you. */
+  message: string | null
+  /** When it entered this state. */
+  since: string | null
+}
+
+/** The focused workspace, or one made from it. */
+export type Workspace = {
+  id: string
+  title: string
+  name: string
+  branch: string | null
+  focused: boolean
+  /** The ticket, run or epic that shows this work already; null draws the workspace's own card. */
+  shownIn: string | null
+  issue: { label: string; title: string | null; url: string | null } | null
+  pr: PullRequest | null
+  /** The agent that needs you, else one that works, else the last to stop; `agents` counts them all. */
+  agent: AgentNow | null
+  agents: number
+  lastActivityAt: string | null
+}
+
 export type Ticket = {
   /** `owner/repo#12`, or a Jira key (`SHOP-41`): unique across epics. Name it with `labelOf`. */
   id: string
@@ -56,6 +89,8 @@ export type Ticket = {
   /** A live lane holds one of the epic's slots under the cap, whatever its state. */
   holdsLane: boolean
   question: Question | null
+  /** The agent in the ticket's workspace; null when none is open. */
+  agent: AgentNow | null
   /** The Jira status name (`In Progress`); absent for GitHub. */
   status?: string
 }
@@ -181,7 +216,7 @@ export const isRunEvent = (e: ActivityEvent | RunActivityEvent): e is RunActivit
 /** The one lane cap, shared by every epic and run: `inUse` counts their live lanes together. */
 export type Lanes = { inUse: number; cap: number }
 
-export type Model = { epics: Epic[]; runs: Run[]; lanes: Lanes; activity: (ActivityEvent | RunActivityEvent)[] }
+export type Model = { epics: Epic[]; runs: Run[]; workspaces: Workspace[]; workspacesError?: { lastReadAt: string | null } | null; lanes: Lanes; activity: (ActivityEvent | RunActivityEvent)[] }
 
 export type StartError = 'invalid_epic' | 'invalid_issue' | 'invalid_task' | 'already_running' | 'no_workspace' | 'launch_failed' | 'rate_limited' | 'not_found'
 
@@ -207,7 +242,7 @@ declare module 'orca' {
     'reply.send': { input: { ticketId?: string; runId?: string; laneId?: string; text: string }; output: { sent: true } | { sent: false; reason: string } }
     'session.open': {
       /** `run` opens the run's session; `lane` with `runId` and `laneId` opens one of its lanes. */
-      input: { kind: 'lane' | 'orchestrator' | 'run'; ticketId?: string; epicId?: string; runId?: string; laneId?: string }
+      input: { kind: 'lane' | 'orchestrator' | 'run' | 'workspace'; workspaceId?: string; ticketId?: string; epicId?: string; runId?: string; laneId?: string }
       output: { opened: true } | { opened: false; reason: string }
     }
     'settings.skill': { input: Record<string, never>; output: { skill: string | null } }

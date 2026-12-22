@@ -1,0 +1,44 @@
+{
+  "id": "local",
+  "ok": true,
+  "result": {
+    "worktrees": [
+      {
+        "worktreeId": "r1::/work/epic", "repoId": "r1", "path": "/work/epic", "displayName": "epic", "branch": "", "isArchived": false,
+        "parentWorktreeId": null, "worktreeInstanceId": "i-epic", "identity": { "key": "wt2:local:i-epic", "instanceId": "i-epic" },
+        "linkedIssue": 99, "linkedItems": [{ "provider": "github", "type": "issue", "number": 99, "title": "Handwritten epic" }], "linkedPR": null,
+        "lastActivityAt": 1796521100000, "lastOutputAt": 1796521100000,
+        "agents": [{ "paneKey": "t1:l1", "address": "term_epic", "state": "done", "agentType": "claude", "prompt": "You have 1 orchestration message.", "taskTitle": null, "conversationName": "Run the epic", "toolName": "Bash", "stateStartedAt": 1796521000000, "hasLivePty": true }]
+      },
+      {
+        "worktreeId": "r1::/work/lane-one", "repoId": "r1", "path": "/work/lane-one", "displayName": "lane-one", "branch": "refs/heads/wedgey/lane-one", "isArchived": false,
+        "parentWorktreeId": "r1::/work/epic", "worktreeInstanceId": "i-one", "identity": { "key": "wt2:local:i-one", "instanceId": "i-one" },
+        "linkedIssue": null, "linkedItems": [], "linkedPR": null,
+        "lastActivityAt": 1796521135000, "lastOutputAt": 1796521135000,
+        "agents": [{ "paneKey": "t2:l2", "address": "term_one", "state": "working", "agentType": "claude", "prompt": "You are working inside Orca, a multi-agent IDE.", "taskTitle": "PR #77 review: 12 fixes", "conversationName": "First ticket", "toolName": "Bash", "stateStartedAt": 1796521000000, "hasLivePty": true, "programStatus": { "state": "working", "message": "Running the e2e spec" } }]
+      },
+      {
+        "worktreeId": "r1::/work/side", "repoId": "r1", "path": "/work/side", "displayName": "side", "branch": "refs/heads/side", "isArchived": false,
+        "parentWorktreeId": "r1::/work/epic", "worktreeInstanceId": "i-side", "identity": { "key": "wt2:local:i-side", "instanceId": "i-side" },
+        "linkedIssue": null, "linkedItems": [],
+        "linkedPR": { "number": 78, "state": "merged", "title": "Close the gaps", "url": "https://github.com/acme/app/pull/78", "checksSummary": { "total": 4, "passed": 4, "failed": 0, "pending": 0 } },
+        "lastActivityAt": 1796521000000, "lastOutputAt": null, "agents": []
+      },
+      {
+        "worktreeId": "r1::/work/spur", "repoId": "r1", "path": "/work/spur", "displayName": "spur", "branch": "refs/heads/spur", "isArchived": false,
+        "parentWorktreeId": null, "worktreeInstanceId": "i-spur", "identity": { "key": "wt2:local:i-spur", "instanceId": "i-spur" },
+        "linkedIssue": null, "linkedItems": [], "linkedPR": null,
+        "lastActivityAt": 1796521135000, "lastOutputAt": 1796521135000,
+        "agents": [{ "paneKey": "t3:l3", "address": "term_spur", "state": "working", "agentType": "claude", "prompt": "Compare the two layouts", "taskTitle": null, "conversationName": null, "toolName": "Read", "stateStartedAt": 1796521000000, "hasLivePty": true }]
+      },
+      {
+        "worktreeId": "r2::/work/other", "repoId": "r2", "path": "/work/other", "displayName": "other", "branch": "refs/heads/fix/1-other-repo", "isArchived": false,
+        "parentWorktreeId": null, "worktreeInstanceId": "i-other", "identity": { "key": "wt2:local:i-other", "instanceId": "i-other" },
+        "linkedIssue": 1, "linkedItems": [], "linkedPR": null, "lastActivityAt": 1796521135000, "lastOutputAt": 1796521135000,
+        "agents": [{ "paneKey": "t4:l4", "address": "term_other", "state": "waiting", "agentType": "codex", "prompt": "Other repo", "stateStartedAt": 1796521000000, "hasLivePty": true }]
+      }
+    ],
+    "totalCount": 5,
+    "truncated": false
+  }
+}

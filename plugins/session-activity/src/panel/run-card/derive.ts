@@ -6,6 +6,8 @@ import { ago, profileLine } from '../shell-derive'
 
 export const title = (r: Run): string => (r.kind === 'issue' ? `#${r.number} ${r.title}` : r.title)
 /** A lane is named by what it does: "#1171 · API change". */
+/** The title of an open card, whose body writes the whole title. */
+export const openTitle = (r: Pick<Run, 'kind' | 'number'>): string => (r.kind === 'issue' ? `#${r.number}` : 'Task')
 export const laneName = (r: Pick<Run, 'kind' | 'number'>, l: Pick<RunLane, 'title'>): string => (r.kind === 'issue' ? `#${r.number} · ${l.title}` : l.title)
 export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 

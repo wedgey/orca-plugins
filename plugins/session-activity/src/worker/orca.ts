@@ -76,6 +76,8 @@ export type WorktreeLinks = {
   runs: string[]
   parent: string | null
   run: string | null
+  /** The Orca task that made it. */
+  task: string | null
   /** What an `identity:` workspace id names: the identity key, the instance id and the address. */
   identity: string | null
   instanceId: string | null
@@ -115,6 +117,7 @@ export async function readLinks(cli: Cli): Promise<WorktreeLinks[]> {
         runs: [...(runsOf.get(w.id) ?? [])],
         parent: w.lineage?.parentWorktreeId ?? w.parentWorktreeId ?? null,
         run: w.lineage?.orchestrationRunId ?? null,
+        task: w.lineage?.taskId ?? null,
         identity: w.identity?.key ?? null,
         instanceId: w.instanceId ?? w.identity?.instanceId ?? null,
         address: w.address?.worktree ?? null

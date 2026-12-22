@@ -8,6 +8,8 @@ export const tabAtom = atom<string>('tab', 'tickets', { persist: 'plugin' })
 /** An absent key means open for the first epic only. */
 export const openEpicsAtom = atom<Record<string, boolean>>('open-epics', {}, { persist: 'plugin' })
 export const openTicketsAtom = atom<Record<string, boolean>>('open-tickets', {}, { persist: 'plugin' })
+/** Whether an epic's merged and canceled tickets show; absent means folded, unless it has no others. */
+export const openClosedAtom = atom<Record<string, boolean>>('open-closed', {}, { persist: 'plugin' })
 /** An absent key means closed: a ticket's Details and a Lanes-tab row. */
 export const openDetailsAtom = atom<Record<string, boolean>>('open-details', {}, { persist: 'plugin' })
 export const openLanesAtom = atom<Record<string, boolean>>('open-lanes', {}, { persist: 'plugin' })

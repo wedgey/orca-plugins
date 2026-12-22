@@ -8,5 +8,6 @@ import { shell } from './scenarios/shell'
 import { startEpic } from './scenarios/start-epic'
 import { statusBar } from './scenarios/status-bar'
 import { ticketRow } from './scenarios/ticket-row'
+import { workScenarios } from './scenarios/work'
 
-export default defineCheck({ ...empty, ...epicEnd, ...jiraEpic, ...reply, ...runCard, ...shell, ...startEpic, ...statusBar, ...ticketRow })
+export default defineCheck({ ...empty, ...epicEnd, ...jiraEpic, ...reply, ...runCard, ...shell, ...startEpic, ...statusBar, ...ticketRow, ...workScenarios })

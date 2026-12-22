@@ -4,7 +4,7 @@ import type { Epic, Model, Run } from '../model/types'
 import * as f from './run-fixtures'
 import { activity, epicA } from './shell-fixtures'
 
-const model = (runs: Run[], epics: Epic[] = [], extra: Partial<Model> = {}): Model => ({ epics, runs, lanes: { inUse: 0, cap: 3 }, activity: [], ...extra })
+const model = (runs: Run[], epics: Epic[] = [], extra: Partial<Model> = {}): Model => ({ epics, runs, workspaces: [], lanes: { inUse: 0, cap: 3 }, activity: [], ...extra })
 const serve = (m: Model, plugin: Record<string, unknown> = {}): CheckScenario => ({ requests: { 'epics.get': m }, persisted: { plugin } })
 const steps = (r: Run) => ({ 'open-steps': { [r.id]: true } })
 const quiet = (e: Epic): Epic => ({ ...e, counts: { ...e.counts, needsYou: 0, failed: 0 }, tickets: e.tickets.filter((t) => t.state !== 'Needs you' && t.state !== 'Failed') })
@@ -43,7 +43,7 @@ const tiles: Record<string, CheckScenario> = {
   'runs-three-with-epic': serve(model([f.taskRun(), f.issueRun(), f.taskOther()], [epicA()])),
   'runs-folded-ask': serve(model([f.taskRun(), f.issueNeedsYou()], [quiet(epicA())])),
   // U9
-  'runs-split-lanes': serve(model([f.splitRun(), f.taskRun()], [quiet(epicA())], { ...both, lanes: { inUse: 3, cap: 3 } }), { tab: 'lanes' }),
+  'runs-split-lanes': serve(model([f.splitRun(), f.taskRun()], [quiet(epicA())], { ...both, workspaces: [], lanes: { inUse: 3, cap: 3 } }), { tab: 'lanes' }),
   'runs-split-lane-open': serve(model([f.splitRun(), f.taskRun()], [quiet(epicA())], { lanes: { inUse: 3, cap: 3 } }), { tab: 'lanes', 'open-lanes': { [`${f.splitRun().id}:task_ui`]: true } }),
   'run-split-no-epic': serve(model([f.splitRun()]))
 }

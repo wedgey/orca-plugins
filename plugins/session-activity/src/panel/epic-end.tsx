@@ -1,6 +1,6 @@
 import { Button, Callout, Link, Row, Stack, Text, plugin, set } from 'orca'
 import { labelOf } from '../model/label'
-import type { Epic } from '../model/types'
+import type { Epic, Model } from '../model/types'
 import { LaneLink } from './lane-link'
 import { ago, sourceName, trackerName } from './shell-derive'
 import { modelAtom } from './shell-state'
@@ -72,6 +72,17 @@ export function EpicEnd({ epic }: { epic: Epic }) {
     default:
       return null
   }
+}
+
+/** The focused workspace's runtime did not answer; an epic's or run's own read error says it already. */
+export function WorkReadError({ model, now }: { model: Model; now: number }) {
+  if (!model.workspacesError || [...model.epics, ...model.runs].some((x) => x.readError)) return null
+  const at = model.workspacesError.lastReadAt
+  return (
+    <Callout tone="warning" icon="warning" title={`Couldn't reach Orca.${at ? ` Showing data from ${ago(at, now)} ago.` : ''}`}>
+      <Button size="xs" variant="outline" onPress={() => void tryAgain()}>Try again</Button>
+    </Callout>
+  )
 }
 
 /** One warning above the rows when a read failed; rows keep their text and times. Age counts from the oldest last good read. */

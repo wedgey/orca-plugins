@@ -69,7 +69,7 @@ test('the header Start opens the form and hides while it is open; Cancel closes 
 })
 
 test('a first load shows the heading, the GitHub link and a spinner, no tabs', async () => {
-  const view = await mount(panel, { host: served({ epics: [loadingEpic()], runs: [], lanes: { inUse: 0, cap: 3 }, activity: [] }) })
+  const view = await mount(panel, { host: served({ epics: [loadingEpic()], runs: [], workspaces: [], lanes: { inUse: 0, cap: 3 }, activity: [] }) })
   assert.ok(view.find({ type: 'Heading', text: '#1103' }))
   assert.ok(view.find({ type: 'Spinner' }))
   assert.equal(view.find({ type: 'Tabs' }), null)
@@ -78,7 +78,7 @@ test('a first load shows the heading, the GitHub link and a spinner, no tabs', a
 })
 
 test('with nothing running the panel is the empty Activity view; the Start form hides the empty line', async () => {
-  const view = await mount(panel, { host: served({ epics: [], runs: [], lanes: { inUse: 0, cap: 3 }, activity: [] }) })
+  const view = await mount(panel, { host: served({ epics: [], runs: [], workspaces: [], lanes: { inUse: 0, cap: 3 }, activity: [] }) })
   assert.ok(view.find({ type: 'Heading', text: 'Activity' }))
   assert.ok(view.find({ type: 'Text', text: 'No activity yet. Press Start to run an epic, an issue or a task.' }))
   assert.equal(view.find({ type: 'Tabs' }), null)

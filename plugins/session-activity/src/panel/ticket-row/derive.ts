@@ -2,6 +2,7 @@
 import type { KeyValueItem, Tone } from 'orca'
 import type { Epic, PullRequest, Ticket } from '../../model/types'
 import { ago, numberOf, profileLine } from '../shell-derive'
+import { agentLine } from '../work/derive'
 
 /** "5 min ago", or "just now" under a minute. */
 const agoOf = (from: string | null, now: number): string | null => {
@@ -48,17 +49,26 @@ export function hiddenWhenOpen(t: Ticket, line: string | null): boolean {
   return line.split(' · ').every((part) => facts.has(part))
 }
 
-/** One line of state under the title, after the Jira status when there is one. Null draws no description. */
-export const foldedLine = (t: Ticket, now: number): string | null => [t.status, stateLine(t, now)].filter(Boolean).join(' · ') || null
+/** What the agent does now, for a line that must say so beside the ticket's own state. */
+const workingLine = (t: Ticket, now: number) => (t.agent?.state === 'Working' ? agentLine(t.agent, now, t.title) : null)
+
+/** The Jira status and the state in one line; an open row says the agent's work in its body. */
+export const openLine = (t: Ticket, now: number): string | null => [t.status, stateLine(t, now)].filter(Boolean).join(' · ') || null
+
+/** One line under a folded title: the agent's work, then the state. Null draws no description. */
+export const foldedLine = (t: Ticket, now: number): string | null => [workingLine(t, now), openLine(t, now)].filter(Boolean).join(' · ') || null
 
 function stateLine(t: Ticket, now: number): string | null {
   const pr = reviewPr(t)
   switch (t.state) {
+    case 'Unknown':
+      return 'its run is not read yet'
     case 'Queued':
       return 'starts when a lane is free'
     case 'Blocked':
       return `Blocked by ${t.blockers.map((b) => `#${numberOf(b)}`).join(', ')}`
     case 'Running':
+      if (t.agent?.state === 'Working') return t.retry.count > 0 ? retryText(t) : null
       if (t.retry.count > 0) return `${retryText(t)} · started ${agoOf(t.startedAt, now) ?? 'just now'}`
       return t.lastActivityAt ? `last activity ${agoOf(t.lastActivityAt, now)}` : null
     case 'Needs you':
@@ -67,6 +77,7 @@ function stateLine(t: Ticket, now: number): string | null {
       if (!pr) return null
       return pr.checks.failing > 0 || !pr.checks.running ? checksText(pr) : `${checksText(pr)} · review starts after checks`
     case 'In review':
+      if (!pr) return 'the lane finished · check its work'
       if (reviewState(t) === 'changes requested') return `Reviewer: ${changes(t)}`
       return ['Reviewer: reviewing', pr?.review].filter(Boolean).join(' · ')
     case 'Merge-ready':
@@ -93,6 +104,7 @@ function laneValue(t: Ticket): string | null {
     case 'Needs you':
       return 'Needs you · keeps its lane while it waits'
     case 'In review':
+      if (!reviewPr(t)) return 'Finished'
       return t.verdict?.state === 'changes requested' && t.verdict.findings
         ? `Running · fixing ${t.verdict.findings} review comment${t.verdict.findings === 1 ? '' : 's'}`
         : 'Waiting for the reviewer'
@@ -108,7 +120,7 @@ function laneValue(t: Ticket): string | null {
 function reviewerValue(t: Ticket): string | null {
   const state = reviewState(t)
   if (state) return { reviewing: 'reviewing', approved: 'Approved', 'changes requested': changes(t) }[state]
-  return t.state === 'PR open' ? 'starts after checks' : t.state === 'In review' ? 'reviewing' : null
+  return t.state === 'PR open' ? 'starts after checks' : t.state === 'In review' && reviewPr(t) ? 'reviewing' : null
 }
 
 /** The KeyValue rows in the board's order: Lane profile first, Branch last. */

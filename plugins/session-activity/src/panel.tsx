@@ -6,8 +6,8 @@ import { Shell } from './panel/shell'
 import { modelAtom } from './panel/shell-state'
 import { setupStartEpic } from './panel/start-epic/state'
 
-/** A model saved before runs existed has no `runs`; every reader below takes it as none. */
-const withRuns = (m: Model): Model => (m.runs ? m : { ...m, runs: [] })
+/** A model saved by an older worker has no `runs` or `workspaces`; every reader below takes them as none. */
+const withRuns = (m: Model): Model => (m.runs && m.workspaces ? m : { ...m, runs: m.runs ?? [], workspaces: m.workspaces ?? [] })
 
 export function setup(ctx: PanelContext): void {
   setupStartEpic(ctx)
@@ -16,7 +16,7 @@ export function setup(ctx: PanelContext): void {
   plugin.request('epics.get', {}).then(
     (model) => { if (!ctx.signal.aborted) show(model) },
     // shortcut: a failed first read shows no epics; the read-error states are #17's.
-    () => ctx.signal.aborted || set(modelAtom, { epics: [], runs: [], lanes: { inUse: 0, cap: 3 }, activity: [] })
+    () => ctx.signal.aborted || set(modelAtom, { epics: [], runs: [], workspaces: [], lanes: { inUse: 0, cap: 3 }, activity: [] })
   )
 }
 

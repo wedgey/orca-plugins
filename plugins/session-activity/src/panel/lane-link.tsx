@@ -23,7 +23,7 @@ async function open(key: string, input: Open, failed: string) {
 
 /** A Link that opens a session, and the reason in warning text when the worker can't open it. */
 export function SessionLink({ input, place, label }: { input: Open; place: string; label: string }) {
-  const key = `${place}:${input.ticketId ?? input.runId}:${input.laneId ?? ''}`
+  const key = `${place}:${input.ticketId ?? input.runId ?? input.workspaceId ?? input.epicId}:${input.laneId ?? ''}`
   const error = read(laneErrorAtom)[key]
   const failed = `Couldn't open the ${input.kind === 'lane' ? 'lane ' : ''}session.`
   return (

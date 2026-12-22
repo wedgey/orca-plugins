@@ -26,6 +26,7 @@ export function ticket(epicNumber: number, number: number, title: string, state:
     hasSession: live,
     holdsLane: live,
     question: null,
+    agent: null,
     ...extra
   }
 }
@@ -85,7 +86,7 @@ export const activity = (): ActivityEvent[] => [
 
 /** Newest start first, as the worker lists them; the shell reorders. */
 /** The shared cap as the worker counts it: every epic's live lanes against one cap. */
-const modelOf = (epics: Model['epics']): Model => ({ epics, runs: [], lanes: { inUse: epics.reduce((n, e) => n + e.counts.activeLanes, 0), cap: 3 }, activity: activity() })
+const modelOf = (epics: Model['epics']): Model => ({ epics, runs: [], workspaces: [], lanes: { inUse: epics.reduce((n, e) => n + e.counts.activeLanes, 0), cap: 3 }, activity: activity() })
 export const twoEpics = (): Model => modelOf([epicB(), epicA()])
 export const oneEpic = (): Model => modelOf([epicA()])
 

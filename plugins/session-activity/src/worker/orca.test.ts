@@ -142,7 +142,7 @@ test('readLinks: the GitHub issues each live worktree links, from either link fi
       { path: '/w/f', projectId: 'github:acme/shop', linkedIssue: null, linkedWorkItem: { provider: 'jira', type: 'issue', number: 0, url: 'https://example.atlassian.net/browse/SHOP-50' } }
     ] } }
   })
-  const none = { id: null, runs: [], parent: null, run: null, identity: null, instanceId: null, address: null }
+  const none = { id: null, runs: [], parent: null, run: null, task: null, identity: null, instanceId: null, address: null }
   assert.deepEqual(await readLinks(cli), [
     { ...none, path: '/w/a', projectId: 'github:acme/app', issues: [832], jira: [] },
     { ...none, path: '/w/b', projectId: null, issues: [7], jira: [] },
@@ -168,11 +168,11 @@ test('readLinks: a linking worktree lists the runs of the worktrees made from it
   })
   const lanes = { projectId: 'github:acme/shop', issues: [], jira: [], runs: [], parent, identity: null, instanceId: null, address: null }
   assert.deepEqual(await readLinks(cli), [
-    { id: parent, path: '/w/shop', projectId: 'github:acme/shop', issues: [], jira: [{ key: 'SHOP-40', url: 'https://example.atlassian.net/browse/SHOP-40' }], runs: ['run_1', 'run_0'], parent: null, run: null,
+    { id: parent, path: '/w/shop', projectId: 'github:acme/shop', issues: [], jira: [{ key: 'SHOP-40', url: 'https://example.atlassian.net/browse/SHOP-40' }], runs: ['run_1', 'run_0'], parent: null, run: null, task: null,
       identity: 'wt2:local:inst_1', instanceId: 'inst_1', address: 'identity:wt2:local:inst_1' },
-    { ...lanes, id: 'repo1::/w/shop-1', path: '/w/shop-1', run: 'run_1' },
-    { ...lanes, id: 'repo1::/w/shop-2', path: '/w/shop-2', run: 'run_0' },
-    { ...lanes, id: 'repo1::/w/other', path: '/w/other', projectId: null, run: null }
+    { ...lanes, id: 'repo1::/w/shop-1', path: '/w/shop-1', run: 'run_1', task: 'task_1' },
+    { ...lanes, id: 'repo1::/w/shop-2', path: '/w/shop-2', run: 'run_0', task: 'task_2' },
+    { ...lanes, id: 'repo1::/w/other', path: '/w/other', projectId: null, run: null, task: null }
   ])
 })
 

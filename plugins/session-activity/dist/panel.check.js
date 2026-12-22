@@ -41,6 +41,7 @@ function ticket(epicNumber, number, title, state, extra = {}) {
     hasSession: live,
     holdsLane: live,
     question: null,
+    agent: null,
     ...extra
   };
 }
@@ -88,7 +89,7 @@ var activity = () => [
   act("Lane started", id(1103), id(1105), 118),
   act("Epic started", id(1103), null, 120)
 ];
-var modelOf = (epics) => ({ epics, runs: [], lanes: { inUse: epics.reduce((n, e) => n + e.counts.activeLanes, 0), cap: 3 }, activity: activity() });
+var modelOf = (epics) => ({ epics, runs: [], workspaces: [], lanes: { inUse: epics.reduce((n, e) => n + e.counts.activeLanes, 0), cap: 3 }, activity: activity() });
 var twoEpics = () => modelOf([epicB(), epicA()]);
 var oneEpic = () => modelOf([epicA()]);
 var linkedEpic = () => modelOf([
@@ -139,8 +140,8 @@ function epicWith(number, total, merged2, states = [], extra = {}) {
   );
   return epic(number, TITLES[number] ?? `Epic ${number}`, tickets2, { counts: countEpic(tickets2, 3), ...extra });
 }
-var one = (e) => ({ epics: [e], runs: [], lanes: { inUse: 0, cap: 3 }, activity: [] });
-var two = (a, b) => ({ epics: [a, b], runs: [], lanes: { inUse: 0, cap: 3 }, activity: [] });
+var one = (e) => ({ epics: [e], runs: [], workspaces: [], lanes: { inUse: 0, cap: 3 }, activity: [] });
+var two = (a, b) => ({ epics: [a, b], runs: [], workspaces: [], lanes: { inUse: 0, cap: 3 }, activity: [] });
 var serve = (m) => ({ requests: { "epics.get": m } });
 var statusBar = {
   "status-single-accent": serve(one(epicWith(1103, 9, 1, ["Running"]))),
@@ -152,7 +153,7 @@ var statusBar = {
   "status-two-failed": serve(two(epicWith(1103, 9, 1, ["Failed"]), epicWith(1140, 3, 0, ["Running"]))),
   "status-two-accent": serve(two(epicWith(1103, 9, 1, ["Running"]), epicWith(1140, 3, 1, ["Running"]))),
   "status-two-done": serve(two(epicWith(1103, 9, 9, [], { end: "done" }), epicWith(1140, 3, 3, [], { end: "done" }))),
-  "status-no-epic": serve({ epics: [], runs: [], lanes: { inUse: 0, cap: 3 }, activity: [] }),
+  "status-no-epic": serve({ epics: [], runs: [], workspaces: [], lanes: { inUse: 0, cap: 3 }, activity: [] }),
   "notification-needs-you": serve(one(epicWith(1103, 9, 1, ["Needs you"]))),
   "notification-failed": serve(one(epicWith(1103, 9, 1, ["Failed"]))),
   "notification-epic-done": serve(one(epicWith(1103, 9, 9, [], { end: "done" })))
@@ -161,7 +162,7 @@ var statusBar = {
 // src/scenarios/epic-end.ts
 var id2 = (n) => `wedgey/orca-plugins#${n}`;
 var pr = (n) => `https://github.com/wedgey/orca-plugins/pull/${n}`;
-var serve2 = (...epics) => ({ requests: { "epics.get": { epics, runs: [], lanes: { inUse: 0, cap: 3 }, activity: [] } } });
+var serve2 = (...epics) => ({ requests: { "epics.get": { epics, runs: [], workspaces: [], lanes: { inUse: 0, cap: 3 }, activity: [] } } });
 var open = (epicId) => ({ plugin: { "open-epics": { [epicId]: true } } });
 var patch = (e, number, extra) => ({ ...e, tickets: e.tickets.map((t) => t.number === number ? { ...t, ...extra } : t) });
 var allMerged = () => epicWith(1103, 9, 9, [], { end: "done" });
@@ -188,7 +189,7 @@ var epicEnd = {
 };
 
 // src/scenarios/empty.ts
-var empty = { empty: {}, "empty-activity": { requests: { "epics.get": { epics: [], runs: [], lanes: { inUse: 0, cap: 3 }, activity: [] } } } };
+var empty = { empty: {}, "empty-activity": { requests: { "epics.get": { epics: [], runs: [], workspaces: [], lanes: { inUse: 0, cap: 3 }, activity: [] } } } };
 
 // src/scenarios/jira.ts
 var site = "https://example.atlassian.net/browse";
@@ -208,6 +209,7 @@ var act2 = (type, ticketId, m, detail) => ({ type, epicId: "SHOP-40", ticketId, 
 var model = () => ({
   epics: [epic(40, "Checkout rework", tickets, { id: "SHOP-40", url: `${site}/SHOP-40`, source: { kind: "jira" }, counts: countEpic(tickets, 3) })],
   runs: [],
+  workspaces: [],
   lanes: { inUse: 1, cap: 3 },
   activity: [
     act2("PR opened", "SHOP-41", 12, { pr: { number: 71, url: "https://github.com/acme/shop/pull/71" } }),
@@ -262,7 +264,7 @@ var EPIC_SIZE = 9;
 var unseen = (n) => Array.from({ length: Math.max(0, EPIC_SIZE - n) }, () => ({ state: "Queued", holdsLane: false }));
 var epicWith2 = (tickets2) => epic(1103, "Order history: list and detail", tickets2, { counts: countEpic([...tickets2, ...unseen(tickets2.length)], 3) });
 var serve4 = (tickets2, open5) => ({
-  requests: { "epics.get": { epics: [epicWith2(tickets2)], runs: [], lanes: { inUse: 0, cap: 3 }, activity: [] } },
+  requests: { "epics.get": { epics: [epicWith2(tickets2)], runs: [], workspaces: [], lanes: { inUse: 0, cap: 3 }, activity: [] } },
   persisted: { plugin: { "open-tickets": Object.fromEntries(tickets2.map((t) => [t.id, open5])) } }
 });
 var endToEnd = row(1113, "End-to-end spec", "Blocked", { profile: null, blockers: [idOf(1107), idOf(1108)] });
@@ -287,7 +289,7 @@ var rec = (t, status, text) => ({
   [t.id]: { status, text, at: Date.now(), askedAt: t.question?.askedAt ?? "" }
 });
 var serve5 = (t, status, text = "") => ({
-  requests: { "epics.get": { epics: [epicWith2([t])], runs: [], lanes: { inUse: 0, cap: 3 }, activity: [] } },
+  requests: { "epics.get": { epics: [epicWith2([t])], runs: [], workspaces: [], lanes: { inUse: 0, cap: 3 }, activity: [] } },
   ...open3(t, status ? rec(t, status, text) : {})
 });
 var sentTicket = () => {
@@ -301,7 +303,7 @@ var other = () => {
   const a = epic(1103, "Order history: list and detail", [mine, failed], { counts: countEpic([mine, failed], 3) });
   const b = epic(1140, "Cart undo changes", [theirs], { startedAt: epicB().startedAt, counts: countEpic([theirs], 3) });
   return {
-    requests: { "epics.get": { epics: [b, a], runs: [], lanes: { inUse: 0, cap: 3 }, activity: [] } },
+    requests: { "epics.get": { epics: [b, a], runs: [], workspaces: [], lanes: { inUse: 0, cap: 3 }, activity: [] } },
     persisted: { plugin: { "open-epics": { [a.id]: true, [b.id]: true }, "open-tickets": { [theirs.id]: true } } }
   };
 };
@@ -431,7 +433,7 @@ var runActivity = () => [
 ];
 
 // src/scenarios/run-card.ts
-var model2 = (runs, epics = [], extra = {}) => ({ epics, runs, lanes: { inUse: 0, cap: 3 }, activity: [], ...extra });
+var model2 = (runs, epics = [], extra = {}) => ({ epics, runs, workspaces: [], lanes: { inUse: 0, cap: 3 }, activity: [], ...extra });
 var serve6 = (m, plugin = {}) => ({ requests: { "epics.get": m }, persisted: { plugin } });
 var steps = (r) => ({ "open-steps": { [r.id]: true } });
 var quiet = (e) => ({ ...e, counts: { ...e.counts, needsYou: 0, failed: 0 }, tickets: e.tickets.filter((t) => t.state !== "Needs you" && t.state !== "Failed") });
@@ -469,7 +471,7 @@ var tiles = {
   "runs-three-with-epic": serve6(model2([taskRun(), issueRun(), taskOther()], [epicA()])),
   "runs-folded-ask": serve6(model2([taskRun(), issueNeedsYou()], [quiet(epicA())])),
   // U9
-  "runs-split-lanes": serve6(model2([splitRun(), taskRun()], [quiet(epicA())], { ...both, lanes: { inUse: 3, cap: 3 } }), { tab: "lanes" }),
+  "runs-split-lanes": serve6(model2([splitRun(), taskRun()], [quiet(epicA())], { ...both, workspaces: [], lanes: { inUse: 3, cap: 3 } }), { tab: "lanes" }),
   "runs-split-lane-open": serve6(model2([splitRun(), taskRun()], [quiet(epicA())], { lanes: { inUse: 3, cap: 3 } }), { tab: "lanes", "open-lanes": { [`${splitRun().id}:task_ui`]: true } }),
   "run-split-no-epic": serve6(model2([splitRun()]))
 };
@@ -806,7 +808,7 @@ var shell = {
   "shell-second-epic-open": { ...serve7(twoEpics()), persisted: { plugin: { "open-epics": { "wedgey/orca-plugins#1103": false, "wedgey/orca-plugins#1140": true } } } },
   // shortcut: a check frame has no act, so keyboard focus is not drawn; the ring is host-drawn on the same frame, shot on the Mac.
   "shell-focus-epic-row": { ...serve7(twoEpics()), persisted: { plugin: { "open-epics": { "wedgey/orca-plugins#1103": false, "wedgey/orca-plugins#1140": true } } } },
-  "shell-first-load": serve7({ epics: [loadingEpic()], runs: [], lanes: { inUse: 0, cap: 3 }, activity: [] }),
+  "shell-first-load": serve7({ epics: [loadingEpic()], runs: [], workspaces: [], lanes: { inUse: 0, cap: 3 }, activity: [] }),
   "shell-one-epic": serve7(oneEpic()),
   // A workspace links the epic and no Orca run exists: GitHub states only, no session links.
   "shell-linked-epic": serve7(linkedEpic()),
@@ -830,7 +832,7 @@ var repo2 = "wedgey/orca-plugins";
 var E = (n, title, ticketCount) => ({ id: `${repo2}#${n}`, title, ticketCount });
 var open4 = (epics = [E(1150, "Coupon codes", 9), E(1151, "Gift cards", 4)], running = []) => ({ epics, running, repo: repo2 });
 var form = (patch2) => ({ plugin: { "start-form": { open: true, epicId: "", notes: "", phase: "idle", error: "", ...patch2 } } });
-var empty2 = { "epics.get": { epics: [], runs: [], lanes: { inUse: 0, cap: 3 }, activity: [] } };
+var empty2 = { "epics.get": { epics: [], runs: [], workspaces: [], lanes: { inUse: 0, cap: 3 }, activity: [] } };
 var withEpics = { "epics.get": twoEpics() };
 var skill = { "settings.skill": { skill: "run-epic" } };
 var issues = () => ({ issues: [{ id: `${repo2}#1171`, title: "Coupon total rounds down at checkout" }, { id: `${repo2}#1172`, title: "Footer links open in the same tab" }], running: [], repo: repo2 });
@@ -868,8 +870,68 @@ var startEpic = {
   // The palette toast points at the panel with no epic: that frame is `empty-activity`. The toast itself is a Mac step.
 };
 
+// src/scenarios/work.ts
+var agent = (state, extra = {}) => ({ state, agent: "claude", title: null, step: null, message: null, since: minsAgo2(4), ...extra });
+var work = (extra = {}) => ({
+  id: "|repo::/work/checkout-copy",
+  title: "Compare two checkout layouts",
+  name: "checkout-copy",
+  branch: "wedgey/checkout-copy",
+  focused: true,
+  shownIn: null,
+  issue: null,
+  pr: null,
+  agent: agent("Working", { title: "Compare two checkout layouts", step: "Reading the cart tests" }),
+  agents: 1,
+  lastActivityAt: minsAgo2(0),
+  ...extra
+});
+var child = (name, extra) => work({ id: `|repo::/work/${name}`, name, branch: `wedgey/${name}`, focused: false, ...extra });
+var workModel = (workspaces, extra = {}) => ({ epics: [], runs: [], workspaces, lanes: { inUse: 0, cap: 3 }, activity: [], ...extra });
+var epicAtWork = () => {
+  const reviewing = agent("Working", { title: "PR #1176 review: 12 fixes", step: "Running the e2e spec" });
+  const e = epic(1103, "Order history: list and detail", [
+    ticket(1103, 1104, "Order list", "Merged"),
+    ticket(1103, 1105, "Order details with every line item and its refunds", "PR open", { prs: [{ ...pr3(1176, "Open"), checks: { done: 2, total: 4, failing: 2, running: false } }], agent: reviewing }),
+    ticket(1103, 1106, "Terms page", "In review", { holdsLane: false }),
+    ticket(1103, 1107, "Reorder button", "Queued")
+  ]);
+  return workModel(
+    [
+      child("order-history", { focused: true, shownIn: e.id, agent: agent("Idle", { since: minsAgo2(12) }) }),
+      child("order-1105", { shownIn: e.tickets[1].id, agent: reviewing }),
+      child("fix-flaky-cart", { title: "Fix the flaky cart test", agent: agent("Working", { title: "Fix the flaky cart test", step: "Bash" }) }),
+      child("gate-1174", { title: "Close the content gaps", agent: null, pr: pr3(1174, "Merged") })
+    ],
+    { epics: [e], lanes: { inUse: 1, cap: 3 } }
+  );
+};
+var unread = () => {
+  const e = epic(1103, "Order history: list and detail", [ticket(1103, 1104, "Order list", "Merged"), ticket(1103, 1105, "Order details with every line item and its refunds", "Unknown"), ticket(1103, 1106, "Terms page", "Unknown")], {
+    readError: { source: "orca", message: "orca timed out" }
+  });
+  return workModel([], { epics: [e] });
+};
+var asking2 = () => {
+  const m = epicAtWork();
+  return { ...m, workspaces: m.workspaces.map((w, i) => i ? w : { ...w, agent: agent("Needs you", { message: "Merge #1105 now?" }) }) };
+};
+var tiles2 = {
+  "work-no-ticket": workModel([work()]),
+  "work-needs-you": workModel([work({ agent: agent("Needs you", { message: "Keep the old layout behind a flag?" }) })]),
+  "work-linked-issue": workModel([work({ issue: { label: "SHOP-41", title: "Coupon total rounds down", url: "https://example.atlassian.net/browse/SHOP-41" }, title: "Coupon total rounds down", pr: pr3(1180, "Draft") })]),
+  "work-children": workModel([work(), child("fix-flaky-cart", { title: "Fix the flaky cart test" }), child("gate-1174", { title: "Close the content gaps", agent: null, pr: pr3(1174, "Merged") })]),
+  "work-epic": epicAtWork(),
+  "work-run-unread": unread(),
+  "work-unreachable": workModel([], { workspacesError: { lastReadAt: null } }),
+  "work-orchestrator-asks": asking2()
+};
+var workScenarios = Object.fromEntries(
+  Object.entries(tiles2).flatMap(([name, m]) => [name, `${name}-narrow`].map((n) => [n, { requests: { "epics.get": m } }]))
+);
+
 // src/panel.check.ts
-var panel_check_default = defineCheck({ ...empty, ...epicEnd, ...jiraEpic, ...reply, ...runCard, ...shell, ...startEpic, ...statusBar, ...ticketRow });
+var panel_check_default = defineCheck({ ...empty, ...epicEnd, ...jiraEpic, ...reply, ...runCard, ...shell, ...startEpic, ...statusBar, ...ticketRow, ...workScenarios });
 export {
   panel_check_default as default
 };

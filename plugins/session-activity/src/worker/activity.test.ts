@@ -7,7 +7,7 @@ const AT = '2026-12-06T02:00:00.000Z'
 const tk = (over: Partial<Ticket> = {}): Ticket => ({
   id: 'acme/app#1', number: 1, title: 'One', url: '', state: 'Queued', profile: null, planned: false,
   retry: { count: 0, max: 1, firstProfile: null, firstError: null }, prs: [], verdict: null, blockers: [], branch: null,
-  startedAt: null, lastActivityAt: null, error: null, hasSession: false, holdsLane: false, question: null, ...over
+  startedAt: null, lastActivityAt: null, error: null, hasSession: false, holdsLane: false, question: null, agent: null, ...over
 })
 const epic = (...tickets: Ticket[]): Epic => ({
   id: 'acme/app#9', title: 'Epic', url: '', source: { kind: 'github' },
