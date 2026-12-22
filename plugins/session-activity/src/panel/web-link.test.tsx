@@ -25,3 +25,16 @@ test('a link Orca did not open becomes a plain link and says so', async () => {
     await view.unmount()
   }
 })
+
+test('presses while a link is on its way open one tab', async () => {
+  let calls = 0
+  let done = (_: unknown) => {}
+  const view = await boot(() => (calls++, new Promise((r) => (done = r))))
+  void view.press({ type: 'Link', text: 'SHOP-41' })
+  void view.press({ type: 'Link', text: 'SHOP-41' })
+  await new Promise((r) => setTimeout(r, 20))
+  assert.equal(calls, 1)
+  done({ opened: true })
+  await new Promise((r) => setTimeout(r, 20))
+  await view.unmount()
+})

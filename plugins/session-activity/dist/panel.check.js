@@ -938,6 +938,8 @@ var tiles2 = {
   "work-linked-issue": workModel([work({ issue: { label: "SHOP-41", title: "Coupon total rounds down", url: "https://example.atlassian.net/browse/SHOP-41" }, title: "Coupon total rounds down", pr: pr3(1180, "Draft") })]),
   "work-children": workModel([work(), child("fix-flaky-cart", { title: "Fix the flaky cart test" }), child("gate-1174", { title: "Close the content gaps", agent: null, pr: pr3(1174, "Merged") })]),
   "work-todo": workModel([work({ steps: todo() })]),
+  "work-todo-ask": workModel([work({ todo: "ask" })]),
+  "work-todo-asked": workModel([work({ todo: "asked" })]),
   "work-epic": epicAtWork(),
   "work-run-unread": unread(),
   "work-unreachable": workModel([], { workspacesError: { lastReadAt: null } }),

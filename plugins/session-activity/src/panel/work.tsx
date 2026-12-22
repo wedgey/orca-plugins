@@ -20,27 +20,28 @@ function LinksRow({ w }: { w: Workspace }) {
   )
 }
 
-/** What became of the last "Ask for a to-do list", by workspace id: null once it was sent, else why not. Not persisted. */
-const askedAtom = atom<Record<string, string | null>>({})
-const setAsked = (id: string, reason: string | null) => update(askedAtom, (m) => ({ ...m, [id]: reason }))
+/** Why the last "Ask for a to-do list" was not sent, by workspace id. Not persisted. */
+const notSentAtom = atom<Record<string, string | null>>({})
+const setNotSent = (id: string, reason: string | null) => update(notSentAtom, (m) => ({ ...m, [id]: reason }))
 const ask = (id: string) =>
   plugin.request('steps.ask', { workspaceId: id }).then(
-    (answer) => setAsked(id, answer.sent ? null : answer.reason),
-    (e: unknown) => setAsked(id, e instanceof Error ? e.message : String(e))
+    (answer) => setNotSent(id, answer.sent ? null : answer.reason),
+    (e: unknown) => setNotSent(id, e instanceof Error ? e.message : String(e))
   )
 
 /** The session's to-do list, or the way to ask it for one. */
 function TodoList({ w, now }: { w: Workspace; now: number }) {
   if (!w.agent) return null
   if (!w.steps) {
-    const asked = read(askedAtom)[w.id]
     // A session that waits on a prompt would take the message as its answer.
-    if (w.agent.state === 'Needs you') return null
+    if (!w.todo || w.agent.state === 'Needs you') return null
+    const asked = w.todo === 'asked'
+    const notSent = read(notSentAtom)[w.id]
     return (
       <>
-        {asked === null && <Text muted size="xs">Asked for a to-do list. It shows here once the session writes it.</Text>}
-        <Row><Link onPress={() => void ask(w.id)}>{asked === null ? 'Ask again' : 'Ask for a to-do list'}</Link></Row>
-        {asked && <Text size="xs" tone="warning">{`Not sent. ${asked}`}</Text>}
+        {asked && <Text muted size="xs">Asked for a to-do list. It shows here once the session writes it.</Text>}
+        <Row><Link onPress={() => void ask(w.id)}>{asked ? 'Ask again' : 'Ask for a to-do list'}</Link></Row>
+        {notSent && <Text size="xs" tone="warning">{`Not sent. ${notSent}`}</Text>}
       </>
     )
   }

@@ -117,19 +117,20 @@ test("a session's own to-do list shows its count and the step it is on, and open
   await view.unmount()
 })
 
-test('a session with no list can be asked for one, but not while it waits for you', async () => {
+test('a session with no list can be asked for one, but not while it waits for you or when the worker says it has a run', async () => {
   const asked: unknown[] = []
-  let answer: unknown = { sent: false, reason: 'The session waits for you. Answer it first.' }
-  const view = await mount(panel, { host: mockHost({ requests: { 'epics.get': workModel([work()]), 'steps.ask': (i: unknown) => (asked.push(i), answer) } as never }) })
+  const view = await mount(panel, { host: mockHost({ requests: { 'epics.get': workModel([work({ todo: 'ask' })]), 'steps.ask': (i: unknown) => (asked.push(i), { sent: false, reason: 'The session waits for you. Answer it first.' }) } as never }) })
   await view.press({ type: 'Link', text: 'Ask for a to-do list' })
+  assert.deepEqual(asked, [{ workspaceId: work().id }])
   assert.ok(view.find({ type: 'Text', text: 'Not sent. The session waits for you. Answer it first.' }))
-  answer = { sent: true }
-  await view.press({ type: 'Link', text: 'Ask for a to-do list' })
-  assert.deepEqual(asked, [{ workspaceId: work().id }, { workspaceId: work().id }])
-  assert.ok(view.find({ type: 'Text', text: /^Asked for a to-do list/ }))
-  assert.ok(view.find({ type: 'Link', text: 'Ask again' }))
   await view.unmount()
-  const waits = await boot(workModel([work({ agent: agent('Needs you') })]))
-  assert.equal(waits.find({ type: 'Link', text: /to-do list/ }), null)
-  await waits.unmount()
+  const sent = await boot(workModel([work({ todo: 'asked' })]))
+  assert.ok(sent.find({ type: 'Text', text: /^Asked for a to-do list/ }))
+  assert.ok(sent.find({ type: 'Link', text: 'Ask again' }))
+  await sent.unmount()
+  for (const w of [work(), work({ todo: 'ask', agent: agent('Needs you') })]) {
+    const none = await boot(workModel([w]))
+    assert.equal(none.find({ type: 'Link', text: /to-do list/ }), null)
+    await none.unmount()
+  }
 })

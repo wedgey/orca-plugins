@@ -300,10 +300,14 @@ function runEventLine(ev) {
 import { Link as Link3, Text as Text3, atom as atom4, plugin as plugin3, read as read3, update as update3 } from "orca";
 import { Fragment, jsx as jsx3, jsxs as jsxs3 } from "orca/jsx-runtime";
 var failedAtom = atom4({});
-var open2 = (url) => plugin3.request("link.open", { url }).then(
-  (answer) => answer.opened,
-  () => false
-).then((opened) => void (opened || update3(failedAtom, (m) => ({ ...m, [url]: true }))));
+var pending = /* @__PURE__ */ new Set();
+async function open2(url) {
+  if (pending.has(url)) return;
+  pending.add(url);
+  const opened = await plugin3.request("link.open", { url }).then((answer) => answer.opened, () => false);
+  pending.delete(url);
+  if (!opened) update3(failedAtom, (m) => ({ ...m, [url]: true }));
+}
 function WebLink({ href, children }) {
   if (!read3(failedAtom)[href]) return /* @__PURE__ */ jsx3(Link3, { onPress: () => void open2(href), children });
   return /* @__PURE__ */ jsxs3(Fragment, { children: [
@@ -912,21 +916,22 @@ function LinksRow({ w }) {
     w.pr && /* @__PURE__ */ jsx8(PrParts, { pr: w.pr })
   ] });
 }
-var askedAtom = atom6({});
-var setAsked = (id, reason) => update5(askedAtom, (m) => ({ ...m, [id]: reason }));
+var notSentAtom = atom6({});
+var setNotSent = (id, reason) => update5(notSentAtom, (m) => ({ ...m, [id]: reason }));
 var ask = (id) => plugin6.request("steps.ask", { workspaceId: id }).then(
-  (answer) => setAsked(id, answer.sent ? null : answer.reason),
-  (e) => setAsked(id, e instanceof Error ? e.message : String(e))
+  (answer) => setNotSent(id, answer.sent ? null : answer.reason),
+  (e) => setNotSent(id, e instanceof Error ? e.message : String(e))
 );
 function TodoList({ w, now }) {
   if (!w.agent) return null;
   if (!w.steps) {
-    const asked = read5(askedAtom)[w.id];
-    if (w.agent.state === "Needs you") return null;
+    if (!w.todo || w.agent.state === "Needs you") return null;
+    const asked = w.todo === "asked";
+    const notSent = read5(notSentAtom)[w.id];
     return /* @__PURE__ */ jsxs7(Fragment3, { children: [
-      asked === null && /* @__PURE__ */ jsx8(Text8, { muted: true, size: "xs", children: "Asked for a to-do list. It shows here once the session writes it." }),
-      /* @__PURE__ */ jsx8(Row5, { children: /* @__PURE__ */ jsx8(Link4, { onPress: () => void ask(w.id), children: asked === null ? "Ask again" : "Ask for a to-do list" }) }),
-      asked && /* @__PURE__ */ jsx8(Text8, { size: "xs", tone: "warning", children: `Not sent. ${asked}` })
+      asked && /* @__PURE__ */ jsx8(Text8, { muted: true, size: "xs", children: "Asked for a to-do list. It shows here once the session writes it." }),
+      /* @__PURE__ */ jsx8(Row5, { children: /* @__PURE__ */ jsx8(Link4, { onPress: () => void ask(w.id), children: asked ? "Ask again" : "Ask for a to-do list" }) }),
+      notSent && /* @__PURE__ */ jsx8(Text8, { size: "xs", tone: "warning", children: `Not sent. ${notSent}` })
     ] });
   }
   const open3 = read5(openStepsAtom)[w.id] ?? false;

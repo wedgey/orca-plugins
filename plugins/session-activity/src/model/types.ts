@@ -63,6 +63,8 @@ export type Workspace = {
   lastActivityAt: string | null
   /** The session's own to-do list: the tasks of an Orca run it made that names no epic, issue or task. Absent without one. */
   steps?: Step[]
+  /** The session keeps no list and coordinates no run the panel shows, so it can be asked for one; `asked` once it was. */
+  todo?: 'ask' | 'asked'
 }
 
 /** A child of a ticket: a GitHub sub-issue or a Jira subtask. The ticket's lane does it, so it has a step's states and no lane of its own. */

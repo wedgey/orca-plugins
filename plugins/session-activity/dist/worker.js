@@ -1368,6 +1368,7 @@ var POLL_MS = 3e4;
 var GITHUB_MS = 3e4;
 var MAX_POLL_MS = 48e4;
 var READ_MS = 15e3;
+var LINK_MS = 1e4;
 var JIRA_MS = 4e4;
 var BACKOFF_MS = 6e4;
 var MAX_BACKOFF_MS = 3e5;
@@ -1482,14 +1483,14 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
   const checking = /* @__PURE__ */ new Map();
   const repoReads = /* @__PURE__ */ new Map();
   async function repoRead(env, key, path) {
-    let asked = repoReads.get(key);
-    const out = !!asked;
-    if (!asked) {
-      asked = viaEnv(env, tmFor(env).repoOf(path)).then((repo) => (repo && repoAt.set(key, repo), repo), () => null).finally(() => repoReads.delete(key));
-      repoReads.set(key, asked);
+    let asked2 = repoReads.get(key);
+    const out = !!asked2;
+    if (!asked2) {
+      asked2 = viaEnv(env, tmFor(env).repoOf(path)).then((repo) => (repo && repoAt.set(key, repo), repo), () => null).finally(() => repoReads.delete(key));
+      repoReads.set(key, asked2);
     }
-    if (!env || await settles(asked, out ? 0 : budget())) return asked;
-    void asked.then((repo) => void (repo && !stopped && refresh()));
+    if (!env || await settles(asked2, out ? 0 : budget())) return asked2;
+    void asked2.then((repo) => void (repo && !stopped && refresh()));
     return null;
   }
   const trackerReads = /* @__PURE__ */ new Map();
@@ -1752,7 +1753,7 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
         const check = async (id, isEpic) => {
           const out = checking.has(id);
           if (!out && due(id, env) && !suspect(env)) {
-            const asked2 = (async () => {
+            const asked3 = (async () => {
               try {
                 linkCheck.set(id, { epic: await isEpic(), next: now() + LINK_RECHECK_MS });
               } catch (e) {
@@ -1764,10 +1765,10 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
                 linkCheck.set(id, { epic: false, next: now() + Math.max(ghDelay, LINK_RECHECK_MS), error: message(e) });
               }
             })().finally(() => checking.delete(id));
-            checking.set(id, asked2);
+            checking.set(id, asked3);
           }
-          const asked = checking.get(id);
-          if (asked && !(env ? await settles(asked, out ? 0 : budget()) : (await asked, true))) void asked.then(() => void (!stopped && refresh()));
+          const asked2 = checking.get(id);
+          if (asked2 && !(env ? await settles(asked2, out ? 0 : budget()) : (await asked2, true))) void asked2.then(() => void (!stopped && refresh()));
           if (linkCheck.get(id)?.epic) found.set(id, env);
         };
         await Promise.all(links2.filter(links).map(async (l) => {
@@ -1874,6 +1875,7 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
       throw Object.assign(e instanceof Error ? e : new Error(String(e)), { source: "jira" });
     });
     if (!read) throw Object.assign(new Error(`${id} is not a Jira epic`), { source: "jira" });
+    if (read.tickets.some((t) => !t.subtasks)) orca2.log(`jira ${id}: the subtasks were not read; the last ones stay`);
     const epic = keepSubtasks(read, trackers.get(id)?.epic);
     const seen = [];
     const prs = await Promise.all(
@@ -1936,10 +1938,12 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
         return !runs.has(id) && (!runsRead.has(env) || orcaErrors.has(env) || linkErrors.has(env) || late());
       };
       const at = /* @__PURE__ */ new Map();
+      const inner = new Set(ids.filter((id) => !runs.has(id) && !stored[id] && ids.some((e) => e !== id && trackers.get(e)?.epic?.tickets.some((t) => t.id === id))));
+      const started = ids.filter((id) => !inner.has(id));
       const epics = ids.map((id) => {
         const read = trackers.get(id);
         const tracker = read?.epic ?? (isJiraKey(id) ? { id, title: id, url: jiraUrls.get(id) ?? "", kind: "jira", tickets: [] } : { id, title: id, url: tm.parse(id)?.url ?? "", kind: tm.kind, tickets: [] });
-        return buildEpic({ unread: unread(id), work: workOf(tracker, epicRun(id), at, ids), tracker, run: epicRun(id), stored: stored[id], sessions: sessionKeys, now: now(), cap, lastReadAt: read?.at ?? null, readError: ghErrors.get(id) ?? orcaErrors.get(envFor(id, false)) ?? null });
+        return buildEpic({ unread: unread(id), work: workOf(tracker, epicRun(id), at, started), tracker, run: epicRun(id), stored: stored[id], sessions: sessionKeys, now: now(), cap, lastReadAt: read?.at ?? null, readError: ghErrors.get(id) ?? orcaErrors.get(envFor(id, false)) ?? null });
       });
       ticketAt = at;
       epics.sort((a, b) => (b.startedAt ?? "").localeCompare(a.startedAt ?? ""));
@@ -1981,7 +1985,7 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
       }
       const shown = new Set(ids);
       const shownRuns = new Set(runIds);
-      const inUse = epics.reduce((n, e) => n + e.counts.activeLanes, 0) + built.reduce((n, r) => n + r.lanes.filter((l) => l.holdsLane).length, 0);
+      const inUse = epics.reduce((n, e) => n + (inner.has(e.id) ? 0 : e.counts.activeLanes), 0) + built.reduce((n, r) => n + r.lanes.filter((l) => l.holdsLane).length, 0);
       all = {
         epics,
         runs: built,
@@ -2029,11 +2033,11 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
     const pane = run2?.run.coordinator ? run2.panes?.[run2.run.coordinator] : void 0;
     return !!pane && (run2.environment ?? null) === s.env && (pane.worktreeId === s.id || pane.path === s.path);
   };
-  function workOf(tracker, run2, at, shown) {
+  function workOf(tracker, run2, at, started) {
     const found = /* @__PURE__ */ new Map();
     const add = (id, s) => found.set(id, [...found.get(id) ?? [], s]);
-    const parentOf = new Map(tracker.tickets.filter((t) => !shown.includes(t.id)).flatMap((t) => (t.subtasks ?? []).map((s) => [s.id, t.id])));
-    const targets = [...tracker.tickets, ...tracker.tickets.flatMap((t) => t.subtasks ?? []).filter((s) => parentOf.has(s.id)).map((s) => ({ ...s, prs: [] }))];
+    const parentOf = new Map(tracker.tickets.filter((t) => !started.includes(t.id)).flatMap((t) => (t.subtasks ?? []).map((s) => [s.id, t.id])));
+    const subtasks = tracker.tickets.flatMap((t) => t.subtasks ?? []).filter((s) => parentOf.has(s.id)).map((s) => ({ ...s, prs: [] }));
     for (const [env, rows] of spaces) {
       const ties = (s) => {
         const t = treeOf(s);
@@ -2043,27 +2047,34 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
       for (const s of rows) {
         if (!s.repoId || !repos.has(s.repoId)) continue;
         const task = treeOf(s)?.task;
-        const ticket = ticketFor(s, targets, task ? run2?.tasks.find((t) => t.id === task)?.title : null);
+        const title = task ? run2?.tasks.find((t) => t.id === task)?.title : null;
+        const link = { linked: s.linked, branch: null, pr: null };
+        const ticket = ticketFor(link, tracker.tickets) ?? ticketFor(link, subtasks) ?? ticketFor(s, tracker.tickets, title) ?? ticketFor(s, subtasks, title);
         if (!ticket) continue;
         const parent = parentOf.get(ticket.id);
         add(ticket.id, s);
         if (parent) add(parent, s);
-        at.set(spaceKey(s), { epic: tracker.id, ticket: parent ?? ticket.id });
+        at.set(spaceKey(s), [...at.get(spaceKey(s)) ?? [], { epic: tracker.id, ticket: parent ?? ticket.id }]);
       }
     }
     return new Map([...found].map(([id, own]) => [id, { agent: topAgent(own.flatMap((s) => s.agents)), lastOutputAt: Math.max(0, ...own.map((s) => s.lastOutputAt ?? 0)) || null, pr: own.map((s) => prNow(s.pr)).find(Boolean) ?? null }]));
   }
   const cards = /* @__PURE__ */ new Map();
+  const asked = /* @__PURE__ */ new Set();
+  const canAsk = (s) => {
+    const terminal = topAgent(s.agents)?.terminal;
+    return !!terminal && ![...runs.values()].some((r) => (r.environment ?? null) === s.env && r.run.coordinator === terminal);
+  };
   function workspacesOf(mine) {
     cards.clear();
     return familyOf(focus, spaces).flatMap((s, i) => {
       const add = (own, shownIn, id = spaceKey(s)) => {
         cards.set(id, own);
         const steps = own.agents.map((a) => a.terminal && todos.get(s.env)?.get(a.terminal)).find(Boolean);
-        return { ...workspaceOf(own, i === 0, shownIn), id, ...steps ? { steps } : {} };
+        return { ...workspaceOf(own, i === 0, shownIn), id, ...steps ? { steps } : canAsk(own) ? { todo: asked.has(`${s.env}|${topAgent(own.agents).terminal}`) ? "asked" : "ask" } : {} };
       };
-      const at = ticketAt.get(spaceKey(s));
-      const ticket = at && mine.has(at.epic) ? all.epics.find((e) => e.id === at.epic)?.tickets.find((t) => t.id === at.ticket) : void 0;
+      const at = ticketAt.get(spaceKey(s))?.find((a) => mine.has(a.epic));
+      const ticket = at ? all.epics.find((e) => e.id === at.epic)?.tickets.find((t) => t.id === at.ticket) : void 0;
       const closed = (ticket?.state === "Merged" || ticket?.state === "Canceled") && s.agents.some((a) => a.state !== "Idle");
       const asks = ticket?.state === "Failed" && s.agents.some((a) => a.state === "Needs you");
       if (ticket) return [add(s, closed || asks ? null : ticket.id)];
@@ -2491,7 +2502,7 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
       return show(s?.environment, handle2, handle2 ? s?.panes?.[handle2]?.paneKey : null, "This run has no session.");
     }
     const found = kind === "lane" && ticketId ? ticketOf(ticketId) : null;
-    const here = found && showAgent(everywhere.filter((s) => ticketAt.get(spaceKey(s))?.ticket === found.ticket.id));
+    const here = found && showAgent(everywhere.filter((s) => ticketAt.get(spaceKey(s))?.some((a) => a.ticket === found.ticket.id)));
     if (here) return here;
     const lane = found?.run ? laneOf(found.run, found.ticket).worker : null;
     const handleRun = kind === "lane" ? found?.run : epicId ? runs.get(tm.parse(epicId)?.id ?? epicId) : null;
@@ -2504,12 +2515,16 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
     const terminal = card && topAgent(card.agents)?.terminal;
     const none = { sent: false, reason: "This workspace has no session." };
     if (!terminal) return none;
+    if (!canAsk(card)) return { sent: false, reason: "This session already has a list." };
     try {
-      const rows = await viaEnv(card.env, readSpaces(cliFor(card.env), card.env));
+      const c = cliFor(card.env);
+      const [rows, { panes }] = await viaEnv(card.env, Promise.all([readSpaces(c, card.env), readTerminalList(c)]));
       const agent = rows.flatMap((s) => s.agents).find((a) => a.terminal === terminal);
-      if (!agent) return none;
+      if (!agent || !panes[terminal]?.agent) return none;
       if (agent.state === "Needs you") return { sent: false, reason: "The session waits for you. Answer it first." };
-      await orca(cliFor(card.env), ["terminal", "send", "--terminal", terminal, "--text", ASK_STEPS, "--enter"]);
+      await orca(c, ["terminal", "send", "--terminal", terminal, "--text", ASK_STEPS, "--enter"]);
+      asked.add(`${card.env}|${terminal}`);
+      publish();
       return { sent: true };
     } catch (e) {
       return { sent: false, reason: message(e) };
@@ -2519,8 +2534,9 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
     if (!/^https?:\/\//i.test(url ?? "")) return { opened: false, reason: "Not a web link." };
     if (!focus) return { opened: false, reason: "No workspace is focused." };
     const at = resolved(focus, trees);
+    if (at.env && down(at.env)) return { opened: false, reason: "This host does not answer." };
     try {
-      await orca(cliFor(at.env), ["tab", "create", "--url", url, "--worktree", selectorOf(at.workspaceId), "--focus"]);
+      await within(LINK_MS, orca(cliFor(at.env), ["tab", "create", "--url", url, "--worktree", selectorOf(at.workspaceId), "--focus"]));
       return { opened: true };
     } catch (e) {
       orca2.log(`tab create: ${message(e)}`);
