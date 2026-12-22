@@ -7,7 +7,8 @@ import { draft, send } from './reply-box'
 import { currentOf, modeOf } from './reply-box/derive'
 import { repliesAtom } from './reply-box/state'
 import { ageLine, badgeOf, foldOf, staleLine, laneName, plural, calloutOf, detailsOf, foldedLine, isLoading, moreLine, nowLine, openRunId, outcomeOf, progressOf, removable, sortRuns, stepNote, title } from './run-card/derive'
-import { stateTone } from './shell-derive'
+import { stateTone, titleCut } from './shell-derive'
+import { AgentText } from './work'
 import { modelAtom, moreRunsAtom, openRunsAtom, openStepsAtom } from './shell-state'
 
 /** Runs drawn before "+N more run"; U4 draws two. */
@@ -123,8 +124,11 @@ function Body({ run, now, withLanes, stale }: { run: Run; now: number; withLanes
   // Open session sits in the Callout when there is one, and on the no-steps line when there are no steps.
   const sessionHere = !calloutOf(run, now) && !quiet
   const details = detailsOf(run, now)
+  const agent = read(modelAtom)?.workspaces.find((w) => w.shownIn === run.id)?.agent
   return (
     <Stack gap="sm">
+      {titleCut(title(run)) && <Text weight="medium">{title(run)}</Text>}
+      {run.state !== 'Needs you' && <AgentText agent={agent} now={now} />}
       {stale && staleLine(run, now) && (
         // shortcut: Text takes no icon, so the stale line is warning text without the warning glyph (§12b).
         <Row gap="sm" align="center" wrap>
@@ -143,7 +147,7 @@ function Body({ run, now, withLanes, stale }: { run: Run; now: number; withLanes
       )}
       {quiet && (
         <Row gap="sm" align="center" wrap>
-          <Text size="xs">This session reports no steps.</Text>
+          {!agent && <Text size="xs">This session reports no steps.</Text>}
           <OpenSession run={run} />
         </Row>
       )}

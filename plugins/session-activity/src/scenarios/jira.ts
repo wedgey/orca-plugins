@@ -25,6 +25,7 @@ const act = (type: ActivityEvent['type'], ticketId: string | null, m: number, de
 const model = (): Model => ({
   epics: [epic(40, 'Checkout rework', tickets, { id: 'SHOP-40', url: `${site}/SHOP-40`, source: { kind: 'jira' }, counts: countEpic(tickets, 3) })],
   runs: [],
+  workspaces: [],
   lanes: { inUse: 1, cap: 3 },
   activity: [
     act('PR opened', 'SHOP-41', 12, { pr: { number: 71, url: 'https://github.com/acme/shop/pull/71' } }),

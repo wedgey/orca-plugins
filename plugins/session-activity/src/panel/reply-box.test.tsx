@@ -157,7 +157,7 @@ test('pruned drops a sent record once the ticket left Running, and keeps live on
   assert.deepEqual(pruned({ gone: sent }, m, 0), {})
   const draft = { status: 'draft' as const, text: 'typing', at: 0, askedAt: 'older' }
   const same = { [t.id]: draft }
-  assert.equal(pruned(same, { epics: [], runs: [], lanes: { inUse: 0, cap: 3 }, activity: [] }, 0), same)
+  assert.equal(pruned(same, { epics: [], runs: [], workspaces: [], lanes: { inUse: 0, cap: 3 }, activity: [] }, 0), same)
   assert.equal(modeOf({ ...t, state: 'Running', question: null }, sent, SENT_SHOWN_MS + 1), 'none')
   assert.equal(modeOf(t, sent, SENT_SHOWN_MS + 1), 'rest')
   assert.deepEqual(pruned({ [t.id]: sent }, m, SENT_SHOWN_MS + 1), {})
@@ -172,7 +172,7 @@ test('the sending box is disabled', async () => {
 
 test('a run reply: answered sets only that run Running, and pruned keeps its sent record while it runs', () => {
   const run = issueNeedsYou()
-  const m = { epics: [], runs: [run, taskRun()], lanes: { inUse: 0, cap: 3 }, activity: [] }
+  const m = { epics: [], runs: [run, taskRun()], workspaces: [], lanes: { inUse: 0, cap: 3 }, activity: [] }
   const out = answered(m, run.id, run.question!.askedAt)
   assert.deepEqual(out.runs.map((r) => [r.state, r.question]), [['Running', null], ['Running', null]])
   assert.equal(answered(m, run.id, 'a newer question').runs[0].state, 'Needs you')

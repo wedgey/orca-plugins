@@ -7,7 +7,7 @@ const min = (n: number) => new Date(NOW - n * 60_000).toISOString()
 const ticket = (n: number, o: Partial<Ticket> = {}): Ticket => ({
   id: `a/b#${n}`, number: n, title: `T${n}`, url: `u${n}`, state: 'Running', profile: null, planned: false,
   retry: { count: 0, max: 1, firstProfile: null, firstError: null }, prs: [], verdict: null, blockers: [], branch: null,
-  startedAt: null, lastActivityAt: null, error: null, hasSession: false, holdsLane: false, question: null, ...o
+  startedAt: null, lastActivityAt: null, error: null, hasSession: false, holdsLane: false, question: null, agent: null, ...o
 })
 const epic = (n: number, tickets: Ticket[]): Epic => ({
   id: `a/b#${n}`, title: `E${n}`, url: `e${n}`, source: { kind: 'github' },

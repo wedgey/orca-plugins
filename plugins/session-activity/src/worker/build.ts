@@ -3,6 +3,7 @@ import type { Epic, LaneState, Profile, Question, ReadError, Ticket } from '../m
 import type { TrackerEpic, TrackerPr, TrackerTicket } from './github'
 import { isJiraKey, keyIn } from './jira'
 import type { OrcaRunState, OrcaTask, OrcaWorker } from './orca'
+import { agentNow, type SpaceAgent } from './spaces'
 
 export const STUCK_MS = 30 * 60_000
 export const MAX_RETRIES = 1
@@ -17,7 +18,8 @@ export const lastActivity = (run: OrcaRunState, worker: OrcaWorker): number | nu
 /** `removed` is when the person removed the epic (ISO); a run created before it stays hidden. */
 export type StoredEpic = { startedAt?: string; startedBy?: 'start-epic' | 'prompt'; removed?: string; environment?: string; workspace?: string }
 
-const TICKET_IN_TITLE = /#(\d+)/
+/** `#12` anywhere, or a title that starts with `12:`. */
+const TICKET_IN_TITLE = /#(\d+)|^\s*(\d+):/
 const PROFILE_LINE = /^profile:\s*(\S+)\s*·\s*(\S+)\s*·\s*(\S+)/m
 
 export const plannedProfile = (spec: string): Profile | null => {
@@ -47,6 +49,8 @@ export function laneState({ ticket, task, tries, live, needsYou, idleMs }: LaneI
   if (pr?.state === 'Open') return reviewState(pr)
   if (live) return 'Running'
   if (pr) return 'PR open'
+  // The lane reported done and its ticket is still open: someone has to look, so it is not Queued again.
+  if (task?.status === 'completed') return 'In review'
   return ticket.blockers.length ? 'Blocked' : 'Queued'
 }
 
@@ -100,7 +104,10 @@ export const isTry = (w: OrcaWorker) => !w.attention.includes('interruption')
 
 /** A ticket's top-level task in the run, by `#<n>` in its title, or a Jira ticket's key, one that starts with it first; its tries oldest first, the current try, and its first dispatch. */
 export function laneOf(run: OrcaRunState, ticket: { id: string; number: number }): { task: OrcaTask | null; tries: OrcaWorker[]; worker: OrcaWorker | null; first: OrcaWorker | null } {
-  const mine = isJiraKey(ticket.id) ? (title: string) => keyIn(ticket.id, title) : (title: string) => Number(TICKET_IN_TITLE.exec(title)?.[1]) === ticket.number
+  const mine = isJiraKey(ticket.id) ? (title: string) => keyIn(ticket.id, title) : (title: string) => {
+    const m = TICKET_IN_TITLE.exec(title)
+    return Number(m?.[1] ?? m?.[2]) === ticket.number
+  }
   // A child task (a review of the lane's diff) names the ticket too; it is the lane only when no top-level task is.
   const top = run.tasks.filter((x) => !x.parentId && mine(x.title))
   const task = top.find((x) => mine(x.title.trim().split(/\s+/)[0])) ?? top[0] ?? run.tasks.find((x) => mine(x.title)) ?? null
@@ -111,14 +118,19 @@ export function laneOf(run: OrcaRunState, ticket: { id: string; number: number }
   return { task, tries, worker, first: all[0] ?? null }
 }
 
-function buildTicket(t: TrackerTicket, run: OrcaRunState | null, sessions: ReadonlySet<string>, now: number): Ticket {
+function buildTicket(t: TrackerTicket, run: OrcaRunState | null, sessions: ReadonlySet<string>, now: number, work: Work | undefined): Ticket {
   const { task, tries, worker, first } = run ? laneOf(run, t) : { task: null, tries: [], worker: null, first: null }
   const at = (w: OrcaWorker) => run?.dispatches[w.dispatchId]?.dispatchedAt ?? ''
   const dispatch = worker && run?.dispatches[worker.dispatchId]
-  const question = run && worker ? questionOf(run, worker) : null
-  const lastOut = run && worker ? lastActivity(run, worker) : null
+  const agent = work?.agent ?? null
+  const asks: Question | null =
+    agent?.state === 'Needs you' ? { text: agent.message ?? 'The session is waiting for you.', askedAt: agent.since ?? new Date(now).toISOString(), replySupported: false } : null
+  const question = (run && worker ? questionOf(run, worker) : null) ?? asks
+  const lastOut = (run && worker ? lastActivity(run, worker) : null) ?? (agent ? work!.lastOutputAt : null)
+  // A lane is live while an agent works in its workspace, whichever task sent it there.
+  const live = !!worker?.live || (!!agent && agent.state !== 'Idle')
   const planned = task ? plannedProfile(task.spec) : null
-  const state = laneState({ ticket: t, task, tries: tries.length, live: !!worker?.live, needsYou: !!question, idleMs: lastOut === null ? null : now - lastOut })
+  const state = laneState({ ticket: t, task, tries: tries.length, live, needsYou: !!question, idleMs: lastOut === null ? null : now - lastOut })
   const firstFailure = tries.length ? run?.dispatches[tries[0].dispatchId]?.failure ?? null : null
   // A single try failed when its task did, or when it stopped with a failure before reporting.
   const stoppedEarly = task?.status === 'dispatched' && !tries[0]?.live && !!firstFailure
@@ -145,12 +157,16 @@ function buildTicket(t: TrackerTicket, run: OrcaRunState | null, sessions: Reado
     startedAt: first ? at(first) || null : null,
     lastActivityAt: lastOut ? new Date(lastOut).toISOString() : null,
     error: state === 'Failed' ? task?.result || 'Failed' : null,
-    hasSession: !!worker && ((!!worker.terminal && worker.terminal in run!.terminals) || (!!dispatch?.paneKey && sessions.has(dispatch.paneKey))),
-    holdsLane: !!worker?.live,
+    hasSession: !!agent?.terminal || (!!worker && ((!!worker.terminal && worker.terminal in run!.terminals) || (!!dispatch?.paneKey && sessions.has(dispatch.paneKey)))),
+    holdsLane: live,
     question,
+    agent: agent && agentNow(agent),
     ...(t.status ? { status: t.status } : {})
   }
 }
+
+/** The agent in a ticket's workspace, and when that workspace last printed (ms). */
+export type Work = { agent: SpaceAgent | null; lastOutputAt: number | null }
 
 export type BuildInput = {
   tracker: TrackerEpic
@@ -162,11 +178,13 @@ export type BuildInput = {
   cap: number
   lastReadAt: string | null
   readError: ReadError | null
+  /** By ticket id. */
+  work?: ReadonlyMap<string, Work>
 }
 
 /** Pure: one epic of the model from the task manager's read and the Orca run (null when no run exists yet). */
-export function buildEpic({ tracker, run, stored, sessions, now, cap, lastReadAt, readError }: BuildInput): Epic {
-  const tickets = tracker.tickets.map((t) => buildTicket(t, run, sessions, now))
+export function buildEpic({ tracker, run, stored, sessions, now, cap, lastReadAt, readError, work }: BuildInput): Epic {
+  const tickets = tracker.tickets.map((t) => buildTicket(t, run, sessions, now, work?.get(t.id)))
   const counts = countEpic(tickets, cap)
   const hasOrchestrator = !!run?.run.coordinator && run.run.coordinator in run.terminals
   const mergeReady = tickets.filter((t) => t.state === 'Merge-ready')

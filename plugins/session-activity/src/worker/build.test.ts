@@ -32,6 +32,16 @@ test('In review: the reviewer is reviewing or asked for changes', () => {
   assert.equal(laneState(lane({ ticket: { prs: [pr({ verdict: { state: 'changes requested', findings: 2 } })] } })), 'In review')
   assert.equal(laneState(lane({ ticket: { prs: [pr({ review: 'Changes requested' })] } })), 'In review')
 })
+test('In review: a lane that reported done on an open ticket with no PR is not Queued again', () => {
+  const task = { status: 'completed' } as LaneInput['task']
+  assert.equal(laneState(lane({ task })), 'In review')
+  assert.equal(laneState(lane({ task, live: true })), 'Running', 'a later agent works there')
+})
+test('laneOf: a title that starts with the number and a colon names the ticket; a bare count does not', () => {
+  const run = (title: string) => ({ tasks: [{ id: 't', title, parentId: null }], workers: [], dispatches: {} }) as unknown as OrcaRunState
+  const of = (title: string) => laneOf(run(title), { id: 'acme/app#12', number: 12 }).task?.id ?? null
+  assert.deepEqual(['#12', '12: store all', 'Review of #12', '12 fixes', 'Fix 12: x'].map(of), ['t', 't', 't', null, null])
+})
 test('Merge-ready: approved with green checks; running or failing checks hold it back', () => {
   const approved = { verdict: { state: 'approved', findings: null } } as const
   assert.equal(laneState(lane({ ticket: { prs: [pr(approved)] } })), 'Merge-ready')

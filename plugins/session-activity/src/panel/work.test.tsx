@@ -1,0 +1,66 @@
+import { assert, mockHost, mount, test } from 'orca/testing'
+import * as panel from '../panel'
+import type { Model } from '../model/types'
+import { agent, epicAtWork, work, workModel } from '../scenarios/work'
+import { ticket } from '../scenarios/shell-fixtures'
+import { agentLine, cardsOf, closedLine, groupTickets, workBadge, workLine } from './work/derive'
+
+const boot = (m: Model, calls: unknown[] = []) =>
+  mount(panel, { host: mockHost({ requests: { 'epics.get': m, 'session.open': (i: unknown) => (calls.push(i), { opened: true }) } as never }) })
+const text = (v: { tree(): unknown }) => JSON.stringify(v.tree())
+
+test('work with no ticket draws a card: what it is, what the agent does now, where; Open session opens it', async () => {
+  const calls: unknown[] = []
+  const view = await boot(workModel([work()]), calls)
+  assert.deepEqual(view.errors, [])
+  assert.ok(view.find({ type: 'Text', text: 'Compare two checkout layouts' }))
+  assert.ok(view.find({ type: 'Badge', text: 'Working' }))
+  assert.ok(view.find({ type: 'Badge', text: '1 working' }))
+  assert.ok(view.find({ type: 'Text', text: 'Working 4 min · Reading the cart tests' }))
+  assert.ok(view.find({ type: 'Text', text: 'checkout-copy · wedgey/checkout-copy' }))
+  assert.ok(!text(view).includes('No activity yet'))
+  await view.press({ type: 'Link', text: 'Open session' })
+  assert.deepEqual(calls, [{ kind: 'workspace', workspaceId: '|repo::/work/checkout-copy' }])
+  await view.unmount()
+})
+
+test('a session that waits shows its words in a callout; an empty workspace keeps the empty view', async () => {
+  const asks = await boot(workModel([work({ agent: agent('Needs you', { message: 'Keep the old layout?' }) })]))
+  assert.ok(asks.find({ type: 'Callout', text: /Keep the old layout\?/ }))
+  await asks.unmount()
+  const none = await boot(workModel([]))
+  assert.ok(text(none).includes('No activity yet'))
+  await none.unmount()
+})
+
+test('an epic: active tickets on top with their agent, merged ones folded, and a child with no ticket as its own card', async () => {
+  const view = await boot(epicAtWork())
+  assert.deepEqual(view.errors, [])
+  const titles = view.findAll({ type: 'Collapsible' }).map((c) => c.props.title)
+  assert.deepEqual(titles, ['1 idle workspace', '#1105 Order details with every line item and its refunds', '#1106 Terms page', '#1107 Reorder button', '1 merged'])
+  assert.equal(view.find({ type: 'Collapsible', text: /^1 merged/ })?.props.open, false)
+  await view.toggle({ type: 'Collapsible', text: /^1 merged/ })
+  assert.ok(view.find({ type: 'Collapsible', text: /#1104 Order list/ }))
+  assert.equal(view.find({ type: 'Collapsible', text: /#1105/ })?.props.description, 'Working 4 min: PR #1176 review: 12 fixes · Checks 2/4 · 2 failing')
+  assert.equal(view.find({ type: 'Collapsible', text: /#1106/ })?.props.description, 'the lane finished · check its work')
+  assert.ok(view.find({ type: 'Text', text: 'Orchestrator: Idle 12 min' }))
+  assert.ok(view.find({ type: 'Text', text: 'Fix the flaky cart test' }))
+  assert.ok(view.find({ type: 'Badge', text: '2 working' }))
+  await view.unmount()
+})
+
+test('lines and badges of a workspace', () => {
+  const now = Date.now()
+  assert.equal(agentLine(agent('Working', { title: 'A', since: null }), now), 'Working: A')
+  assert.equal(agentLine(agent('Working', { title: 'A' }), now, 'A'), 'Working 4 min')
+  assert.equal(agentLine(agent('Needs you'), now), 'Needs you for 4 min')
+  assert.equal(workLine(work({ agents: 2 }), now), 'Working 4 min · Reading the cart tests · 2 sessions open')
+  assert.equal(workBadge(work({ agent: null })), null)
+  assert.deepEqual(cardsOf([work({ shownIn: 'x' })]), { focused: null, others: [], quiet: [] })
+})
+
+test('a ticket an agent works is active whatever its state; canceled ones count apart', () => {
+  const g = groupTickets([ticket(1, 2, 'a', 'Queued', { agent: agent('Working') }), ticket(1, 3, 'b', 'Merged'), ticket(1, 4, 'c', 'Canceled'), ticket(1, 5, 'd', 'Needs you'), ticket(1, 6, 'e', 'Blocked')])
+  assert.deepEqual([g.active, g.waiting, g.closed].map((l) => l.map((t) => t.number)), [[5, 2], [6], [3, 4]])
+  assert.equal(closedLine(g.closed), '1 merged · 1 canceled')
+})

@@ -4,7 +4,7 @@ import type { Epic, Model, Run } from '../model/types'
 import * as f from '../scenarios/run-fixtures'
 import { epicA, activity } from '../scenarios/shell-fixtures'
 
-const modelOf = (runs: Run[], epics: Epic[] = [], extra: Partial<Model> = {}): Model => ({ epics, runs, lanes: { inUse: 0, cap: 3 }, activity: [], ...extra })
+const modelOf = (runs: Run[], epics: Epic[] = [], extra: Partial<Model> = {}): Model => ({ epics, runs, workspaces: [], lanes: { inUse: 0, cap: 3 }, activity: [], ...extra })
 const boot = (runs: Run[], epics: Epic[] = [], opts: { persisted?: Record<string, unknown>; calls?: unknown[]; extra?: Partial<Model> } = {}) => {
   const calls = opts.calls ?? []
   const log = (name: string, out: unknown) => (i: unknown) => (calls.push([name, i]), out)

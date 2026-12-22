@@ -1187,19 +1187,19 @@ test('a tracked environment that cannot be reached is skipped for its back-off, 
     () => t
   )
   const asked = () => cli.calls.filter((c) => envOf(c) === 'env_dead').length
-  // The run list and terminal list, and the worktree list.
-  assert.equal(asked(), 3)
+  // The run list and terminal list, the worktree list and the workspaces.
+  assert.equal(asked(), 4)
   const event = () => w.emit('agent.status.changed', { workspaceId: 'ws::/repo', paneKey: PANE, state: 'working', receivedAt: NOW })
   await event()
   t += BACKOFF_MS - 1
   await event()
-  assert.equal(asked(), 3, 'a refresh inside the back-off does not ask it')
+  assert.equal(asked(), 4, 'a refresh inside the back-off does not ask it')
   t += 1
   await event()
-  assert.equal(asked(), 6)
+  assert.equal(asked(), 7, 'its workspaces wait until a list answers')
   t += BACKOFF_MS
   await event()
-  assert.equal(asked(), 6, 'the second back-off is 120 s')
+  assert.equal(asked(), 7, 'the second back-off is 120 s')
   assert.equal(w.logs.filter((l) => l.includes('env_dead') && l.endsWith('skipped for 60 s')).length, 1)
   assert.equal(w.logs.filter((l) => l.includes('env_dead') && l.endsWith('skipped for 120 s')).length, 1)
   assert.ok(((await w.request('epics.get', {})) as Model).epics.some((e) => e.id === SHOP))
@@ -1336,10 +1336,10 @@ test('the refresh a find starts reads the sweep\'s lists instead of asking the h
   })
   const { w, cli } = await mount(answers, { storage: { environments: ['env_other'] } })
   await postedWhen(w, (m) => m.epics.some((e) => e.id === 'SHOP-50'))
-  const lists = cli.calls.filter((c) => envOf(c) === 'env_other' && (c[1] === 'worktree' || c[1] === 'terminal' || c[2] === 'run-list'))
+  const lists = cli.calls.filter((c) => envOf(c) === 'env_other' && (`${c[1]} ${c[2]}` === 'worktree list' || c[1] === 'terminal' || c[2] === 'run-list'))
   assert.equal(lists.length, 3)
   await statusEvent(w)
-  assert.equal(cli.calls.filter((c) => envOf(c) === 'env_other' && c[1] === 'worktree').length, 2, 'the next refresh asks it')
+  assert.equal(cli.calls.filter((c) => envOf(c) === 'env_other' && `${c[1]} ${c[2]}` === 'worktree list').length, 2, 'the next refresh asks it')
   await w.deactivate()
 })
 

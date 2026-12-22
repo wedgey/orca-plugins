@@ -9,7 +9,7 @@ export type Focus = { workspaceId: string; rowId: string; path: string | null; e
  * A worktree from an environment's last list: the run that made it, the runs of the worktrees made from it (`made`), the epics it links,
  * and its identity key, instance id and address, which an `identity:` workspace id names.
  */
-export type Tree = { id: string | null; path: string; parent: string | null; run: string | null; made?: string[]; epics?: string[]; identity?: string | null; instanceId?: string | null; address?: string | null }
+export type Tree = { id: string | null; path: string; parent: string | null; run: string | null; task?: string | null; made?: string[]; epics?: string[]; identity?: string | null; instanceId?: string | null; address?: string | null }
 /** Where a run's terminal was last seen open. */
 export type Home = { env: string | null; worktreeId: string | null; path: string | null }
 

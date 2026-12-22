@@ -19,7 +19,7 @@ export const shell: Record<string, CheckScenario> = {
   'shell-second-epic-open': { ...serve(twoEpics()), persisted: { plugin: { 'open-epics': { 'wedgey/orca-plugins#1103': false, 'wedgey/orca-plugins#1140': true } } } },
   // shortcut: a check frame has no act, so keyboard focus is not drawn; the ring is host-drawn on the same frame, shot on the Mac.
   'shell-focus-epic-row': { ...serve(twoEpics()), persisted: { plugin: { 'open-epics': { 'wedgey/orca-plugins#1103': false, 'wedgey/orca-plugins#1140': true } } } },
-  'shell-first-load': serve({ epics: [loadingEpic()], runs: [], lanes: { inUse: 0, cap: 3 }, activity: [] }),
+  'shell-first-load': serve({ epics: [loadingEpic()], runs: [], workspaces: [], lanes: { inUse: 0, cap: 3 }, activity: [] }),
   'shell-one-epic': serve(oneEpic()),
   // A workspace links the epic and no Orca run exists: GitHub states only, no session links.
   'shell-linked-epic': serve(linkedEpic()),

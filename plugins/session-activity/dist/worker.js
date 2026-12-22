@@ -160,15 +160,15 @@ var pidAlive = (pid) => {
 };
 var exitMaster = (socket) => new Promise((resolve) => execFile("ssh", ["-O", "exit", "-o", `ControlPath=${socket}`, "orphan"], { timeout: 5e3 }, () => resolve()));
 async function reapMasters({ root = CONTROL_ROOT, alive = pidAlive, exit = exitMaster, now = Date.now } = {}) {
-  let names = [];
+  let names2 = [];
   try {
-    names = readdirSync(root).filter((n) => n.startsWith(CONTROL_PREFIX));
+    names2 = readdirSync(root).filter((n) => n.startsWith(CONTROL_PREFIX));
   } catch {
     return;
   }
   const uid = process.getuid?.();
   await Promise.all(
-    names.map(async (name) => {
+    names2.map(async (name) => {
       const dir = join(root, name);
       try {
         const stat = lstatSync(dir);
@@ -318,6 +318,7 @@ async function readLinks(cli2) {
       runs: [...runsOf.get(w.id) ?? []],
       parent: w.lineage?.parentWorktreeId ?? w.parentWorktreeId ?? null,
       run: w.lineage?.orchestrationRunId ?? null,
+      task: w.lineage?.taskId ?? null,
       identity: w.identity?.key ?? null,
       instanceId: w.instanceId ?? w.identity?.instanceId ?? null,
       address: w.address?.worktree ?? null
@@ -395,15 +396,15 @@ async function readRun(cli2, run2, terminals, cache) {
     attention: x.attention ?? [],
     terminal: x.terminal ?? null
   }));
-  const keyOf = (x) => x.dispatchId + (x.live ? "" : ":final");
+  const keyOf2 = (x) => x.dispatchId + (x.live ? "" : ":final");
   const read = await Promise.all(
     workers.map(async (x) => {
-      let d = cache.get(keyOf(x));
+      let d = cache.get(keyOf2(x));
       if (!d) {
         const show = await orca(cli2, ["orchestration", "worker-show", "--dispatch", x.dispatchId, "--full"]);
         d = dispatchOf(show);
         const status = show?.dispatch?.status;
-        if (x.live || status !== "dispatched" && (status !== "failed" || d.failure)) cache.set(keyOf(x), d);
+        if (x.live || status !== "dispatched" && (status !== "failed" || d.failure)) cache.set(keyOf2(x), d);
       }
       return [x.dispatchId, d];
     })
@@ -484,11 +485,160 @@ function withPrs(epic, prs) {
   };
 }
 
+// src/worker/focus.ts
+var isFocus = (f, env, worktreeId, path) => !!f && (!!worktreeId && (worktreeId === f.workspaceId || worktreeId === f.rowId) || // An id names one worktree everywhere; the same folder may be another host's checkout, so a folder needs the environment too.
+!!path && path === f.path && f.env !== void 0 && env === f.env);
+var sameIdentity = (workspaceId, row) => workspaceId.startsWith("identity:") && (!!row.identity && workspaceId === `identity:${row.identity}` || !!row.address && workspaceId === row.address || !!row.instanceId && workspaceId.slice(workspaceId.lastIndexOf(":") + 1) === row.instanceId);
+function resolved(f, trees) {
+  if (f.env !== void 0 && f.path) return f;
+  for (const [env, rows] of trees) {
+    const row = rows.find((r) => sameIdentity(f.workspaceId, r));
+    if (row) return f.env === void 0 ? { ...f, path: row.path, env } : { ...f, path: f.path ?? row.path };
+  }
+  return f;
+}
+function homesOf(runs) {
+  const out = /* @__PURE__ */ new Map();
+  for (const [id, s] of runs) {
+    const env = s.environment ?? null;
+    const homes = [s.run.coordinator, ...s.workers.map((w) => w.terminal)].map((h) => h ? s.panes?.[h] : void 0).filter((p) => !!p).map((p) => ({ env, worktreeId: p.worktreeId, path: p.path }));
+    if (homes.length) out.set(id, homes);
+  }
+  return out;
+}
+function owned(f, { runs, trees, starts, lineage, homes }) {
+  const mine = /* @__PURE__ */ new Set();
+  if (!f) return mine;
+  f = resolved(f, trees);
+  for (const [id, workspace] of starts) if (workspace && (workspace === f.workspaceId || workspace === f.rowId)) mine.add(id);
+  for (const [id, hs] of homes) if (hs.some((h) => isFocus(f, h.env, h.worktreeId, h.path))) mine.add(id);
+  for (const [env, rows] of trees) {
+    for (const row of rows) {
+      if (!isFocus(f, env, row.id, row.path) && !sameIdentity(f.workspaceId, row)) continue;
+      const parent = row.parent ? rows.find((r) => r.id === row.parent) : void 0;
+      for (const epic of [...row.epics ?? [], ...parent?.epics ?? []]) mine.add(epic);
+      const tied = row.run ? lineage.get(`${env}|${row.run}`)?.epic : void 0;
+      if (tied) mine.add(tied);
+      const made = /* @__PURE__ */ new Set([row.run, ...row.made ?? []]);
+      for (const [id, s] of runs) if (made.has(s.run.id) && (s.environment ?? null) === env) mine.add(id);
+    }
+  }
+  return mine;
+}
+
+// src/worker/spaces.ts
+var STATE = { working: "Working", waiting: "Needs you", blocked: "Needs you", done: "Idle" };
+var PR_STATE = { open: "Open", draft: "Draft", merged: "Merged", closed: "Closed" };
+var RANK = { "Needs you": 0, Working: 1, Idle: 2 };
+var ORCA_PROMPT = /^You (are working inside Orca|have \d+ orchestration)/;
+var iso = (ms) => typeof ms === "number" && ms > 0 ? new Date(ms).toISOString() : null;
+var oneLine = (s, max = 100) => {
+  const t = typeof s === "string" ? s.replace(/\s+/g, " ").trim() : "";
+  return !t ? null : t.length > max ? `${t.slice(0, max).trimEnd()}\u2026` : t;
+};
+function agentOf(a) {
+  const state = STATE[a?.state];
+  if (!state || a.hasLivePty === false) return null;
+  const said = a.programStatus?.state === "working" ? oneLine(a.programStatus.message) : null;
+  return {
+    state,
+    agent: a.agentType ?? "agent",
+    title: oneLine(a.taskTitle) ?? oneLine(a.conversationName) ?? (ORCA_PROMPT.test(a.prompt ?? "") ? null : oneLine(a.prompt)),
+    step: state === "Working" ? said ?? oneLine(a.toolName) : null,
+    message: state === "Needs you" ? oneLine(a.lastAssistantMessage, 300) : null,
+    since: iso(a.stateStartedAt),
+    terminal: a.address ?? null,
+    paneKey: a.paneKey ?? null
+  };
+}
+function prOf(p) {
+  const state = PR_STATE[p?.state];
+  if (!state || !p.url) return null;
+  const c = p.checksSummary ?? {};
+  return {
+    number: p.number,
+    url: p.url,
+    title: oneLine(p.title),
+    state,
+    review: null,
+    checks: { done: c.passed ?? 0, total: c.total ?? 0, failing: c.failed ?? 0, running: (c.pending ?? 0) > 0 }
+  };
+}
+var keyOf = (item) => item?.identifier ?? item?.jiraIdentifier ?? null;
+function issueOf(w) {
+  const item = [...w.linkedItems ?? [], w.linkedWorkItem].find((i) => i?.type === "issue");
+  if (item && (keyOf(item) || item.number)) return { label: keyOf(item) ?? `#${item.number}`, title: oneLine(item.title), url: item.url ?? null };
+  const number = w.linkedIssue || w.linkedGitLabIssue;
+  const label = number ? `#${number}` : w.linkedLinearIssue;
+  return label ? { label: String(label), title: null, url: null } : null;
+}
+async function readSpaces(cli2, env) {
+  const { worktrees } = await orca(cli2, ["worktree", "ps", "--limit", "1000"]);
+  return worktrees.filter((w) => !w.isArchived).map((w) => ({
+    env,
+    id: w.worktreeId,
+    repoId: w.repoId ?? null,
+    name: w.displayName || w.path,
+    path: w.path,
+    branch: w.branch?.replace(/^refs\/heads\//, "") || null,
+    parent: w.parentWorktreeId ?? null,
+    run: null,
+    identity: w.identity?.key ?? null,
+    instanceId: w.worktreeInstanceId ?? w.identity?.instanceId ?? null,
+    address: w.address?.worktree ?? null,
+    issue: issueOf(w),
+    linked: [w.linkedIssue, ...(w.linkedItems ?? []).filter((i) => i?.type === "issue").map((i) => keyOf(i) ?? i.number)].filter(Boolean),
+    pr: prOf(w.linkedPR),
+    agents: (w.agents ?? []).map(agentOf).filter((a) => a !== null),
+    lastOutputAt: w.lastOutputAt ?? w.lastActivityAt ?? null
+  }));
+}
+var topAgent = (agents) => [...agents].sort((a, b) => RANK[a.state] - RANK[b.state] || (b.since ?? "").localeCompare(a.since ?? ""))[0] ?? null;
+var names = (t, text) => isJiraKey(t.id) ? keyIn(t.id, text) : new RegExp(`(?<![\\w.])${t.number}(?![\\w.])`).test(text);
+function named(tickets, text) {
+  if (!text) return null;
+  const all = tickets.filter((t) => names(t, text));
+  return all.length < 2 ? all[0] ?? null : all.find((t) => names(t, text.trim().split(/\s+/)[0])) ?? null;
+}
+function ticketFor(space, tickets, taskTitle) {
+  return tickets.find((t) => space.linked.some((l) => isJiraKey(t.id) ? String(l).toUpperCase() === t.id : l === t.number)) ?? named(tickets, taskTitle) ?? tickets.find((t) => t.prs.some((p) => p.number === space.pr?.number || !!space.branch && p.branch === space.branch)) ?? named(tickets, space.branch) ?? named(tickets, space.pr?.title);
+}
+function familyOf(focus, spaces) {
+  if (!focus) return [];
+  for (const [env, rows] of spaces) {
+    const root = rows.find((r) => isFocus(focus, env, r.id, r.path) || sameIdentity(focus.workspaceId, r));
+    if (!root) continue;
+    const out = [root];
+    for (let i = 0; i < out.length; i++) out.push(...rows.filter((r) => r.parent === out[i].id && !out.includes(r)));
+    return out;
+  }
+  return [];
+}
+var agentNow = ({ terminal: _, paneKey: __, ...a }) => a;
+var spaceKey = (s) => `${s.env ?? ""}|${s.id}`;
+function workspaceOf(s, focused, shownIn) {
+  const top = topAgent(s.agents);
+  const { title: prTitle = null, ...pr } = s.pr ?? {};
+  return {
+    id: spaceKey(s),
+    title: s.issue?.title ?? top?.title ?? prTitle ?? s.name,
+    name: s.name,
+    branch: s.branch,
+    focused,
+    shownIn,
+    issue: s.issue,
+    pr: s.pr && pr,
+    agent: top && agentNow(top),
+    agents: s.agents.length,
+    lastActivityAt: iso(s.lastOutputAt)
+  };
+}
+
 // src/worker/build.ts
 var STUCK_MS = 30 * 6e4;
 var MAX_RETRIES = 1;
 var lastActivity = (run2, worker) => worker.terminal && run2.terminals[worker.terminal] || null;
-var TICKET_IN_TITLE = /#(\d+)/;
+var TICKET_IN_TITLE = /#(\d+)|^\s*(\d+):/;
 var PROFILE_LINE = /^profile:\s*(\S+)\s*·\s*(\S+)\s*·\s*(\S+)/m;
 var plannedProfile = (spec) => {
   const m = PROFILE_LINE.exec(spec);
@@ -504,6 +654,7 @@ function laneState({ ticket, task, tries, live, needsYou: needsYou2, idleMs }) {
   if (pr?.state === "Open") return reviewState(pr);
   if (live) return "Running";
   if (pr) return "PR open";
+  if (task?.status === "completed") return "In review";
   return ticket.blockers.length ? "Blocked" : "Queued";
 }
 function reviewState(pr) {
@@ -538,7 +689,10 @@ function questionOf(run2, worker) {
 }
 var isTry = (w) => !w.attention.includes("interruption");
 function laneOf(run2, ticket) {
-  const mine = isJiraKey(ticket.id) ? (title) => keyIn(ticket.id, title) : (title) => Number(TICKET_IN_TITLE.exec(title)?.[1]) === ticket.number;
+  const mine = isJiraKey(ticket.id) ? (title) => keyIn(ticket.id, title) : (title) => {
+    const m = TICKET_IN_TITLE.exec(title);
+    return Number(m?.[1] ?? m?.[2]) === ticket.number;
+  };
   const top = run2.tasks.filter((x) => !x.parentId && mine(x.title));
   const task = top.find((x) => mine(x.title.trim().split(/\s+/)[0])) ?? top[0] ?? run2.tasks.find((x) => mine(x.title)) ?? null;
   const at = (w) => run2.dispatches[w.dispatchId]?.dispatchedAt ?? "";
@@ -547,14 +701,17 @@ function laneOf(run2, ticket) {
   const worker = all.find((w) => w.dispatchId === task?.dispatchId) ?? tries.at(-1) ?? all.at(-1) ?? null;
   return { task, tries, worker, first: all[0] ?? null };
 }
-function buildTicket(t, run2, sessions, now) {
+function buildTicket(t, run2, sessions, now, work) {
   const { task, tries, worker, first } = run2 ? laneOf(run2, t) : { task: null, tries: [], worker: null, first: null };
   const at = (w) => run2?.dispatches[w.dispatchId]?.dispatchedAt ?? "";
   const dispatch = worker && run2?.dispatches[worker.dispatchId];
-  const question = run2 && worker ? questionOf(run2, worker) : null;
-  const lastOut = run2 && worker ? lastActivity(run2, worker) : null;
+  const agent = work?.agent ?? null;
+  const asks = agent?.state === "Needs you" ? { text: agent.message ?? "The session is waiting for you.", askedAt: agent.since ?? new Date(now).toISOString(), replySupported: false } : null;
+  const question = (run2 && worker ? questionOf(run2, worker) : null) ?? asks;
+  const lastOut = (run2 && worker ? lastActivity(run2, worker) : null) ?? (agent ? work.lastOutputAt : null);
+  const live = !!worker?.live || !!agent && agent.state !== "Idle";
   const planned = task ? plannedProfile(task.spec) : null;
-  const state = laneState({ ticket: t, task, tries: tries.length, live: !!worker?.live, needsYou: !!question, idleMs: lastOut === null ? null : now - lastOut });
+  const state = laneState({ ticket: t, task, tries: tries.length, live, needsYou: !!question, idleMs: lastOut === null ? null : now - lastOut });
   const firstFailure = tries.length ? run2?.dispatches[tries[0].dispatchId]?.failure ?? null : null;
   const stoppedEarly = task?.status === "dispatched" && !tries[0]?.live && !!firstFailure;
   const firstFailed = tries.length > 1 || tries.length === 1 && (task?.status === "failed" || stoppedEarly);
@@ -580,14 +737,15 @@ function buildTicket(t, run2, sessions, now) {
     startedAt: first ? at(first) || null : null,
     lastActivityAt: lastOut ? new Date(lastOut).toISOString() : null,
     error: state === "Failed" ? task?.result || "Failed" : null,
-    hasSession: !!worker && (!!worker.terminal && worker.terminal in run2.terminals || !!dispatch?.paneKey && sessions.has(dispatch.paneKey)),
-    holdsLane: !!worker?.live,
+    hasSession: !!agent?.terminal || !!worker && (!!worker.terminal && worker.terminal in run2.terminals || !!dispatch?.paneKey && sessions.has(dispatch.paneKey)),
+    holdsLane: live,
     question,
+    agent: agent && agentNow(agent),
     ...t.status ? { status: t.status } : {}
   };
 }
-function buildEpic({ tracker, run: run2, stored, sessions, now, cap, lastReadAt, readError }) {
-  const tickets = tracker.tickets.map((t) => buildTicket(t, run2, sessions, now));
+function buildEpic({ tracker, run: run2, stored, sessions, now, cap, lastReadAt, readError, work }) {
+  const tickets = tracker.tickets.map((t) => buildTicket(t, run2, sessions, now, work?.get(t.id)));
   const counts = countEpic(tickets, cap);
   const hasOrchestrator = !!run2?.run.coordinator && run2.run.coordinator in run2.terminals;
   const mergeReady = tickets.filter((t) => t.state === "Merge-ready");
@@ -1049,56 +1207,15 @@ function notifier(orca2) {
   return (epics, runs = []) => chain = chain.then(() => run2(epics, runs));
 }
 
-// src/worker/focus.ts
-var isFocus = (f, env, worktreeId, path) => !!f && (!!worktreeId && (worktreeId === f.workspaceId || worktreeId === f.rowId) || // An id names one worktree everywhere; the same folder may be another host's checkout, so a folder needs the environment too.
-!!path && path === f.path && f.env !== void 0 && env === f.env);
-var sameIdentity = (workspaceId, row) => workspaceId.startsWith("identity:") && (!!row.identity && workspaceId === `identity:${row.identity}` || !!row.address && workspaceId === row.address || !!row.instanceId && workspaceId.slice(workspaceId.lastIndexOf(":") + 1) === row.instanceId);
-function resolved(f, trees) {
-  if (f.env !== void 0 && f.path) return f;
-  for (const [env, rows] of trees) {
-    const row = rows.find((r) => sameIdentity(f.workspaceId, r));
-    if (row) return f.env === void 0 ? { ...f, path: row.path, env } : { ...f, path: f.path ?? row.path };
-  }
-  return f;
-}
-function homesOf(runs) {
-  const out = /* @__PURE__ */ new Map();
-  for (const [id, s] of runs) {
-    const env = s.environment ?? null;
-    const homes = [s.run.coordinator, ...s.workers.map((w) => w.terminal)].map((h) => h ? s.panes?.[h] : void 0).filter((p) => !!p).map((p) => ({ env, worktreeId: p.worktreeId, path: p.path }));
-    if (homes.length) out.set(id, homes);
-  }
-  return out;
-}
-function owned(f, { runs, trees, starts, lineage, homes }) {
-  const mine = /* @__PURE__ */ new Set();
-  if (!f) return mine;
-  f = resolved(f, trees);
-  for (const [id, workspace] of starts) if (workspace && (workspace === f.workspaceId || workspace === f.rowId)) mine.add(id);
-  for (const [id, hs] of homes) if (hs.some((h) => isFocus(f, h.env, h.worktreeId, h.path))) mine.add(id);
-  for (const [env, rows] of trees) {
-    for (const row of rows) {
-      if (!isFocus(f, env, row.id, row.path) && !sameIdentity(f.workspaceId, row)) continue;
-      const parent = row.parent ? rows.find((r) => r.id === row.parent) : void 0;
-      for (const epic of [...row.epics ?? [], ...parent?.epics ?? []]) mine.add(epic);
-      const tied = row.run ? lineage.get(`${env}|${row.run}`)?.epic : void 0;
-      if (tied) mine.add(tied);
-      const made = /* @__PURE__ */ new Set([row.run, ...row.made ?? []]);
-      for (const [id, s] of runs) if (made.has(s.run.id) && (s.environment ?? null) === env) mine.add(id);
-    }
-  }
-  return mine;
-}
-
 // src/worker/status-bar.ts
 var sum = (epics, f) => epics.reduce((n, e) => n + f(e), 0);
 var needsYou = (e) => e.counts.needsYou + e.counts.stuck;
 function tooltipLine(e, several) {
   const needs = needsYou(e);
-  const named = several && needs === 1 ? e.tickets.find((t) => t.state === "Needs you" || t.state === "Stuck") : void 0;
+  const named2 = several && needs === 1 ? e.tickets.find((t) => t.state === "Needs you" || t.state === "Stuck") : void 0;
   const parts = [
     `${e.counts.activeLanes} of ${e.counts.cap} lanes active`,
-    needs && (named ? `${labelOf(named.id)} needs you` : `${needs} needs you`),
+    needs && (named2 ? `${labelOf(named2.id)} needs you` : `${needs} needs you`),
     e.counts.failed && `${e.counts.failed} failed`
   ];
   return `Epic ${hash(e)}: ${parts.filter(Boolean).join(", ")}`;
@@ -1216,7 +1333,7 @@ function shared(m, key, read) {
   return p;
 }
 function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2, slowTickMs = SLOW_TICK_MS, softMs = SOFT_MS }) {
-  const iso = () => new Date(now()).toISOString();
+  const iso2 = () => new Date(now()).toISOString();
   let stored = {};
   let storedRuns = {};
   let pendingTasks = [];
@@ -1233,6 +1350,10 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
   const linkCheck = /* @__PURE__ */ new Map();
   const trees = /* @__PURE__ */ new Map();
   let homes = {};
+  const spaces = /* @__PURE__ */ new Map();
+  const spaceReads = /* @__PURE__ */ new Map();
+  const spaceErrors = /* @__PURE__ */ new Map();
+  let ticketAt = /* @__PURE__ */ new Map();
   const repoAt = /* @__PURE__ */ new Map();
   const jiraUrls = /* @__PURE__ */ new Map();
   const jiraRepos = /* @__PURE__ */ new Map();
@@ -1328,7 +1449,7 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
   const headsOf = (reads, env, repo) => shared(reads.heads, `${env}|${repo}`, () => viaEnv(env, listPrHeads(cliFor(env), repo)));
   const prsOf = (reads, env, repo, heads) => shared(reads.prs, `${env}|${repo}|${heads.map((h) => h.number).sort((a, b) => a - b)}`, () => viaEnv(env, readPrs(cliFor(env), repo, heads)));
   const prsSeen = /* @__PURE__ */ new Map();
-  let all = { epics: [], runs: [], lanes: { inUse: 0, cap: DEFAULT_CAP }, activity: [] };
+  let all = { epics: [], runs: [], workspaces: [], lanes: { inUse: 0, cap: DEFAULT_CAP }, activity: [] };
   let model = all;
   let focus = null;
   let focusRead = false;
@@ -1442,9 +1563,9 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
     const [all2, { last: terminals, panes }] = await (take(sweptRuns, environment) ?? Promise.all([readRuns(c), readTerminalList(c)]));
     const newest = /* @__PURE__ */ new Map();
     for (const r of all2) {
-      const named = runOfObjective(r.objective, r.id, tm.parse);
-      const id = named ? named.id : idOf(r) ?? lineage.get(`${environment}|${r.id}`)?.epic;
-      if (id && (!newest.has(id) || newest.get(id).run.createdAt < r.createdAt)) newest.set(id, { run: r, kind: named?.kind });
+      const named2 = runOfObjective(r.objective, r.id, tm.parse);
+      const id = named2 ? named2.id : idOf(r) ?? lineage.get(`${environment}|${r.id}`)?.epic;
+      if (id && (!newest.has(id) || newest.get(id).run.createdAt < r.createdAt)) newest.set(id, { run: r, kind: named2?.kind });
     }
     for (const [id, n] of newest) if (removedBefore(id, n)) newest.delete(id);
     const agentsRead = newest.size ? (earlyAgents ?? readAgents(c)).catch((e) => (orca2.log(`agent list: ${message(e)}`), {})) : {};
@@ -1452,9 +1573,9 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
     return new Map([...newest].map(([id, { run: run2, kind }], i) => [id, { ...reads[i], run: run2, terminals, environment, agents, panes, ...kind && { kind } }]));
   }
   const idOf = (r) => {
-    const named = runOfObjective(r.objective, r.id, tm.parse);
+    const named2 = runOfObjective(r.objective, r.id, tm.parse);
     const words = r.objective.split(/\s+/);
-    return named ? named.id : words.map((w) => tm.parse(w)?.id).find(Boolean) ?? words.map(jiraLink).find(Boolean);
+    return named2 ? named2.id : words.map((w) => tm.parse(w)?.id).find(Boolean) ?? words.map(jiraLink).find(Boolean);
   };
   const sweptLinks = /* @__PURE__ */ new Map();
   const sweptRuns = /* @__PURE__ */ new Map();
@@ -1571,7 +1692,7 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
           for (const id of ids) {
             await check(id, async () => {
               const epic2 = await viaEnv(env, tmFor(env).epic(id));
-              if (epic2.tickets.length) trackers.set(id, { epic: epic2, at: iso() });
+              if (epic2.tickets.length) trackers.set(id, { epic: epic2, at: iso2() });
               return epic2.tickets.length > 0;
             });
           }
@@ -1586,7 +1707,7 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
             lineage.set(`${env}|${run2}`, { epic, path: l.path });
           }
         }));
-        trees.set(env, links2.map((l) => ({ id: l.id, path: l.path, parent: l.parent, run: l.run, made: l.runs, epics: epicsAt.get(l.path), identity: l.identity, instanceId: l.instanceId, address: l.address })));
+        trees.set(env, links2.map((l) => ({ id: l.id, path: l.path, parent: l.parent, run: l.run, task: l.task, made: l.runs, epics: epicsAt.get(l.path), identity: l.identity, instanceId: l.instanceId, address: l.address })));
         for (const [key, { path }] of lineage) {
           if (key.startsWith(`${env}|`) && !parents.get(path)) {
             lineage.delete(key);
@@ -1625,9 +1746,9 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
         const done = (async () => {
           try {
             const read = (p) => env ? within(READ_MS, p(tmFor(env))) : p(tm);
-            if (issue) issues.set(id, { issue: await read((t2) => t2.issue(id)), at: iso() });
-            else if (isJiraKey(id)) trackers.set(id, { epic: await readJira(id, env, reads), at: iso() });
-            else trackers.set(id, { epic: await read((t2) => t2.epic(id)), at: iso() });
+            if (issue) issues.set(id, { issue: await read((t2) => t2.issue(id)), at: iso2() });
+            else if (isJiraKey(id)) trackers.set(id, { epic: await readJira(id, env, reads), at: iso2() });
+            else trackers.set(id, { epic: await read((t2) => t2.epic(id)), at: iso2() });
             ghErrors.delete(key);
           } catch (e) {
             const limited = e instanceof CliError && e.code === "rate_limited";
@@ -1696,7 +1817,8 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
         timed(() => readOrca(envs, ok)),
         timed(async () => {
           tied = await readLinked(forceGh, reads, envs, ok);
-        })
+        }),
+        readWork(envs)
       ]);
       for (const env of envs) if (ok.has(`runs|${env}`) && ok.has(`worktrees|${env}`)) discovered.delete(env);
       if (tied) orcaMs += await timed(() => readOrca(envs, ok));
@@ -1711,11 +1833,13 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
       const cap = await laneCap();
       const sessionKeys = new Set(Object.keys(sessions));
       const epicRun = (id) => runs.get(id)?.kind ? null : runs.get(id) ?? null;
+      const at = /* @__PURE__ */ new Map();
       const epics = ids.map((id) => {
         const read = trackers.get(id);
         const tracker = read?.epic ?? (isJiraKey(id) ? { id, title: id, url: jiraUrls.get(id) ?? "", kind: "jira", tickets: [] } : { id, title: id, url: tm.parse(id)?.url ?? "", kind: tm.kind, tickets: [] });
-        return buildEpic({ tracker, run: epicRun(id), stored: stored[id], sessions: sessionKeys, now: now(), cap, lastReadAt: read?.at ?? null, readError: ghErrors.get(id) ?? orcaErrors.get(epicRun(id)?.environment ?? null) ?? null });
+        return buildEpic({ work: workOf(tracker, epicRun(id), at), tracker, run: epicRun(id), stored: stored[id], sessions: sessionKeys, now: now(), cap, lastReadAt: read?.at ?? null, readError: ghErrors.get(id) ?? orcaErrors.get(epicRun(id)?.environment ?? null) ?? null });
       });
+      ticketAt = at;
       epics.sort((a, b) => (b.startedAt ?? "").localeCompare(a.startedAt ?? ""));
       let built = runIds.map((id) => {
         const state = runs.get(id)?.kind ? runs.get(id) : null;
@@ -1735,13 +1859,13 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
         });
       });
       built.sort((a, b) => (b.startedAt ?? "").localeCompare(a.startedAt ?? ""));
-      const { events, next } = diffActivity(snapshot, epics.filter((e) => trackers.has(e.id)), iso());
+      const { events, next } = diffActivity(snapshot, epics.filter((e) => trackers.has(e.id)), iso2());
       for (const id of Object.keys(next)) if (!visible(id)) delete next[id];
       if (JSON.stringify(next) !== JSON.stringify(snapshot)) {
         snapshot = next;
         await save("snapshot", snapshot);
       }
-      const diffed = diffRuns(runSnapshot, built.filter((r) => r.kind === "task" || issues.has(r.id)), iso());
+      const diffed = diffRuns(runSnapshot, built.filter((r) => r.kind === "task" || issues.has(r.id)), iso2());
       for (const id of Object.keys(diffed.next)) if (!visibleRun(id)) delete diffed.next[id];
       if (JSON.stringify(diffed.next) !== JSON.stringify(runSnapshot)) {
         runSnapshot = diffed.next;
@@ -1758,6 +1882,8 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
       all = {
         epics,
         runs: built,
+        // Filled by `publish`: they follow the focus.
+        workspaces: [],
         lanes: { inUse, cap },
         activity: activity.filter(
           (a) => isRunEvent(a) ? shownRuns.has(a.runId) && a.at > (storedRuns[a.runId]?.removed ?? "") : shown.has(a.epicId) && a.at > (stored[a.epicId]?.removed ?? "")
@@ -1777,6 +1903,58 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
       orca2.log(`refresh: ${message(e)}`);
     }
   }
+  async function readWork(envs) {
+    await Promise.all(
+      [null, ...envs].map(async (env) => {
+        if (suspect(env)) return;
+        const out = spaceReads.get(env);
+        const read = out ?? viaEnv(env, readSpaces(cliFor(env), env)).then(
+          (rows) => void (spaces.set(env, rows), spaceErrors.delete(env)),
+          (e) => {
+            if (spaceErrors.get(env) !== message(e)) orca2.log(`worktree ps${env ? ` (${env})` : ""}: ${message(e)}`);
+            spaceErrors.set(env, message(e));
+          }
+        ).finally(() => spaceReads.delete(env));
+        spaceReads.set(env, read);
+        if (!env) return read;
+        if (!await settles(read, out ? 0 : budget())) void read.then(() => !stopped && publish());
+      })
+    );
+  }
+  const treeOf = (s) => trees.get(s.env)?.find((t) => t.id === s.id);
+  const atCoordinator = (run2, s) => {
+    const pane = run2?.run.coordinator ? run2.panes?.[run2.run.coordinator] : void 0;
+    return !!pane && (run2.environment ?? null) === s.env && (pane.worktreeId === s.id || pane.path === s.path);
+  };
+  function workOf(tracker, run2, at) {
+    const found = /* @__PURE__ */ new Map();
+    for (const [env, rows] of spaces) {
+      const ties = (s) => {
+        const t = treeOf(s);
+        return !!t?.epics?.includes(tracker.id) || !!t?.run && (t.run === run2?.run.id || lineage.get(`${env}|${t.run}`)?.epic === tracker.id) || atCoordinator(run2, s);
+      };
+      const repos = new Set(rows.filter(ties).map((s) => s.repoId));
+      for (const s of rows) {
+        if (!s.repoId || !repos.has(s.repoId)) continue;
+        const task = treeOf(s)?.task;
+        const ticket = ticketFor(s, tracker.tickets, task ? run2?.tasks.find((t) => t.id === task)?.title : null);
+        if (!ticket) continue;
+        found.set(ticket.id, [...found.get(ticket.id) ?? [], s]);
+        at.set(spaceKey(s), { epic: tracker.id, ticket: ticket.id });
+      }
+    }
+    return new Map([...found].map(([id, own]) => [id, { agent: topAgent(own.flatMap((s) => s.agents)), lastOutputAt: Math.max(0, ...own.map((s) => s.lastOutputAt ?? 0)) || null }]));
+  }
+  function workspacesOf(mine) {
+    return familyOf(focus, spaces).flatMap((s, i) => {
+      const at = ticketAt.get(spaceKey(s));
+      const wasHome = (id) => !s.agents.length && !!homes[id]?.some((h) => h.env === s.env && (h.worktreeId === s.id || h.path === s.path));
+      const run2 = all.runs.find((r) => mine.has(r.id) && (atCoordinator(runs.get(r.id), s) || wasHome(r.id)));
+      const epic = all.epics.find((e) => mine.has(e.id) && (treeOf(s)?.epics?.includes(e.id) || atCoordinator(runs.get(e.id), s)));
+      const shownIn = (at && mine.has(at.epic) ? at.ticket : null) ?? run2?.id ?? epic?.id ?? null;
+      return shownIn || s.agents.length || s.pr || s.issue ? [workspaceOf(s, i === 0, shownIn)] : [];
+    });
+  }
   function publish() {
     if (!hasAll) return;
     const mine = owned(focus, {
@@ -1789,6 +1967,7 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
     model = {
       epics: all.epics.filter((e) => mine.has(e.id)),
       runs: all.runs.filter((r) => mine.has(r.id)),
+      workspaces: workspacesOf(mine),
       lanes: all.lanes,
       activity: all.activity.filter((a) => mine.has(isRunEvent(a) ? a.runId : a.epicId))
     };
@@ -1876,9 +2055,9 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
     const host = parsed === "local" ? null : parsed;
     const identity = ctx.workspaceId.startsWith("identity:");
     const byId = workspaces.find((w) => w.id === ctx.workspaceId);
-    const named = workspaces.filter((w) => w.branch === ctx.branch && w.name === ctx.displayName);
-    const byName = named.find((w) => !host || w.hostId === host);
-    const row = byId ?? byName ?? (host ? named.find((w) => !w.hostId) : void 0);
+    const named2 = workspaces.filter((w) => w.branch === ctx.branch && w.name === ctx.displayName);
+    const byName = named2.find((w) => !host || w.hostId === host);
+    const row = byId ?? byName ?? (host ? named2.find((w) => !w.hostId) : void 0);
     const rowId = (byId ?? (host ? byName : void 0))?.id ?? ctx.workspaceId;
     const known = identity && !byId ? resolved({ workspaceId: ctx.workspaceId, rowId, path: null }, trees).path : null;
     return { workspaceId: ctx.workspaceId, rowId, path: known ?? row?.path ?? ctx.workspaceId.split("::")[1] ?? null, hostId: row?.hostId, remote: identity && !byId };
@@ -2030,10 +2209,10 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
     const wrong = await notIn(ws, parsed.id.slice(0, parsed.id.lastIndexOf("#")));
     if (wrong) return wrong;
     const skill2 = await orchestratorSkill();
-    const at = iso();
+    const at = iso2();
     const failed2 = await launch(ws, promptFor(epic.url, { skill: skill2, cap: await laneCap(), notes }));
     if (failed2) return failed2;
-    trackers.set(parsed.id, { epic, at: iso() });
+    trackers.set(parsed.id, { epic, at: iso2() });
     ghErrors.delete(parsed.id);
     stored[parsed.id] = { startedAt: at, startedBy: "start-epic", workspace: ws.workspaceId, ...mine?.removed ? { removed: mine.removed } : {}, ...env ? { environment: env } : {} };
     await save("epics", stored);
@@ -2067,10 +2246,10 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
     if (justStarted(mine, runs.get(id))) return { error: "already_running", reason: `${id} was started a moment ago.` };
     const wrong = await notIn(ws, id.slice(0, id.lastIndexOf("#")));
     if (wrong) return wrong;
-    const at = iso();
+    const at = iso2();
     const failed2 = await launch(ws, runPromptFor({ kind: "issue", url: issue.url, number: issue.number, title: issue.title }, notes));
     if (failed2) return failed2;
-    issues.set(id, { issue, at: iso() });
+    issues.set(id, { issue, at: iso2() });
     ghErrors.delete(ghKey(id, true));
     storedRuns[id] = { startedAt: at, startedBy: "start", workspace: ws.workspaceId, ...mine?.removed ? { removed: mine.removed } : {}, ...env ? { environment: env } : {} };
     await save("runs", storedRuns);
@@ -2081,7 +2260,7 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
     if (pendingTasks.some((p) => p.text === text && now() - Date.parse(p.at) < START_GRACE_MS)) return { error: "already_running", reason: "This task was started a moment ago." };
     const here = await focusedHere("Open a workspace first.");
     if ("error" in here) return here;
-    const at = iso();
+    const at = iso2();
     const failed2 = await launch(here.ws, runPromptFor({ kind: "task", text }, notes));
     if (failed2) return failed2;
     pendingTasks = [...pendingTasks, { text, at, workspace: here.ws.workspaceId }];
@@ -2091,7 +2270,7 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
   }
   orca2.panels.handle("epic.remove", async ({ epicId: given }) => {
     const epicId = tm.parse(given)?.id ?? given;
-    stored[epicId] = { removed: iso() };
+    stored[epicId] = { removed: iso2() };
     delete snapshot[epicId];
     await save("epics", stored);
     await save("snapshot", snapshot);
@@ -2100,7 +2279,7 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
   });
   orca2.panels.handle("run.remove", async ({ runId: given }) => {
     const runId = given.startsWith("task:") ? given : tm.parse(given)?.id ?? given;
-    storedRuns[runId] = { removed: iso() };
+    storedRuns[runId] = { removed: iso2() };
     delete runSnapshot[runId];
     await save("runs", storedRuns);
     await save("runSnapshot", runSnapshot);
@@ -2159,7 +2338,13 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
     }
     return { opened: false, reason };
   }
-  orca2.panels.handle("session.open", async ({ kind, ticketId, epicId, runId, laneId }) => {
+  const showAgent = (own) => {
+    const agent = topAgent(own.flatMap((s) => s.agents));
+    return agent?.terminal ? show(own.find((s) => s.agents.includes(agent)).env, agent.terminal, agent.paneKey, "") : null;
+  };
+  orca2.panels.handle("session.open", async ({ kind, ticketId, epicId, runId, laneId, workspaceId }) => {
+    const everywhere = [...spaces.values()].flat();
+    if (kind === "workspace") return showAgent(everywhere.filter((s) => spaceKey(s) === workspaceId)) ?? { opened: false, reason: "This workspace has no session." };
     if (runId) {
       const s = runState2(runId);
       if (kind === "lane") {
@@ -2170,6 +2355,8 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
       return show(s?.environment, handle2, handle2 ? s?.panes?.[handle2]?.paneKey : null, "This run has no session.");
     }
     const found = kind === "lane" && ticketId ? ticketOf(ticketId) : null;
+    const here = found && showAgent(everywhere.filter((s) => ticketAt.get(spaceKey(s))?.ticket === found.ticket.id));
+    if (here) return here;
     const lane = found?.run ? laneOf(found.run, found.ticket).worker : null;
     const handleRun = kind === "lane" ? found?.run : epicId ? runs.get(tm.parse(epicId)?.id ?? epicId) : null;
     const handle = kind === "lane" ? lane?.terminal : handleRun?.run.coordinator;

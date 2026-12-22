@@ -24,6 +24,9 @@ export function ago(from: string, now: number): string {
   return `${Math.floor(mins / 1440)} d`
 }
 
+/** The host cuts a Collapsible's title at one line, so a longer one is written in full in the open row. */
+export const titleCut = (title: string): boolean => title.length > 36
+
 /** Atoms have no line clamp, so the 2-line clamp is a length cut: about two lines at 350 wide. */
 export const QUESTION_MAX = 120
 export const clamp = (text: string, max = QUESTION_MAX): string => (text.length > max ? `${text.slice(0, max).trimEnd()}…` : text)

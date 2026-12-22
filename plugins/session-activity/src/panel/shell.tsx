@@ -10,8 +10,10 @@ import { TicketRow } from './ticket-row'
 import { ActivityTab } from './activity-tab'
 import { LanesTab } from './lanes-tab'
 import { RunList, goToRun, runView } from './run-card'
+import { AgentText, WorkList } from './work'
+import { closedLine, groupTickets, workingCount } from './work/derive'
 import { ago, askedLine, callouts, clamp, epicTitle, finishedLast, foldedAsks, foldedTitle, sourceName, totals, trackerName } from './shell-derive'
-import { modelAtom, openEpicsAtom, openTicketsAtom, startOpenAtom, tabAtom } from './shell-state'
+import { modelAtom, openClosedAtom, openEpicsAtom, openTicketsAtom, startOpenAtom, tabAtom } from './shell-state'
 
 const isFirstLoad = (e: Epic) => e.lastReadAt === null && e.tickets.length === 0
 const mergedLine = (e: Epic) => `${e.counts.merged} of ${e.counts.total} merged`
@@ -58,16 +60,34 @@ function Alerts({ epics, now }: { epics: Epic[]; now: number }) {
   )
 }
 
+/** An epic's tickets: what moves now on top, then what waits, and the finished ones folded. */
 function Tickets({ epic, now }: { epic: Epic; now: number }) {
   const openTickets = read(openTicketsAtom)
+  const { active, waiting, closed } = groupTickets(epic.tickets)
+  const rows = (tickets: Ticket[]) =>
+    tickets.map((t) => (
+      <TicketRow key={t.id} ticket={t} epic={epic} now={now} open={openTickets[t.id] ?? false} onOpenChange={(o) => update(openTicketsAtom, (m) => ({ ...m, [t.id]: o }))} />
+    ))
+  const openClosed = read(openClosedAtom)[epic.id] ?? active.length + waiting.length === 0
   return (
     <Stack gap="sm">
-      {[...epic.tickets].sort((a, b) => a.number - b.number).map((t) => (
-        <TicketRow key={t.id} ticket={t} epic={epic} now={now} open={openTickets[t.id] ?? false} onOpenChange={(o) => update(openTicketsAtom, (m) => ({ ...m, [t.id]: o }))} />
-      ))}
+      {active.length > 0 && <Text muted size="xs">{`In progress · ${active.length}`}</Text>}
+      {rows(active)}
+      {waiting.length > 0 && <Text muted size="xs">{`To do · ${waiting.length}`}</Text>}
+      {rows(waiting)}
+      {closed.length > 0 && (
+        <Collapsible title={closedLine(closed)} open={openClosed} onChange={(o) => update(openClosedAtom, (m) => ({ ...m, [epic.id]: o }))}>
+          <Stack gap="sm">{rows(closed)}</Stack>
+        </Collapsible>
+      )}
     </Stack>
   )
 }
+
+/** The agent of the epic's own session. */
+const Orchestrator = ({ epic, now }: { epic: Epic; now: number }) => (
+  <AgentText agent={read(modelAtom)?.workspaces.find((w) => w.shownIn === epic.id)?.agent} now={now} who="Orchestrator" />
+)
 
 function Group({ epic, index, now }: { epic: Epic; index: number; now: number }) {
   const open = read(openEpicsAtom)[epic.id] ?? index === 0
@@ -77,6 +97,7 @@ function Group({ epic, index, now }: { epic: Epic; index: number; now: number })
         <Stack gap="sm">
           <EpicEnd epic={epic} />
           <Progress label={mergedLine(epic)} value={percent(epic)} />
+          <Orchestrator epic={epic} now={now} />
           <Tickets epic={epic} now={now} />
         </Stack>
       )}
@@ -104,11 +125,13 @@ const StartButton = ({ start }: { start: Omit<StartEpicProps, 'placement'> }) =>
 function Badges({ epics, runs = [] }: { epics: Epic[]; runs?: Run[] }) {
   const { isOpen } = runView(runs, epics)
   const asks = foldedAsks(epics, read(openTicketsAtom), read(openEpicsAtom), read(tabAtom) === 'tickets') + runs.filter((r) => r.state === 'Needs you' && !isOpen(r)).length
+  const working = workingCount(read(modelAtom)?.workspaces ?? [])
   const failed = totals(epics).failed + runs.filter((r) => r.state === 'Failed').length
   return (
     <>
       {asks > 0 && <Badge tone="warning">{`${asks} needs you`}</Badge>}
       {failed > 0 && <Badge tone="danger">{`${failed} failed`}</Badge>}
+      {working > 0 && <Badge tone="accent">{`${working} working`}</Badge>}
     </>
   )
 }
@@ -139,21 +162,24 @@ function Header({ epics }: { epics: Epic[] }) {
           <StartButton start={start} />
         </Row>
       )}
+      {!isFirstLoad(one) && <Orchestrator epic={one} now={Date.now()} />}
     </Stack>
   )
 }
 
-/** Nothing runs: the empty Activity view. The toggle hides while the form is open, so its Cancel closes it, and so does the empty line (§12). */
-function Empty({ start }: { start: Omit<StartEpicProps, 'placement'> }) {
+/** No epic or run: the workspace's own work, or the empty Activity view. The toggle hides while the form is open, so its Cancel closes it, and so does the empty line (§12). */
+function Plain({ start, model, now }: { start: Omit<StartEpicProps, 'placement'>; model: Model; now: number }) {
   const formOpen = start.open || read(formAtom).open
   return (
     <Stack gap="md">
       <Row gap="sm" align="center" wrap>
         <Heading level={3}>Activity</Heading>
+        <Badges epics={[]} />
         <StartButton start={start} />
       </Row>
       <StartEpic {...start} placement="form" />
-      {!formOpen && <Text muted>No activity yet. Press Start to run an epic, an issue or a task.</Text>}
+      <WorkList workspaces={model.workspaces} now={now} />
+      {!formOpen && !model.workspaces.length && <Text muted>No activity yet. Press Start to run an epic, an issue or a task.</Text>}
     </Stack>
   )
 }
@@ -202,6 +228,7 @@ function EpicTabs({ epics, model, now }: { epics: Epic[]; model: Model; now: num
           <Row><Link href={one.url}>{`${labelOf(one.id)} on ${trackerName(one)}`}</Link></Row>
           {isFirstLoad(one) ? loading(one) : <Progress label={mergedLine(one)} value={percent(one)} />}
           {!isFirstLoad(one) && <Text muted size="xs">{lanesLine(one)}</Text>}
+          {!isFirstLoad(one) && <Orchestrator epic={one} now={now} />}
           <ReadError epics={epics} now={now} />
           <EpicEnd epic={one} />
         </Stack>
@@ -236,6 +263,7 @@ function WithRuns({ model, epics, now }: { model: Model; epics: Epic[]; now: num
         <RunAlerts runs={model.runs} epics={epics} />
       </Stack>
       <RunList runs={model.runs} epics={epics} now={now} allFail={model.runs.every((r) => r.readError)} />
+      <WorkList workspaces={model.workspaces} now={now} />
       {epics.length > 0 && <EpicTabs epics={epics} model={model} now={now} />}
     </Stack>
   )
@@ -247,7 +275,7 @@ export function Shell() {
   const start = useStart(model?.epics ?? [])
   const now = Date.now()
   if (!model) return <Spinner label="Loading" labelHidden />
-  if (model.epics.length === 0 && model.runs.length === 0) return <Empty start={start} />
+  if (model.epics.length === 0 && model.runs.length === 0) return <Plain start={start} model={model} now={now} />
   // The worker lists the newest start first; groups and failures read in start order.
   const epics = finishedLast([...model.epics].sort((a, b) => (a.startedAt ?? '').localeCompare(b.startedAt ?? '')))
   if (model.runs.length > 0) return <WithRuns model={model} epics={epics} now={now} />
@@ -265,6 +293,7 @@ export function Shell() {
       <ReadError epics={epics} now={now} />
       {epics.length === 1 && <EpicEnd epic={epics[0]} />}
       <StartEpic {...start} placement="form" />
+      <WorkList workspaces={model.workspaces} now={now} />
       <Tabs label="Panel" value={tab} onChange={(v) => set(tabAtom, v)}>
         <Tab value="tickets" label="Tickets" />
         <Tab value="lanes" label="Lanes" />

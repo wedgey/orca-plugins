@@ -4,7 +4,7 @@ import type { OrcaWorkerApi } from 'orca/worker'
 import { isRunEvent, type ActivityEvent, type Epic, type Model, type ReadError, type Run, type RunActivityEvent, type StartError } from '../model/types'
 import { registerStartEpic } from './start-epic'
 import { appendActivity, diffActivity, type Snapshot } from './activity'
-import { buildEpic, currentAsks, laneOf, questionOf, type StoredEpic } from './build'
+import { buildEpic, currentAsks, laneOf, questionOf, type StoredEpic, type Work } from './build'
 import { CliError, type Cli } from './cli'
 import { CONTRACT } from './contract-copy'
 import { gitHub, listPrHeads, readPrs, type PrHead, type TaskManager, type TitledPr, type TrackerEpic, type TrackerIssue } from './github'
@@ -13,6 +13,7 @@ import { notifier } from './notifications'
 import { homesOf, owned, resolved, type Focus, type Home, type Tree } from './focus'
 import { links as linksAny, locate, within, orca as orcaCli, readAgents, readLinks, readRun, readRuns, readTerminalList, type Location, type OrcaDispatch, type OrcaRunState, type OrcaWorker, type WorktreeLinks } from './orca'
 import { buildRun, diffRuns, runOfObjective, runPromptFor, withStepStarts, type RunSnapshot, type StoredRun } from './runs'
+import { familyOf, readSpaces, spaceKey, ticketFor, topAgent, workspaceOf, type Space } from './spaces'
 import { statusBar } from './status-bar'
 
 export const POLL_MS = 30_000
@@ -106,6 +107,12 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
   const trees = new Map<string | null, Tree[]>()
   /** Each shown epic's and run's terminals last seen open, kept in storage so a run whose sessions closed still belongs to its workspace after a reload. */
   let homes: Record<string, Home[]> = {}
+  /** Each runtime's workspaces with their agents and PRs, kept while it is down. */
+  const spaces = new Map<string | null, Space[]>()
+  const spaceReads = new Map<string | null, Promise<void>>()
+  const spaceErrors = new Map<string | null, string>()
+  /** The ticket each workspace works, by `spaceKey`, from the last refresh. */
+  let ticketAt = new Map<string, { epic: string; ticket: string }>()
   const repoAt = new Map<string, string>()
   /** A Jira epic's link and the repos of the worktrees that link it, whose PRs may name its tickets. */
   const jiraUrls = new Map<string, string>()
@@ -241,7 +248,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
   /** Each Jira epic's last matched PRs per environment and repo, which the next refresh reads early. */
   const prsSeen = new Map<string, { env: string | null; repo: string; heads: PrHead[] }[]>()
   /** Every shown epic and run, whichever workspace they belong to: the status bar, notifications and starts read it. */
-  let all: Model = { epics: [], runs: [], lanes: { inUse: 0, cap: DEFAULT_CAP }, activity: [] }
+  let all: Model = { epics: [], runs: [], workspaces: [], lanes: { inUse: 0, cap: DEFAULT_CAP }, activity: [] }
   /** What the panel gets: only the focused workspace's work. */
   let model: Model = all
   /** The focused workspace; null when none is. */
@@ -546,7 +553,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
             lineage.set(`${env}|${run}`, { epic: epic!, path: l.path })
           }
         }))
-        trees.set(env, links.map((l) => ({ id: l.id, path: l.path, parent: l.parent, run: l.run, made: l.runs, epics: epicsAt.get(l.path), identity: l.identity, instanceId: l.instanceId, address: l.address })))
+        trees.set(env, links.map((l) => ({ id: l.id, path: l.path, parent: l.parent, run: l.run, task: l.task, made: l.runs, epics: epicsAt.get(l.path), identity: l.identity, instanceId: l.instanceId, address: l.address })))
         for (const [key, { path }] of lineage) {
           if (key.startsWith(`${env}|`) && !parents.get(path)) {
             lineage.delete(key)
@@ -680,7 +687,8 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
         timed(() => readOrca(envs, ok)),
         timed(async () => {
           tied = await readLinked(forceGh, reads, envs, ok)
-        })
+        }),
+        readWork(envs)
       ])
       // A host whose read was skipped or failed stays discovered, or it would drop out until the next sweep.
       for (const env of envs) if (ok.has(`runs|${env}`) && ok.has(`worktrees|${env}`)) discovered.delete(env)
@@ -697,11 +705,13 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
       const cap = await laneCap()
       const sessionKeys = new Set(Object.keys(sessions))
       const epicRun = (id: string) => (runs.get(id)?.kind ? null : (runs.get(id) ?? null))
+      const at: typeof ticketAt = new Map()
       const epics: Epic[] = ids.map((id) => {
         const read = trackers.get(id)
         const tracker: TrackerEpic = read?.epic ?? (isJiraKey(id) ? { id, title: id, url: jiraUrls.get(id) ?? '', kind: 'jira', tickets: [] } : { id, title: id, url: tm.parse(id)?.url ?? '', kind: tm.kind, tickets: [] })
-        return buildEpic({ tracker, run: epicRun(id), stored: stored[id], sessions: sessionKeys, now: now(), cap, lastReadAt: read?.at ?? null, readError: ghErrors.get(id) ?? orcaErrors.get(epicRun(id)?.environment ?? null) ?? null })
+        return buildEpic({ work: workOf(tracker, epicRun(id), at), tracker, run: epicRun(id), stored: stored[id], sessions: sessionKeys, now: now(), cap, lastReadAt: read?.at ?? null, readError: ghErrors.get(id) ?? orcaErrors.get(epicRun(id)?.environment ?? null) ?? null })
       })
+      ticketAt = at
       epics.sort((a, b) => (b.startedAt ?? '').localeCompare(a.startedAt ?? ''))
       let built: Run[] = runIds.map((id) => {
         const state = runs.get(id)?.kind ? runs.get(id)! : null
@@ -746,6 +756,8 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
       all = {
         epics,
         runs: built,
+        // Filled by `publish`: they follow the focus.
+        workspaces: [],
         lanes: { inUse, cap },
         activity: activity.filter((a) =>
           isRunEvent(a) ? shownRuns.has(a.runId) && a.at > (storedRuns[a.runId]?.removed ?? '') : shown.has(a.epicId) && a.at > (stored[a.epicId]?.removed ?? '')
@@ -767,6 +779,76 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     }
   }
 
+  /** Reads every tracked runtime's workspaces. A failed or late read keeps the last rows; a late one shows at once and joins its tickets at the next refresh. */
+  async function readWork(envs: string[]) {
+    await Promise.all(
+      [null, ...envs].map(async (env) => {
+        if (suspect(env)) return
+        const out = spaceReads.get(env)
+        const read =
+          out ??
+          viaEnv(env, readSpaces(cliFor(env), env))
+            .then(
+              (rows) => void (spaces.set(env, rows), spaceErrors.delete(env)),
+              (e: unknown) => {
+                if (spaceErrors.get(env) !== message(e)) orca.log(`worktree ps${env ? ` (${env})` : ''}: ${message(e)}`)
+                spaceErrors.set(env, message(e))
+              }
+            )
+            .finally(() => spaceReads.delete(env))
+        spaceReads.set(env, read)
+        if (!env) return read
+        // Posted, not refreshed: a host that always answers late would start refresh after refresh.
+        if (!(await settles(read, out ? 0 : budget()))) void read.then(() => !stopped && publish())
+      })
+    )
+  }
+
+  const treeOf = (s: Space) => trees.get(s.env)?.find((t) => t.id === s.id)
+
+  /** Whether the run's own session is open in this workspace now. */
+  const atCoordinator = (run: OrcaRunState | null | undefined, s: Space): boolean => {
+    const pane = run?.run.coordinator ? run.panes?.[run.run.coordinator] : undefined
+    return !!pane && (run!.environment ?? null) === s.env && (pane.worktreeId === s.id || pane.path === s.path)
+  }
+
+  /**
+   * Each ticket's agent, from the workspaces that work it; `at` learns which ticket each workspace works.
+   * Only a repo that already holds one of the epic's workspaces is searched: #12 is another ticket elsewhere.
+   */
+  function workOf(tracker: TrackerEpic, run: OrcaRunState | null, at: typeof ticketAt): Map<string, Work> {
+    const found = new Map<string, Space[]>()
+    for (const [env, rows] of spaces) {
+      const ties = (s: Space) => {
+        const t = treeOf(s)
+        return !!t?.epics?.includes(tracker.id) || (!!t?.run && (t.run === run?.run.id || lineage.get(`${env}|${t.run}`)?.epic === tracker.id)) || atCoordinator(run, s)
+      }
+      const repos = new Set(rows.filter(ties).map((s) => s.repoId))
+      for (const s of rows) {
+        if (!s.repoId || !repos.has(s.repoId)) continue
+        const task = treeOf(s)?.task
+        const ticket = ticketFor(s, tracker.tickets, task ? run?.tasks.find((t) => t.id === task)?.title : null)
+        if (!ticket) continue
+        found.set(ticket.id, [...(found.get(ticket.id) ?? []), s])
+        at.set(spaceKey(s), { epic: tracker.id, ticket: ticket.id })
+      }
+    }
+    return new Map([...found].map(([id, own]) => [id, { agent: topAgent(own.flatMap((s) => s.agents)), lastOutputAt: Math.max(0, ...own.map((s) => s.lastOutputAt ?? 0)) || null }]))
+  }
+
+  /** The focused workspace and those made from it, each with the ticket, run or epic that shows it already. */
+  function workspacesOf(mine: ReadonlySet<string>): Model['workspaces'] {
+    return familyOf(focus, spaces).flatMap((s, i) => {
+      const at = ticketAt.get(spaceKey(s))
+      // A run stays the card of its workspace after its session closes, unless another session is open there now.
+      const wasHome = (id: string) => !s.agents.length && !!homes[id]?.some((h) => h.env === s.env && (h.worktreeId === s.id || h.path === s.path))
+      const run = all.runs.find((r) => mine.has(r.id) && (atCoordinator(runs.get(r.id), s) || wasHome(r.id)))
+      const epic = all.epics.find((e) => mine.has(e.id) && (treeOf(s)?.epics?.includes(e.id) || atCoordinator(runs.get(e.id), s)))
+      const shownIn = (at && mine.has(at.epic) ? at.ticket : null) ?? run?.id ?? epic?.id ?? null
+      return shownIn || s.agents.length || s.pr || s.issue ? [workspaceOf(s, i === 0, shownIn)] : []
+    })
+  }
+
   /** Posts the focused workspace's part of the last refresh, read with the focus as it is now, so a refresh that began before a switch never posts the old workspace's work. */
   function publish() {
     if (!hasAll) return
@@ -780,6 +862,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     model = {
       epics: all.epics.filter((e) => mine.has(e.id)),
       runs: all.runs.filter((r) => mine.has(r.id)),
+      workspaces: workspacesOf(mine),
       lanes: all.lanes,
       activity: all.activity.filter((a) => mine.has(isRunEvent(a) ? a.runId : a.epicId))
     }
@@ -1225,7 +1308,15 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     return { opened: false, reason }
   }
 
-  orca.panels.handle('session.open', async ({ kind, ticketId, epicId, runId, laneId }): Out<'session.open'> => {
+  /** Shows the session that speaks for these workspaces; null when none is open there. */
+  const showAgent = (own: Space[]): Out<'session.open'> | null => {
+    const agent = topAgent(own.flatMap((s) => s.agents))
+    return agent?.terminal ? show(own.find((s) => s.agents.includes(agent))!.env, agent.terminal, agent.paneKey, '') : null
+  }
+
+  orca.panels.handle('session.open', async ({ kind, ticketId, epicId, runId, laneId, workspaceId }): Out<'session.open'> => {
+    const everywhere = [...spaces.values()].flat()
+    if (kind === 'workspace') return showAgent(everywhere.filter((s) => spaceKey(s) === workspaceId)) ?? { opened: false, reason: 'This workspace has no session.' }
     if (runId) {
       const s = runState(runId)
       if (kind === 'lane') {
@@ -1237,6 +1328,9 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
       return show(s?.environment, handle, handle ? s?.panes?.[handle]?.paneKey : null, 'This run has no session.')
     }
     const found = kind === 'lane' && ticketId ? ticketOf(ticketId) : null
+    // The session in the ticket's workspace comes before the lane's own, which closes when a later task takes over.
+    const here = found && showAgent(everywhere.filter((s) => ticketAt.get(spaceKey(s))?.ticket === found.ticket.id))
+    if (here) return here
     const lane = found?.run ? laneOf(found.run, found.ticket).worker : null
     const handleRun = kind === 'lane' ? found?.run : epicId ? runs.get(tm.parse(epicId)?.id ?? epicId) : null
     const handle = kind === 'lane' ? lane?.terminal : handleRun?.run.coordinator
