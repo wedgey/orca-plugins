@@ -3,11 +3,12 @@ import { labelOf } from '../model/label'
 import { shortName } from '../model/run-order'
 import type { Epic, Model, Run, Ticket } from '../model/types'
 import type { StartEpicProps } from './seams'
-import { EpicEnd, ReadError } from './epic-end'
+import { EpicEnd, ReadError, WorkReadError } from './epic-end'
 import { StartEpic } from './start-epic'
 import { formAtom } from './start-epic/state'
 import { TicketRow } from './ticket-row'
 import { ActivityTab } from './activity-tab'
+import { SessionLink } from './lane-link'
 import { LanesTab } from './lanes-tab'
 import { RunList, goToRun, runView } from './run-card'
 import { AgentText, WorkList } from './work'
@@ -84,10 +85,19 @@ function Tickets({ epic, now }: { epic: Epic; now: number }) {
   )
 }
 
-/** The agent of the epic's own session. */
-const Orchestrator = ({ epic, now }: { epic: Epic; now: number }) => (
-  <AgentText agent={read(modelAtom)?.workspaces.find((w) => w.shownIn === epic.id)?.agent} now={now} who="Orchestrator" />
-)
+/** The agent of the epic's own session: a line, or its question and the way to it when it waits for you. */
+function Orchestrator({ epic, now }: { epic: Epic; now: number }) {
+  const agent = read(modelAtom)?.workspaces.find((w) => w.shownIn === epic.id)?.agent
+  if (agent?.state !== 'Needs you') return <AgentText agent={agent} now={now} who="Orchestrator" />
+  return (
+    <Callout tone="warning" icon="warning" title="The orchestrator needs you">
+      <Stack gap="xs">
+        {agent.message && <Text size="xs">{agent.message}</Text>}
+        <SessionLink input={{ kind: 'orchestrator', epicId: epic.id }} place="orchestrator" label="Open session" />
+      </Stack>
+    </Callout>
+  )
+}
 
 function Group({ epic, index, now }: { epic: Epic; index: number; now: number }) {
   const open = read(openEpicsAtom)[epic.id] ?? index === 0
@@ -125,7 +135,16 @@ const StartButton = ({ start }: { start: Omit<StartEpicProps, 'placement'> }) =>
 /** "1 needs you" counts the asks no open row or card shows; "1 failed" counts every failure. */
 function Badges({ epics, runs = [] }: { epics: Epic[]; runs?: Run[] }) {
   const { isOpen } = runView(runs, epics)
-  const asks = foldedAsks(epics, read(openTicketsAtom), read(openEpicsAtom), read(tabAtom) === 'tickets') + runs.filter((r) => r.state === 'Needs you' && !isOpen(r)).length
+  const folded = foldedAsks(epics, read(openTicketsAtom), read(openEpicsAtom), read(tabAtom) === 'tickets') + runs.filter((r) => r.state === 'Needs you' && !isOpen(r)).length
+  // Sessions no ticket or run state speaks for: an orchestrator in a folded group, or a folded run's.
+  const tickets = read(tabAtom) === 'tickets'
+  const openEpics = read(openEpicsAtom)
+  const waiting = (read(modelAtom)?.workspaces ?? []).filter(
+    (w) =>
+      w.agent?.state === 'Needs you' &&
+      (runs.some((r) => r.id === w.shownIn && r.state !== 'Needs you' && !isOpen(r)) || (epics.length > 1 && epics.some((e, i) => e.id === w.shownIn && !(tickets && (openEpics[e.id] ?? i === 0)))))
+  ).length
+  const asks = folded + waiting
   const working = workingCount(read(modelAtom)?.workspaces ?? [])
   const failed = totals(epics).failed + runs.filter((r) => r.state === 'Failed').length
   return (
@@ -179,8 +198,9 @@ function Plain({ start, model, now }: { start: Omit<StartEpicProps, 'placement'>
         <StartButton start={start} />
       </Row>
       <StartEpic {...start} placement="form" />
+      <WorkReadError model={model} now={now} />
       <WorkList workspaces={model.workspaces} now={now} />
-      {!formOpen && !model.workspaces.length && <Text muted>No activity yet. Press Start to run an epic, an issue or a task.</Text>}
+      {!formOpen && !model.workspaces.length && !model.workspacesError && <Text muted>No activity yet. Press Start to run an epic, an issue or a task.</Text>}
     </Stack>
   )
 }
@@ -264,6 +284,7 @@ function WithRuns({ model, epics, now }: { model: Model; epics: Epic[]; now: num
         <RunAlerts runs={model.runs} epics={epics} />
       </Stack>
       <RunList runs={model.runs} epics={epics} now={now} allFail={model.runs.every((r) => r.readError)} />
+      <WorkReadError model={model} now={now} />
       <WorkList workspaces={model.workspaces} now={now} />
       {epics.length > 0 && <EpicTabs epics={epics} model={model} now={now} />}
     </Stack>
@@ -294,6 +315,7 @@ export function Shell() {
       <ReadError epics={epics} now={now} />
       {epics.length === 1 && <EpicEnd epic={epics[0]} />}
       <StartEpic {...start} placement="form" />
+      <WorkReadError model={model} now={now} />
       <WorkList workspaces={model.workspaces} now={now} />
       <Tabs label="Panel" value={tab} onChange={(v) => set(tabAtom, v)}>
         <Tab value="tickets" label="Tickets" />

@@ -53,7 +53,7 @@ export function notifier(orca: OrcaWorkerApi): (epics: readonly Epic[], runs?: r
   const run = async (epics: readonly Epic[], runs: readonly Run[]): Promise<void> => {
     try {
       seen ??= ((await orca.storage.get('notified')) as string[] | null) ?? []
-      const unread = new Set([...epics.filter((e) => e.readError || !e.tickets.length), ...runs.filter((r) => r.readError)].map((e) => e.id))
+      const unread = new Set([...epics.filter((e) => e.readError || !e.tickets.length || e.tickets.some((t) => t.state === 'Unknown')), ...runs.filter((r) => r.readError)].map((e) => e.id))
       const notices = noticesFor(
         epics.filter((e) => !unread.has(e.id)),
         runs.filter((r) => !unread.has(r.id))

@@ -28,7 +28,9 @@ const RANK: Record<AgentNow['state'], number> = { 'Needs you': 0, Working: 1, Id
 const ORCA_PROMPT = /^You (are working inside Orca|have \d+ orchestration)/
 
 const iso = (ms: unknown): string | null => (typeof ms === 'number' && ms > 0 ? new Date(ms).toISOString() : null)
-const oneLine = (s: unknown, max = 100): string | null => {
+/** Titles wrap in the panel, so the cap only stops a runaway one. */
+const TITLE_MAX = 300
+const oneLine = (s: unknown, max = TITLE_MAX): string | null => {
   const t = typeof s === 'string' ? s.replace(/\s+/g, ' ').trim() : ''
   return !t ? null : t.length > max ? `${t.slice(0, max).trimEnd()}…` : t
 }
@@ -36,13 +38,13 @@ const oneLine = (s: unknown, max = 100): string | null => {
 function agentOf(a: any): SpaceAgent | null {
   const state = STATE[a?.state]
   if (!state || a.hasLivePty === false) return null
-  const said = a.programStatus?.state === 'working' ? oneLine(a.programStatus.message) : null
+  const said = a.programStatus?.state === 'working' ? oneLine(a.programStatus.message, 100) : null
   return {
     state,
     agent: a.agentType ?? 'agent',
-    title: oneLine(a.taskTitle) ?? oneLine(a.conversationName) ?? (ORCA_PROMPT.test(a.prompt ?? '') ? null : oneLine(a.prompt)),
+    title: oneLine(a.taskTitle) ?? oneLine(a.conversationName) ?? (ORCA_PROMPT.test(a.prompt ?? '') ? null : oneLine(a.prompt, 100)),
     step: state === 'Working' ? (said ?? oneLine(a.toolName)) : null,
-    message: state === 'Needs you' ? oneLine(a.lastAssistantMessage, 300) : null,
+    message: state === 'Needs you' ? oneLine(a.lastAssistantMessage) : null,
     since: iso(a.stateStartedAt),
     terminal: a.address ?? null,
     paneKey: a.paneKey ?? null
@@ -105,10 +107,17 @@ export const topAgent = (agents: readonly SpaceAgent[]): SpaceAgent | null =>
   [...agents].sort((a, b) => RANK[a.state] - RANK[b.state] || (b.since ?? '').localeCompare(a.since ?? ''))[0] ?? null
 
 type Named = Pick<TrackerTicket, 'id' | 'number'>
-const names = (t: Named, text: string): boolean => (isJiraKey(t.id) ? keyIn(t.id, text) : new RegExp(`(?<![\\w.])${t.number}(?![\\w.])`).test(text))
+/** As `laneOf` reads a title: `#12`, or `12:` at the start. */
+const inTitle = (t: Named, text: string): boolean => (isJiraKey(t.id) ? keyIn(t.id, text) : new RegExp(`#${t.number}(?!\\d)|^\\s*${t.number}:`).test(text))
+/** `fix/12-login`, `issue-12`; a number further in counts from 3 digits, as `node-20` is a version. */
+const inBranch = (t: Named, text: string): boolean => {
+  if (isJiraKey(t.id)) return keyIn(t.id, text)
+  const at = t.number > 99 ? '(?<![\\w.])' : '(?:^|/)(?:issue-?|gh-?|ticket-?)?'
+  return new RegExp(`${at}${t.number}(?![\\w.])`).test(text)
+}
 
 /** The one ticket a text names; the one it starts with when it names several, else none. */
-function named<T extends Named>(tickets: readonly T[], text: string | null | undefined): T | null {
+function named<T extends Named>(tickets: readonly T[], text: string | null | undefined, names = inTitle): T | null {
   if (!text) return null
   const all = tickets.filter((t) => names(t, text))
   return all.length < 2 ? (all[0] ?? null) : (all.find((t) => names(t, text.trim().split(/\s+/)[0])) ?? null)
@@ -123,7 +132,7 @@ export function ticketFor<T extends Named & Pick<TrackerTicket, 'prs'>>(space: P
     tickets.find((t) => space.linked.some((l) => (isJiraKey(t.id) ? String(l).toUpperCase() === t.id : l === t.number))) ??
     named(tickets, taskTitle) ??
     tickets.find((t) => t.prs.some((p) => p.number === space.pr?.number || (!!space.branch && p.branch === space.branch))) ??
-    named(tickets, space.branch) ??
+    named(tickets, space.branch, inBranch) ??
     named(tickets, space.pr?.title)
   )
 }
@@ -131,14 +140,15 @@ export function ticketFor<T extends Named & Pick<TrackerTicket, 'prs'>>(space: P
 /** The focused workspace first, then the workspaces made from it, at any depth. */
 export function familyOf(focus: Focus | null, spaces: ReadonlyMap<string | null, Space[]>): Space[] {
   if (!focus) return []
-  for (const [env, rows] of spaces) {
-    const root = rows.find((r) => isFocus(focus, env, r.id, r.path) || sameIdentity(focus.workspaceId, r))
-    if (!root) continue
-    const out = [root]
-    for (let i = 0; i < out.length; i++) out.push(...rows.filter((r) => r.parent === out[i].id && !out.includes(r)))
-    return out
-  }
-  return []
+  // By id before by folder: two hosts of one runtime can hold a checkout at the same path.
+  const same = [(r: Space) => r.id === focus.workspaceId || r.id === focus.rowId, (r: Space) => sameIdentity(focus.workspaceId, r), (r: Space) => isFocus(focus, r.env, r.id, r.path)]
+  const all = [...spaces.values()].flat()
+  const root = same.map((is) => all.find(is)).find(Boolean)
+  if (!root) return []
+  const rows = spaces.get(root.env) ?? []
+  const out = [root]
+  for (let i = 0; i < out.length; i++) out.push(...rows.filter((r) => r.parent === out[i].id && !out.includes(r)))
+  return out
 }
 
 /** What the panel gets of an agent: no terminal handle or pane key. */

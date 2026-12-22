@@ -194,7 +194,7 @@ async function open(key, input, failed2) {
   }
 }
 function SessionLink({ input, place, label }) {
-  const key = `${place}:${input.ticketId ?? input.runId}:${input.laneId ?? ""}`;
+  const key = `${place}:${input.ticketId ?? input.runId ?? input.workspaceId ?? input.epicId}:${input.laneId ?? ""}`;
   const error = read2(laneErrorAtom)[key];
   const failed2 = `Couldn't open the ${input.kind === "lane" ? "lane " : ""}session.`;
   return /* @__PURE__ */ jsxs2(Stack2, { gap: "xs", children: [
@@ -335,6 +335,11 @@ function EpicEnd({ epic }) {
     default:
       return null;
   }
+}
+function WorkReadError({ model, now }) {
+  if (!model.workspacesError || [...model.epics, ...model.runs].some((x) => x.readError)) return null;
+  const at = model.workspacesError.lastReadAt;
+  return /* @__PURE__ */ jsx3(Callout2, { tone: "warning", icon: "warning", title: `Couldn't reach Orca.${at ? ` Showing data from ${ago(at, now)} ago.` : ""}`, children: /* @__PURE__ */ jsx3(Button2, { size: "xs", variant: "outline", onPress: () => void tryAgain(), children: "Try again" }) });
 }
 function ReadError({ epics, now }) {
   const failing = epics.filter((e) => e.readError);
@@ -601,7 +606,7 @@ var WAITING = ["Queued", "Blocked", "Unknown"];
 var busy = (t) => !!t.agent && t.agent.state !== "Idle";
 function groupTickets(tickets) {
   const sorted = [...tickets].sort((a, b) => a.number - b.number);
-  const closed = sorted.filter((t) => CLOSED.includes(t.state) && !busy(t));
+  const closed = sorted.filter((t) => CLOSED.includes(t.state));
   const waiting = sorted.filter((t) => WAITING.includes(t.state) && !busy(t));
   const first = (t) => t.state === "Needs you" ? 0 : t.state === "Failed" || t.state === "Stuck" ? 1 : busy(t) ? 2 : 3;
   const active = sorted.filter((t) => !closed.includes(t) && !waiting.includes(t)).sort((a, b) => first(a) - first(b));
@@ -1214,7 +1219,14 @@ function Tickets({ epic, now }) {
     closed.length > 0 && /* @__PURE__ */ jsx11(Collapsible5, { title: closedLine(closed), open: openClosed, onChange: (o) => update8(openClosedAtom, (m) => ({ ...m, [epic.id]: o })), children: /* @__PURE__ */ jsx11(Stack9, { gap: "sm", children: rows(closed) }) })
   ] });
 }
-var Orchestrator = ({ epic, now }) => /* @__PURE__ */ jsx11(AgentText, { agent: read8(modelAtom)?.workspaces.find((w) => w.shownIn === epic.id)?.agent, now, who: "Orchestrator" });
+function Orchestrator({ epic, now }) {
+  const agent = read8(modelAtom)?.workspaces.find((w) => w.shownIn === epic.id)?.agent;
+  if (agent?.state !== "Needs you") return /* @__PURE__ */ jsx11(AgentText, { agent, now, who: "Orchestrator" });
+  return /* @__PURE__ */ jsx11(Callout6, { tone: "warning", icon: "warning", title: "The orchestrator needs you", children: /* @__PURE__ */ jsxs11(Stack9, { gap: "xs", children: [
+    agent.message && /* @__PURE__ */ jsx11(Text11, { size: "xs", children: agent.message }),
+    /* @__PURE__ */ jsx11(SessionLink, { input: { kind: "orchestrator", epicId: epic.id }, place: "orchestrator", label: "Open session" })
+  ] }) });
+}
 function Group({ epic, index, now }) {
   const open2 = read8(openEpicsAtom)[epic.id] ?? index === 0;
   return /* @__PURE__ */ jsx11(Collapsible5, { title: open2 ? openTitle(epic) : foldedTitle(epic), description: epic.end === "running" ? `${mergedLine(epic)} \xB7 ${lanesLine(epic)}` : mergedLine(epic), open: open2, onChange: (o) => update8(openEpicsAtom, (m) => ({ ...m, [epic.id]: o })), children: isFirstLoad(epic) ? loading(epic) : /* @__PURE__ */ jsxs11(Stack9, { gap: "sm", children: [
@@ -1235,7 +1247,13 @@ function useStart(epics) {
 var StartButton = ({ start }) => start.open || read8(formAtom).open ? null : /* @__PURE__ */ jsx11(StartEpic, { ...start, placement: "button" });
 function Badges({ epics, runs = [] }) {
   const { isOpen } = runView(runs, epics);
-  const asks = foldedAsks(epics, read8(openTicketsAtom), read8(openEpicsAtom), read8(tabAtom) === "tickets") + runs.filter((r) => r.state === "Needs you" && !isOpen(r)).length;
+  const folded = foldedAsks(epics, read8(openTicketsAtom), read8(openEpicsAtom), read8(tabAtom) === "tickets") + runs.filter((r) => r.state === "Needs you" && !isOpen(r)).length;
+  const tickets = read8(tabAtom) === "tickets";
+  const openEpics = read8(openEpicsAtom);
+  const waiting = (read8(modelAtom)?.workspaces ?? []).filter(
+    (w) => w.agent?.state === "Needs you" && (runs.some((r) => r.id === w.shownIn && r.state !== "Needs you" && !isOpen(r)) || epics.length > 1 && epics.some((e, i) => e.id === w.shownIn && !(tickets && (openEpics[e.id] ?? i === 0))))
+  ).length;
+  const asks = folded + waiting;
   const working = workingCount(read8(modelAtom)?.workspaces ?? []);
   const failed2 = totals(epics).failed + runs.filter((r) => r.state === "Failed").length;
   return /* @__PURE__ */ jsxs11(Fragment2, { children: [
@@ -1277,8 +1295,9 @@ function Plain({ start, model, now }) {
       /* @__PURE__ */ jsx11(StartButton, { start })
     ] }),
     /* @__PURE__ */ jsx11(StartEpic, { ...start, placement: "form" }),
+    /* @__PURE__ */ jsx11(WorkReadError, { model, now }),
     /* @__PURE__ */ jsx11(WorkList, { workspaces: model.workspaces, now }),
-    !formOpen && !model.workspaces.length && /* @__PURE__ */ jsx11(Text11, { muted: true, children: "No activity yet. Press Start to run an epic, an issue or a task." })
+    !formOpen && !model.workspaces.length && !model.workspacesError && /* @__PURE__ */ jsx11(Text11, { muted: true, children: "No activity yet. Press Start to run an epic, an issue or a task." })
   ] });
 }
 function RunAlerts({ runs, epics }) {
@@ -1334,6 +1353,7 @@ function WithRuns({ model, epics, now }) {
       /* @__PURE__ */ jsx11(RunAlerts, { runs: model.runs, epics })
     ] }),
     /* @__PURE__ */ jsx11(RunList, { runs: model.runs, epics, now, allFail: model.runs.every((r) => r.readError) }),
+    /* @__PURE__ */ jsx11(WorkReadError, { model, now }),
     /* @__PURE__ */ jsx11(WorkList, { workspaces: model.workspaces, now }),
     epics.length > 0 && /* @__PURE__ */ jsx11(EpicTabs, { epics, model, now })
   ] });
@@ -1358,6 +1378,7 @@ function Shell() {
     /* @__PURE__ */ jsx11(ReadError, { epics, now }),
     epics.length === 1 && /* @__PURE__ */ jsx11(EpicEnd, { epic: epics[0] }),
     /* @__PURE__ */ jsx11(StartEpic, { ...start, placement: "form" }),
+    /* @__PURE__ */ jsx11(WorkReadError, { model, now }),
     /* @__PURE__ */ jsx11(WorkList, { workspaces: model.workspaces, now }),
     /* @__PURE__ */ jsxs11(Tabs2, { label: "Panel", value: tab, onChange: (v) => set5(tabAtom, v), children: [
       /* @__PURE__ */ jsx11(Tab2, { value: "tickets", label: "Tickets" }),

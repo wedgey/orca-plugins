@@ -359,3 +359,18 @@ test('epic end: a canceled ticket is finished and out of the count', () => {
   const ready = ticket({ id: 'acme/app#3', number: 3, prs: [pr({ verdict: { state: 'approved', findings: 0 } })] })
   assert.equal(build(null, merged, canceled, ready).end, 'merge-ready')
 })
+
+test('a silent first terminal does not make a ticket Stuck while a later agent works in its workspace', () => {
+  const now = Date.parse('2026-12-06T03:00:00Z')
+  const run = {
+    run: { id: 'r', objective: '', coordinator: 'c', createdAt: '2026-12-06T01:00:00Z' },
+    tasks: [{ id: 't', title: '#12 x', spec: '', status: 'completed', result: null, dispatchId: 'd', parentId: null }],
+    workers: [{ dispatchId: 'd', taskId: 't', live: false, attention: [], terminal: 'old' }],
+    dispatches: { d: { profile: null, dispatchedAt: '2026-12-06T01:00:00Z', paneKey: null, failure: null } },
+    terminals: { old: now - 45 * 60_000 }, asks: [], agents: {}
+  } as unknown as OrcaRunState
+  const ticket = { id: 'acme/app#12', number: 12, title: 'x', url: '', open: true, canceled: false, prs: [], blockers: [] } as unknown as TrackerTicket
+  const agent = { state: 'Working' as const, agent: 'claude', title: 'fixes', step: null, message: null, since: null, terminal: 'new', paneKey: null }
+  const epic = buildEpic({ tracker: { id: 'acme/app#9', title: 'E', url: '', kind: 'github', tickets: [ticket] } as TrackerEpic, run, stored: undefined, sessions: new Set(), now, cap: 3, lastReadAt: null, readError: null, work: new Map([[ticket.id, { agent, lastOutputAt: now - 1000 }]]) })
+  assert.equal(epic.tickets[0].state, 'Running')
+})

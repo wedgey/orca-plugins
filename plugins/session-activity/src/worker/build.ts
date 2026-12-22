@@ -18,7 +18,7 @@ export const lastActivity = (run: OrcaRunState, worker: OrcaWorker): number | nu
 /** `removed` is when the person removed the epic (ISO); a run created before it stays hidden. */
 export type StoredEpic = { startedAt?: string; startedBy?: 'start-epic' | 'prompt'; removed?: string; environment?: string; workspace?: string }
 
-/** `#12` anywhere, or a title that starts with `12:`. */
+/** `#12` anywhere, or a title that starts with `12:`; a bare number is a count or a version. */
 const TICKET_IN_TITLE = /#(\d+)|^\s*(\d+):/
 const PROFILE_LINE = /^profile:\s*(\S+)\s*·\s*(\S+)\s*·\s*(\S+)/m
 
@@ -128,7 +128,8 @@ function buildTicket(t: TrackerTicket, run: OrcaRunState | null, sessions: Reado
   const asks: Question | null =
     agent?.state === 'Needs you' ? { text: agent.message ?? 'The session is waiting for you.', askedAt: agent.since ?? new Date(now).toISOString(), replySupported: false } : null
   const question = (run && worker ? questionOf(run, worker) : null) ?? asks
-  const lastOut = (run && worker ? lastActivity(run, worker) : null) ?? (agent ? work!.lastOutputAt : null)
+  // The newest of the two: the lane's first terminal can stay open and silent while a later agent works there.
+  const lastOut = Math.max((run && worker && lastActivity(run, worker)) || 0, (agent && work!.lastOutputAt) || 0) || null
   // A lane is live while an agent works in its workspace, whichever task sent it there.
   const live = !!worker?.live || (!!agent && agent.state !== 'Idle')
   const planned = task ? plannedProfile(task.spec) : null

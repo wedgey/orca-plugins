@@ -160,15 +160,15 @@ var pidAlive = (pid) => {
 };
 var exitMaster = (socket) => new Promise((resolve) => execFile("ssh", ["-O", "exit", "-o", `ControlPath=${socket}`, "orphan"], { timeout: 5e3 }, () => resolve()));
 async function reapMasters({ root = CONTROL_ROOT, alive = pidAlive, exit = exitMaster, now = Date.now } = {}) {
-  let names2 = [];
+  let names = [];
   try {
-    names2 = readdirSync(root).filter((n) => n.startsWith(CONTROL_PREFIX));
+    names = readdirSync(root).filter((n) => n.startsWith(CONTROL_PREFIX));
   } catch {
     return;
   }
   const uid = process.getuid?.();
   await Promise.all(
-    names2.map(async (name) => {
+    names.map(async (name) => {
       const dir = join(root, name);
       try {
         const stat = lstatSync(dir);
@@ -532,20 +532,21 @@ var PR_STATE = { open: "Open", draft: "Draft", merged: "Merged", closed: "Closed
 var RANK = { "Needs you": 0, Working: 1, Idle: 2 };
 var ORCA_PROMPT = /^You (are working inside Orca|have \d+ orchestration)/;
 var iso = (ms) => typeof ms === "number" && ms > 0 ? new Date(ms).toISOString() : null;
-var oneLine = (s, max = 100) => {
+var TITLE_MAX = 300;
+var oneLine = (s, max = TITLE_MAX) => {
   const t = typeof s === "string" ? s.replace(/\s+/g, " ").trim() : "";
   return !t ? null : t.length > max ? `${t.slice(0, max).trimEnd()}\u2026` : t;
 };
 function agentOf(a) {
   const state = STATE[a?.state];
   if (!state || a.hasLivePty === false) return null;
-  const said = a.programStatus?.state === "working" ? oneLine(a.programStatus.message) : null;
+  const said = a.programStatus?.state === "working" ? oneLine(a.programStatus.message, 100) : null;
   return {
     state,
     agent: a.agentType ?? "agent",
-    title: oneLine(a.taskTitle) ?? oneLine(a.conversationName) ?? (ORCA_PROMPT.test(a.prompt ?? "") ? null : oneLine(a.prompt)),
+    title: oneLine(a.taskTitle) ?? oneLine(a.conversationName) ?? (ORCA_PROMPT.test(a.prompt ?? "") ? null : oneLine(a.prompt, 100)),
     step: state === "Working" ? said ?? oneLine(a.toolName) : null,
-    message: state === "Needs you" ? oneLine(a.lastAssistantMessage, 300) : null,
+    message: state === "Needs you" ? oneLine(a.lastAssistantMessage) : null,
     since: iso(a.stateStartedAt),
     terminal: a.address ?? null,
     paneKey: a.paneKey ?? null
@@ -594,25 +595,30 @@ async function readSpaces(cli2, env) {
   }));
 }
 var topAgent = (agents) => [...agents].sort((a, b) => RANK[a.state] - RANK[b.state] || (b.since ?? "").localeCompare(a.since ?? ""))[0] ?? null;
-var names = (t, text) => isJiraKey(t.id) ? keyIn(t.id, text) : new RegExp(`(?<![\\w.])${t.number}(?![\\w.])`).test(text);
-function named(tickets, text) {
+var inTitle = (t, text) => isJiraKey(t.id) ? keyIn(t.id, text) : new RegExp(`#${t.number}(?!\\d)|^\\s*${t.number}:`).test(text);
+var inBranch = (t, text) => {
+  if (isJiraKey(t.id)) return keyIn(t.id, text);
+  const at = t.number > 99 ? "(?<![\\w.])" : "(?:^|/)(?:issue-?|gh-?|ticket-?)?";
+  return new RegExp(`${at}${t.number}(?![\\w.])`).test(text);
+};
+function named(tickets, text, names = inTitle) {
   if (!text) return null;
   const all = tickets.filter((t) => names(t, text));
   return all.length < 2 ? all[0] ?? null : all.find((t) => names(t, text.trim().split(/\s+/)[0])) ?? null;
 }
 function ticketFor(space, tickets, taskTitle) {
-  return tickets.find((t) => space.linked.some((l) => isJiraKey(t.id) ? String(l).toUpperCase() === t.id : l === t.number)) ?? named(tickets, taskTitle) ?? tickets.find((t) => t.prs.some((p) => p.number === space.pr?.number || !!space.branch && p.branch === space.branch)) ?? named(tickets, space.branch) ?? named(tickets, space.pr?.title);
+  return tickets.find((t) => space.linked.some((l) => isJiraKey(t.id) ? String(l).toUpperCase() === t.id : l === t.number)) ?? named(tickets, taskTitle) ?? tickets.find((t) => t.prs.some((p) => p.number === space.pr?.number || !!space.branch && p.branch === space.branch)) ?? named(tickets, space.branch, inBranch) ?? named(tickets, space.pr?.title);
 }
 function familyOf(focus, spaces) {
   if (!focus) return [];
-  for (const [env, rows] of spaces) {
-    const root = rows.find((r) => isFocus(focus, env, r.id, r.path) || sameIdentity(focus.workspaceId, r));
-    if (!root) continue;
-    const out = [root];
-    for (let i = 0; i < out.length; i++) out.push(...rows.filter((r) => r.parent === out[i].id && !out.includes(r)));
-    return out;
-  }
-  return [];
+  const same = [(r) => r.id === focus.workspaceId || r.id === focus.rowId, (r) => sameIdentity(focus.workspaceId, r), (r) => isFocus(focus, r.env, r.id, r.path)];
+  const all = [...spaces.values()].flat();
+  const root = same.map((is) => all.find(is)).find(Boolean);
+  if (!root) return [];
+  const rows = spaces.get(root.env) ?? [];
+  const out = [root];
+  for (let i = 0; i < out.length; i++) out.push(...rows.filter((r) => r.parent === out[i].id && !out.includes(r)));
+  return out;
 }
 var agentNow = ({ terminal: _, paneKey: __, ...a }) => a;
 var spaceKey = (s) => `${s.env ?? ""}|${s.id}`;
@@ -709,7 +715,7 @@ function buildTicket(t, run2, sessions, now, work, unread) {
   const agent = work?.agent ?? null;
   const asks = agent?.state === "Needs you" ? { text: agent.message ?? "The session is waiting for you.", askedAt: agent.since ?? new Date(now).toISOString(), replySupported: false } : null;
   const question = (run2 && worker ? questionOf(run2, worker) : null) ?? asks;
-  const lastOut = (run2 && worker ? lastActivity(run2, worker) : null) ?? (agent ? work.lastOutputAt : null);
+  const lastOut = Math.max(run2 && worker && lastActivity(run2, worker) || 0, agent && work.lastOutputAt || 0) || null;
   const live = !!worker?.live || !!agent && agent.state !== "Idle";
   const planned = task ? plannedProfile(task.spec) : null;
   const state = laneState({ unread, ticket: t, task, tries: tries.length, live, needsYou: !!question, idleMs: lastOut === null ? null : now - lastOut });
@@ -1176,7 +1182,7 @@ function notifier(orca2) {
   const run2 = async (epics, runs) => {
     try {
       seen ??= await orca2.storage.get("notified") ?? [];
-      const unread = new Set([...epics.filter((e) => e.readError || !e.tickets.length), ...runs.filter((r) => r.readError)].map((e) => e.id));
+      const unread = new Set([...epics.filter((e) => e.readError || !e.tickets.length || e.tickets.some((t) => t.state === "Unknown")), ...runs.filter((r) => r.readError)].map((e) => e.id));
       const notices = noticesFor(
         epics.filter((e) => !unread.has(e.id)),
         runs.filter((r) => !unread.has(r.id))
@@ -1354,6 +1360,8 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
   const spaces = /* @__PURE__ */ new Map();
   const spaceReads = /* @__PURE__ */ new Map();
   const runsRead = /* @__PURE__ */ new Set();
+  const runsLate = /* @__PURE__ */ new Set();
+  const spaceAt = /* @__PURE__ */ new Map();
   const spaceErrors = /* @__PURE__ */ new Map();
   let ticketAt = /* @__PURE__ */ new Map();
   const repoAt = /* @__PURE__ */ new Map();
@@ -1533,11 +1541,13 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
           for (const [id, state] of r.states) keep(id, state);
           orcaErrors.delete(r.env);
           runsRead.add(r.env);
+          if (r.env) runsLate.delete(r.env);
           if (r.env) backoff.delete(r.env);
           ok.add(`runs|${r.env}`);
         } else {
           for (const [id, state] of runs) if ((state.environment ?? null) === r.env) keep(id, state);
           if ("error" in r) lostRuns(r.env, r.error);
+          else if (r.env) runsLate.add(r.env);
         }
       }
       for (const [id, state] of runs) if (!runtimes.includes(state.environment ?? null)) keep(id, state);
@@ -1838,13 +1848,14 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
       const epicRun = (id) => runs.get(id)?.kind ? null : runs.get(id) ?? null;
       const unread = (id) => {
         const env = envFor(id, false);
-        return !runs.has(id) && (!runsRead.has(env) || orcaErrors.has(env) || linkErrors.has(env));
+        const late = () => [...lineage].some(([key, l]) => l.epic === id && runsLate.has(key.slice(0, key.indexOf("|"))));
+        return !runs.has(id) && (!runsRead.has(env) || orcaErrors.has(env) || linkErrors.has(env) || late());
       };
       const at = /* @__PURE__ */ new Map();
       const epics = ids.map((id) => {
         const read = trackers.get(id);
         const tracker = read?.epic ?? (isJiraKey(id) ? { id, title: id, url: jiraUrls.get(id) ?? "", kind: "jira", tickets: [] } : { id, title: id, url: tm.parse(id)?.url ?? "", kind: tm.kind, tickets: [] });
-        return buildEpic({ unread: unread(id), work: workOf(tracker, epicRun(id), at), tracker, run: epicRun(id), stored: stored[id], sessions: sessionKeys, now: now(), cap, lastReadAt: read?.at ?? null, readError: ghErrors.get(id) ?? orcaErrors.get(epicRun(id)?.environment ?? null) ?? null });
+        return buildEpic({ unread: unread(id), work: workOf(tracker, epicRun(id), at), tracker, run: epicRun(id), stored: stored[id], sessions: sessionKeys, now: now(), cap, lastReadAt: read?.at ?? null, readError: ghErrors.get(id) ?? orcaErrors.get(envFor(id, false)) ?? null });
       });
       ticketAt = at;
       epics.sort((a, b) => (b.startedAt ?? "").localeCompare(a.startedAt ?? ""));
@@ -1862,7 +1873,7 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
           sessions: sessionKeys,
           now: now(),
           lastReadAt: read?.at ?? null,
-          readError: (issue ? ghErrors.get(ghKey(id, true)) : void 0) ?? orcaErrors.get(state?.environment ?? null) ?? null
+          readError: (issue ? ghErrors.get(ghKey(id, true)) : void 0) ?? orcaErrors.get(envFor(id, true)) ?? null
         });
       });
       built.sort((a, b) => (b.startedAt ?? "").localeCompare(a.startedAt ?? ""));
@@ -1917,7 +1928,7 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
         if (suspect(env)) return;
         const out = spaceReads.get(env);
         const read = out ?? viaEnv(env, readSpaces(cliFor(env), env)).then(
-          (rows) => void (spaces.set(env, rows), spaceErrors.delete(env)),
+          (rows) => void (spaces.set(env, rows), spaceAt.set(env, now()), spaceErrors.delete(env)),
           (e) => {
             if (spaceErrors.get(env) !== message(e)) orca2.log(`worktree ps${env ? ` (${env})` : ""}: ${message(e)}`);
             spaceErrors.set(env, message(e));
@@ -1953,15 +1964,35 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
     }
     return new Map([...found].map(([id, own]) => [id, { agent: topAgent(own.flatMap((s) => s.agents)), lastOutputAt: Math.max(0, ...own.map((s) => s.lastOutputAt ?? 0)) || null }]));
   }
+  const cards = /* @__PURE__ */ new Map();
   function workspacesOf(mine) {
+    cards.clear();
     return familyOf(focus, spaces).flatMap((s, i) => {
+      const add = (own, shownIn, id = spaceKey(s)) => (cards.set(id, own), { ...workspaceOf(own, i === 0, shownIn), id });
       const at = ticketAt.get(spaceKey(s));
+      const ticket = at && mine.has(at.epic) ? all.epics.find((e) => e.id === at.epic)?.tickets.find((t) => t.id === at.ticket) : void 0;
+      const closed = (ticket?.state === "Merged" || ticket?.state === "Canceled") && s.agents.some((a) => a.state !== "Idle");
+      if (ticket) return [add(s, closed ? null : ticket.id)];
       const wasHome = (id) => !s.agents.length && !!homes[id]?.some((h) => h.env === s.env && (h.worktreeId === s.id || h.path === s.path));
-      const run2 = all.runs.find((r) => mine.has(r.id) && (atCoordinator(runs.get(r.id), s) || wasHome(r.id)));
-      const epic = all.epics.find((e) => mine.has(e.id) && (treeOf(s)?.epics?.includes(e.id) || atCoordinator(runs.get(e.id), s)));
-      const shownIn = (at && mine.has(at.epic) ? at.ticket : null) ?? run2?.id ?? epic?.id ?? null;
-      return shownIn || s.agents.length || s.pr || s.issue ? [workspaceOf(s, i === 0, shownIn)] : [];
+      const home = all.runs.find((r) => mine.has(r.id) && (atCoordinator(runs.get(r.id), s) || wasHome(r.id))) ?? all.epics.find((e) => mine.has(e.id) && (treeOf(s)?.epics?.includes(e.id) || atCoordinator(runs.get(e.id), s)));
+      if (!home) return s.agents.length || s.pr || s.issue ? [add(s, null)] : [];
+      const state = runs.get(home.id);
+      const pane = state?.run.coordinator ? state.panes?.[state.run.coordinator]?.paneKey : null;
+      const isOwn = (a) => !state || a.terminal === state.run.coordinator || !!pane && a.paneKey === pane;
+      const others = s.agents.filter((a) => !isOwn(a));
+      return [
+        add({ ...s, agents: s.agents.filter(isOwn) }, home.id),
+        ...others.length ? [add({ ...s, agents: others, issue: null, pr: null }, null, `${spaceKey(s)}|others`)] : []
+      ];
     });
+  }
+  function workspacesError() {
+    if (!focus) return null;
+    const env = familyOf(focus, spaces)[0]?.env ?? resolved(focus, trees).env;
+    const failed2 = env === void 0 ? [...spaceErrors.keys()][0] : env;
+    if (failed2 === void 0 || !spaceErrors.has(failed2)) return null;
+    const at = spaceAt.get(failed2);
+    return { lastReadAt: at ? new Date(at).toISOString() : null };
   }
   function publish() {
     if (!hasAll) return;
@@ -1976,6 +2007,7 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
       epics: all.epics.filter((e) => mine.has(e.id)),
       runs: all.runs.filter((r) => mine.has(r.id)),
       workspaces: workspacesOf(mine),
+      workspacesError: workspacesError(),
       lanes: all.lanes,
       activity: all.activity.filter((a) => mine.has(isRunEvent(a) ? a.runId : a.epicId))
     };
@@ -2352,7 +2384,7 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
   };
   orca2.panels.handle("session.open", async ({ kind, ticketId, epicId, runId, laneId, workspaceId }) => {
     const everywhere = [...spaces.values()].flat();
-    if (kind === "workspace") return showAgent(everywhere.filter((s) => spaceKey(s) === workspaceId)) ?? { opened: false, reason: "This workspace has no session." };
+    if (kind === "workspace") return showAgent([...cards].filter(([id]) => id === workspaceId).map(([, s]) => s)) ?? { opened: false, reason: "This workspace has no session." };
     if (runId) {
       const s = runState2(runId);
       if (kind === "lane") {

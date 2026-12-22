@@ -78,3 +78,30 @@ test('tickets whose run was not read are not listed as to do', () => {
   assert.deepEqual([g.active.length, waitingLine(g.waiting)], [0, 'Not read · 1'])
   assert.equal(waitingLine([ticket(1, 2, 'a', 'Queued')]), 'To do · 1')
 })
+
+test('a failed open shows its reason on its own card only', async () => {
+  const other = work({ id: '|b', name: 'b', focused: false, title: 'Other' })
+  const view = await mount(panel, { host: mockHost({ requests: { 'epics.get': workModel([work(), other]), 'session.open': { opened: false, reason: 'No such session.' } } as never }) })
+  await view.press({ type: 'Link', text: 'Open session' })
+  assert.equal(view.findAll({ type: 'Text', text: 'No such session.' }).length, 1)
+  await view.unmount()
+})
+
+test('an orchestrator that waits shows its question and opens', async () => {
+  const m = epicAtWork()
+  m.workspaces[0].agent = agent('Needs you', { message: 'Merge #1105 now?' })
+  const calls: unknown[] = []
+  const view = await boot(m, calls)
+  assert.ok(view.find({ type: 'Callout', text: /orchestrator needs you/ }))
+  assert.ok(view.find({ type: 'Text', text: 'Merge #1105 now?' }))
+  await view.press({ type: 'Link', text: 'Open session' })
+  assert.deepEqual(calls, [{ kind: 'orchestrator', epicId: m.epics[0].id }])
+  await view.unmount()
+})
+
+test('a host that does not answer says so, and never "No activity yet"', async () => {
+  const view = await boot(workModel([], { workspacesError: { lastReadAt: null } }))
+  assert.ok(view.find({ type: 'Callout', text: /Couldn't reach Orca/ }))
+  assert.ok(!text(view).includes('No activity yet'))
+  await view.unmount()
+})

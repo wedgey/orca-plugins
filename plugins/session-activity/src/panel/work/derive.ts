@@ -50,7 +50,7 @@ const busy = (t: Ticket) => !!t.agent && t.agent.state !== 'Idle'
 /** An epic's tickets as the panel lists them: what moves now (attention first), what waits, what is finished. */
 export function groupTickets(tickets: readonly Ticket[]): { active: Ticket[]; waiting: Ticket[]; closed: Ticket[] } {
   const sorted = [...tickets].sort((a, b) => a.number - b.number)
-  const closed = sorted.filter((t) => CLOSED.includes(t.state) && !busy(t))
+  const closed = sorted.filter((t) => CLOSED.includes(t.state))
   const waiting = sorted.filter((t) => WAITING.includes(t.state) && !busy(t))
   const first = (t: Ticket) => (t.state === 'Needs you' ? 0 : t.state === 'Failed' || t.state === 'Stuck' ? 1 : busy(t) ? 2 : 3)
   const active = sorted.filter((t) => !closed.includes(t) && !waiting.includes(t)).sort((a, b) => first(a) - first(b))

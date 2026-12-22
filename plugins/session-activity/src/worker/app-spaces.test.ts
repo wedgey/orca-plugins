@@ -96,3 +96,14 @@ test('a run list Orca does not answer leaves the stage unknown, logs nothing, an
   assert.deepEqual(states(later), states(next), 'a later failure keeps the last run')
   await w.deactivate()
 })
+
+test("an agent that waits in a merged ticket's workspace gets a card, as the ticket says only Merged", async () => {
+  const ps = fixture('orca-worktree-ps.json')
+  ps.result.worktrees[1].agents[0].state = 'waiting'
+  const gh = fixture('gh-epic-handwritten.json')
+  for (const n of gh.data.repository.issue.subIssues.nodes) if (n.number === 1) n.state = 'CLOSED'
+  const { w, model } = await mount('epic', { 'orca worktree ps': ps, 'gh api graphql': gh })
+  assert.equal(model.epics[0].tickets.find((t) => t.number === 1)?.state, 'Merged')
+  assert.deepEqual(model.workspaces.filter((s) => s.name === 'lane-one').map((s) => [s.shownIn, s.agent?.state]), [[null, 'Needs you']])
+  await w.deactivate()
+})

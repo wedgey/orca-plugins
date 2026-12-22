@@ -77,3 +77,27 @@ test('the family of a focus is the workspace and those made from it, at any dept
   rows[0].parent = rows[3].id
   assert.equal(names('r1::/work/epic').length, 4, 'a loop of parents ends')
 })
+
+test('a bare number is a count or a version, not a ticket', () => {
+  const small = [ticket(3, [{ number: 77, branch: 'b' }]), ticket(12), ticket(20)]
+  const of = (over: object, task?: string) => ticketFor(space(over), small, task)?.number ?? null
+  assert.equal(of({ pr: pr(77, 'x') }, 'PR #77 review: 12 fixes'), 3)
+  assert.equal(of({}, 'Split into 3 lanes'), null)
+  assert.equal(of({ branch: 'chore/node-20' }), null)
+  assert.equal(of({ branch: 'x', pr: pr(9, 'chore: move to Node 20') }), null)
+  assert.deepEqual(['fix/12-login', '12-login', 'issue-12', 'feat/issue-12-x', 'fix/120-x'].map((branch) => of({ branch })), [12, 12, 12, 12, null])
+})
+
+test('two hosts with a checkout at the same path: the focus names one by id or identity', async () => {
+  const w = (repo: string, inst: string) => ({ worktreeId: `${repo}::/workspace`, repoId: repo, path: '/workspace', displayName: repo, isArchived: false, worktreeInstanceId: inst, agents: [] })
+  const rows = await readSpaces(fakeCli({ 'orca worktree ps': { ok: true, result: { worktrees: [w('ra', 'ia'), w('rb', 'ib')] } } }), null)
+  const at = (workspaceId: string) => familyOf({ workspaceId, rowId: workspaceId, path: '/workspace', env: null }, new Map([[null, rows]])).map((s) => s.name)
+  assert.deepEqual([at('rb::/workspace'), at('identity:wt2:ssh:b:ib')], [['rb'], ['rb']])
+})
+
+test('a long title reaches the panel whole', async () => {
+  const ps = fixture('orca-worktree-ps.json')
+  const title = 'Checkout: ' + 'a long title that keeps going '.repeat(6).trim()
+  ps.result.worktrees[3].linkedItems = [{ provider: 'github', type: 'issue', number: 7, title }]
+  assert.equal(workspaceOf((await readSpaces(fakeCli({ 'orca worktree ps': ps }), null))[3], true, null).title, title)
+})

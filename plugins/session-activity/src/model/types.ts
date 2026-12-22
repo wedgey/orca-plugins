@@ -216,7 +216,7 @@ export const isRunEvent = (e: ActivityEvent | RunActivityEvent): e is RunActivit
 /** The one lane cap, shared by every epic and run: `inUse` counts their live lanes together. */
 export type Lanes = { inUse: number; cap: number }
 
-export type Model = { epics: Epic[]; runs: Run[]; workspaces: Workspace[]; lanes: Lanes; activity: (ActivityEvent | RunActivityEvent)[] }
+export type Model = { epics: Epic[]; runs: Run[]; workspaces: Workspace[]; workspacesError?: { lastReadAt: string | null } | null; lanes: Lanes; activity: (ActivityEvent | RunActivityEvent)[] }
 
 export type StartError = 'invalid_epic' | 'invalid_issue' | 'invalid_task' | 'already_running' | 'no_workspace' | 'launch_failed' | 'rate_limited' | 'not_found'
 

@@ -912,13 +912,19 @@ var unread = () => {
   });
   return workModel([], { epics: [e] });
 };
+var asking2 = () => {
+  const m = epicAtWork();
+  return { ...m, workspaces: m.workspaces.map((w, i) => i ? w : { ...w, agent: agent("Needs you", { message: "Merge #1105 now?" }) }) };
+};
 var tiles2 = {
   "work-no-ticket": workModel([work()]),
   "work-needs-you": workModel([work({ agent: agent("Needs you", { message: "Keep the old layout behind a flag?" }) })]),
   "work-linked-issue": workModel([work({ issue: { label: "SHOP-41", title: "Coupon total rounds down", url: "https://example.atlassian.net/browse/SHOP-41" }, title: "Coupon total rounds down", pr: pr3(1180, "Draft") })]),
   "work-children": workModel([work(), child("fix-flaky-cart", { title: "Fix the flaky cart test" }), child("gate-1174", { title: "Close the content gaps", agent: null, pr: pr3(1174, "Merged") })]),
   "work-epic": epicAtWork(),
-  "work-run-unread": unread()
+  "work-run-unread": unread(),
+  "work-unreachable": workModel([], { workspacesError: { lastReadAt: null } }),
+  "work-orchestrator-asks": asking2()
 };
 var workScenarios = Object.fromEntries(
   Object.entries(tiles2).flatMap(([name, m]) => [name, `${name}-narrow`].map((n) => [n, { requests: { "epics.get": m } }]))
