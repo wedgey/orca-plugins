@@ -131,3 +131,37 @@ test("a workspace on this computer never shows a remote host's error", async () 
   assert.equal(model.workspacesError, null)
   await w.deactivate()
 })
+
+test('a run read that ends while the refresh waits on another epic is not taken as read', async () => {
+  const s: Record<string, any> = {}
+  const a = await mount('epic', base('do the work'), s)
+  const before = started(a.model)
+  await a.w.deactivate()
+  s.epics = { 'acme/web#98': { startedAt: '2026-12-06T00:00:00.000Z' } }
+  const b = base('do the work')
+  const web = JSON.parse(JSON.stringify(b['gh api graphql']).replaceAll('acme/app', 'acme/web').replaceAll('/issues/99', '/issues/98').replaceAll('"number":99', '"number":98'))
+  let slow = 0
+  const gh = async (args: string[]) => { if (!args.join(' ').includes('98')) return b['gh api graphql']; slow++; await wait(500); return web }
+  const { w, model } = await mount('epic', { ...b, 'gh api graphql': gh, 'orca orchestration task-list': async () => { await wait(400); return tasks } }, s)
+  assert.ok(slow > 0, 'the other epic was read')
+  assert.equal(four(model).state, 'Unknown')
+  await wait(1500)
+  const later = (await w.request('epics.get', {})) as Model
+  assert.equal(four(later).state, 'Running')
+  assert.equal(started(later), before)
+  await w.deactivate()
+})
+
+test('a failed ticket stays Failed while a later session there waits, which gets a card', async () => {
+  const ps = fixture('orca-worktree-ps.json')
+  ps.result.worktrees[1].agents[0].state = 'waiting'
+  const dead = (id: string) => ({ dispatchId: id, taskId: 'task_1', liveness: 'dead', attention: [], terminal: null })
+  const { w, model } = await mount('epic', {
+    ...base(linked), 'orca worktree ps': on(ps, none('worktrees')),
+    'orca orchestration task-list': { ok: true, result: { tasks: [{ ...tasks.result.tasks[0], status: 'failed', dispatch_id: 'd2' }] } },
+    'orca orchestration worker-list': { ok: true, result: { workers: [dead('d1'), dead('d2')] } }
+  })
+  assert.equal(four(model).state, 'Failed')
+  assert.deepEqual(model.workspaces.filter((x) => x.name === 'lane-one').map((x) => [x.shownIn, x.agent?.state]), [[null, 'Needs you']])
+  await w.deactivate()
+})

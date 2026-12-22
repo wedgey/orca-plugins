@@ -381,9 +381,3 @@ test('a lane is Stuck by its own silence, whatever else prints in its workspace'
   const t = buildEpic({ tracker: tracker(ticket()), run, stored: undefined, sessions: new Set(), now: NOW, cap: 3, lastReadAt: null, readError: null, work: new Map([[ticket().id, { agent, lastOutputAt: NOW }]]) }).tickets[0]
   assert.equal(t.state, 'Stuck')
 })
-
-test('a session that waits on a failed ticket makes it Needs you', () => {
-  const task = { status: 'failed' } as LaneInput['task']
-  assert.equal(laneState(lane({ task, tries: 2, needsYou: true })), 'Failed')
-  assert.equal(laneState(lane({ task, tries: 2, needsYou: true, waits: true })), 'Needs you')
-})

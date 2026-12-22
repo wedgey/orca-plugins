@@ -650,10 +650,10 @@ var plannedProfile = (spec) => {
   const m = PROFILE_LINE.exec(spec);
   return m ? { agent: m[1], model: m[2], effort: m[3] } : null;
 };
-function laneState({ ticket, task, tries, live, needsYou: needsYou2, idleMs, unread, waits }) {
+function laneState({ ticket, task, tries, live, needsYou: needsYou2, idleMs, unread }) {
   if (ticket.canceled && !ticket.prs.some((p) => p.state === "Merged")) return "Canceled";
   if (!ticket.open || ticket.prs.find((p) => p.state !== "Closed")?.state === "Merged") return "Merged";
-  if (task?.status === "failed" && tries > MAX_RETRIES && !waits) return "Failed";
+  if (task?.status === "failed" && tries > MAX_RETRIES) return "Failed";
   if (needsYou2) return "Needs you";
   if (live && idleMs !== null && idleMs > STUCK_MS) return "Stuck";
   const pr = ticket.prs.find((p) => p.state === "Open" || p.state === "Draft");
@@ -720,7 +720,7 @@ function buildTicket(t, run2, sessions, now, work, unread) {
   const lastOut = Math.max(own ?? 0, (beside || agent && !own ? work.lastOutputAt : 0) ?? 0) || null;
   const live = !!worker?.live || !!agent && agent.state !== "Idle";
   const planned = task ? plannedProfile(task.spec) : null;
-  const state = laneState({ unread, waits: !!asks, ticket: t, task, tries: tries.length, live, needsYou: !!question, idleMs: lastOut === null ? null : now - lastOut });
+  const state = laneState({ unread, ticket: t, task, tries: tries.length, live, needsYou: !!question, idleMs: lastOut === null ? null : now - lastOut });
   const firstFailure = tries.length ? run2?.dispatches[tries[0].dispatchId]?.failure ?? null : null;
   const stoppedEarly = task?.status === "dispatched" && !tries[0]?.live && !!firstFailure;
   const firstFailed = tries.length > 1 || tries.length === 1 && (task?.status === "failed" || stoppedEarly);
@@ -1363,7 +1363,7 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
   const spaceReads = /* @__PURE__ */ new Map();
   const runsRead = /* @__PURE__ */ new Set();
   const runsLate = /* @__PURE__ */ new Set();
-  const tiesRead = /* @__PURE__ */ new Set();
+  const tiesRead = /* @__PURE__ */ new Map();
   const spaceAt = /* @__PURE__ */ new Map();
   const spaceErrors = /* @__PURE__ */ new Map();
   let ticketAt = /* @__PURE__ */ new Map();
@@ -1530,9 +1530,9 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
         runtimes.map(async (env) => {
           if (down(env)) return dropDone(pendingRuns, env), { env, skip: true };
           if (env && sweptRuns.has(env)) pendingRuns.delete(env);
-          if (!env) return readRuntime(env).then((states) => ({ env, states }), (e) => ({ env, error: e }));
+          if (!env) return readRuntime(env).then((read2) => ({ env, ...read2 }), (e) => ({ env, error: e }));
           const r = await envRead(pendingRuns, env, () => within(READ_MS, readRuntime(env)), (e) => lostRuns(env, e));
-          return !r ? { env, skip: true } : r.status === "fulfilled" ? { env, states: r.value } : { env, error: r.reason };
+          return !r ? { env, skip: true } : r.status === "fulfilled" ? { env, ...r.value } : { env, error: r.reason };
         })
       );
       const newest = /* @__PURE__ */ new Map();
@@ -1544,6 +1544,7 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
           for (const [id, state] of r.states) keep(id, state);
           orcaErrors.delete(r.env);
           runsRead.add(r.env);
+          for (const [key, epic] of r.ties) tiesRead.set(key, epic);
           if (r.env) runsLate.delete(r.env);
           if (r.env) backoff.delete(r.env);
           ok.add(`runs|${r.env}`);
@@ -1583,12 +1584,11 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
       const id = named2 ? named2.id : idOf(r) ?? lineage.get(`${environment}|${r.id}`)?.epic;
       if (id && (!newest.has(id) || newest.get(id).run.createdAt < r.createdAt)) newest.set(id, { run: r, kind: named2?.kind });
     }
-    const ties = [...lineage.keys()].filter((key) => key.startsWith(`${environment}|`));
+    const ties = [...lineage].filter(([key]) => key.startsWith(`${environment}|`)).map(([key, l]) => [key, l.epic]);
     for (const [id, n] of newest) if (removedBefore(id, n)) newest.delete(id);
     const agentsRead = newest.size ? (earlyAgents ?? readAgents(c)).catch((e) => (orca2.log(`agent list: ${message(e)}`), {})) : {};
     const [agents, reads] = await Promise.all([agentsRead, Promise.all([...newest].map(([, { run: run2 }]) => early.get(run2.id) ?? readRun(c, run2, terminals, dispatchCache)))]);
-    for (const key of ties) tiesRead.add(key);
-    return new Map([...newest].map(([id, { run: run2, kind }], i) => [id, { ...reads[i], run: run2, terminals, environment, agents, panes, ...kind && { kind } }]));
+    return { ties, states: new Map([...newest].map(([id, { run: run2, kind }], i) => [id, { ...reads[i], run: run2, terminals, environment, agents, panes, ...kind && { kind } }])) };
   }
   const idOf = (r) => {
     const named2 = runOfObjective(r.objective, r.id, tm.parse);
@@ -1722,7 +1722,6 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
           epicsAt.set(l.path, epics);
           for (const run2 of epic ? l.runs : []) {
             tied ||= lineage.get(`${env}|${run2}`)?.epic !== epic;
-            if (lineage.get(`${env}|${run2}`)?.epic !== epic) tiesRead.delete(`${env}|${run2}`);
             lineage.set(`${env}|${run2}`, { epic, path: l.path });
           }
         }));
@@ -1858,7 +1857,7 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
       const epicRun = (id) => runs.get(id)?.kind ? null : runs.get(id) ?? null;
       const unread = (id) => {
         const env = envFor(id, false);
-        const late = () => [...lineage].some(([key, l]) => l.epic === id && !tiesRead.has(key) && runsLate.has(key.slice(0, key.indexOf("|"))));
+        const late = () => [...lineage].some(([key, l]) => l.epic === id && tiesRead.get(key) !== id && runsLate.has(key.slice(0, key.indexOf("|"))));
         return !runs.has(id) && (!runsRead.has(env) || orcaErrors.has(env) || linkErrors.has(env) || late());
       };
       const at = /* @__PURE__ */ new Map();
@@ -1982,7 +1981,8 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
       const at = ticketAt.get(spaceKey(s));
       const ticket = at && mine.has(at.epic) ? all.epics.find((e) => e.id === at.epic)?.tickets.find((t) => t.id === at.ticket) : void 0;
       const closed = (ticket?.state === "Merged" || ticket?.state === "Canceled") && s.agents.some((a) => a.state !== "Idle");
-      if (ticket) return [add(s, closed ? null : ticket.id)];
+      const asks = ticket?.state === "Failed" && s.agents.some((a) => a.state === "Needs you");
+      if (ticket) return [add(s, closed || asks ? null : ticket.id)];
       const wasHome = (id) => !s.agents.length && !!homes[id]?.some((h) => h.env === s.env && (h.worktreeId === s.id || h.path === s.path));
       const home = all.runs.find((r) => mine.has(r.id) && (atCoordinator(runs.get(r.id), s) || wasHome(r.id))) ?? all.epics.find((e) => mine.has(e.id) && (treeOf(s)?.epics?.includes(e.id) || atCoordinator(runs.get(e.id), s)));
       if (!home) return s.agents.length || s.pr || s.issue ? [add(s, null)] : [];

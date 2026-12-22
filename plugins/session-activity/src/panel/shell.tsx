@@ -89,7 +89,7 @@ function Tickets({ epic, now }: { epic: Epic; now: number }) {
 function Orchestrator({ epic, now }: { epic: Epic; now: number }) {
   const own = read(modelAtom)?.workspaces.find((w) => w.shownIn === epic.id)
   const agent = own?.agent
-  if (!own || agent?.state !== 'Needs you') return <AgentText agent={agent} now={now} who="Orchestrator" />
+  if (!own || agent?.state !== 'Needs you') return <AgentText agent={agent} now={now} who={epic.hasOrchestrator ? 'Orchestrator' : "The epic's session"} />
   return (
     <Callout tone="warning" icon="warning" title={epic.hasOrchestrator ? 'The orchestrator needs you' : "The epic's session needs you"}>
       <Stack gap="xs">

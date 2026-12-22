@@ -68,6 +68,9 @@ const settles = (p: Promise<unknown>, ms: number) => Promise.race([p.then(() => 
 /** A read that may outlive the refresh that started it; `result` once it settles. */
 type Pending<T> = { done: boolean; result?: PromiseSettledResult<T> }
 
+/** One runtime's runs by epic, issue or task id, and the lane ties they were matched with. */
+type RunsRead = { states: Map<string, OrcaRunState>; ties: [string, string][] }
+
 /** One refresh's tracker reads by environment and target, so the steps that need the same answer share one read. */
 type Reads = { jira: Map<string, Promise<TrackerEpic | null>>; heads: Map<string, Promise<PrHead[]>>; prs: Map<string, Promise<TitledPr[]>> }
 const newReads = (): Reads => ({ jira: new Map(), heads: new Map(), prs: new Map() })
@@ -114,8 +117,8 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
   const runsRead = new Set<string | null>()
   /** The environments whose last run read is still out. */
   const runsLate = new Set<string>()
-  /** The `lineage` keys a runtime's runs were read with: an epic they left without a run has none. */
-  const tiesRead = new Set<string>()
+  /** The epic each `lineage` key tied when the runs now shown were read: one they left without a run has none. */
+  const tiesRead = new Map<string, string>()
   /** When each runtime last listed its workspaces (ms). */
   const spaceAt = new Map<string | null, number>()
   const spaceErrors = new Map<string | null, string>()
@@ -155,7 +158,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
   let budgetEnd = 0
   const budget = () => Math.max(0, budgetEnd - Date.now())
   /** Each environment's list read still out after its refresh stopped waiting. */
-  const pendingRuns = new Map<string, Pending<Map<string, OrcaRunState>>>()
+  const pendingRuns = new Map<string, Pending<RunsRead>>()
   const pendingLinks = new Map<string, Pending<WorktreeLinks[]>>()
   /**
    * An environment's read, waited for until the refresh's budget runs out, or not at all while its back-off is on record. One that misses the wait stays out, one per
@@ -336,9 +339,9 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
           if (down(env)) return dropDone(pendingRuns, env), { env, skip: true as const }
           // A sweep's lists are newer than a read still out: the read below starts from them.
           if (env && sweptRuns.has(env)) pendingRuns.delete(env)
-          if (!env) return readRuntime(env).then((states) => ({ env, states }), (e: unknown) => ({ env, error: e }))
+          if (!env) return readRuntime(env).then((read) => ({ env, ...read }), (e: unknown) => ({ env, error: e }))
           const r = await envRead(pendingRuns, env, () => within(READ_MS, readRuntime(env)), (e) => lostRuns(env, e))
-          return !r ? { env, skip: true as const } : r.status === 'fulfilled' ? { env, states: r.value } : { env, error: r.reason }
+          return !r ? { env, skip: true as const } : r.status === 'fulfilled' ? { env, ...r.value } : { env, error: r.reason }
         })
       )
       const newest = new Map<string, OrcaRunState>()
@@ -350,6 +353,8 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
           for (const [id, state] of r.states) keep(id, state)
           orcaErrors.delete(r.env)
           runsRead.add(r.env)
+          // Here, not when the read ends: an answer still parked has not reached `runs`.
+          for (const [key, epic] of r.ties) tiesRead.set(key, epic)
           if (r.env) runsLate.delete(r.env)
           if (r.env) backoff.delete(r.env)
           ok.add(`runs|${r.env}`)
@@ -379,7 +384,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
   }
 
   /** One Orca runtime's runs, each epic's, issue's and task's newest, tagged with the runtime. */
-  async function readRuntime(environment: string | null): Promise<Map<string, OrcaRunState>> {
+  async function readRuntime(environment: string | null): Promise<RunsRead> {
     const c = cliFor(environment)
     // The last refresh's runs here are read beside the run list; one that is no longer its id's newest run is read again below.
     const last = [...runs.values()].filter((s) => (s.environment ?? null) === environment)
@@ -395,14 +400,13 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
       const id = named ? named.id : (idOf(r) ?? lineage.get(`${environment}|${r.id}`)?.epic)
       if (id && (!newest.has(id) || newest.get(id)!.run.createdAt < r.createdAt)) newest.set(id, { run: r, kind: named?.kind })
     }
-    const ties = [...lineage.keys()].filter((key) => key.startsWith(`${environment}|`))
+    const ties = [...lineage].filter(([key]) => key.startsWith(`${environment}|`)).map(([key, l]): [string, string] => [key, l.epic])
     for (const [id, n] of newest) if (removedBefore(id, n)) newest.delete(id)
     // Beside the run reads, not before them: awaiting it first adds a round trip to every refresh.
     const agentsRead = newest.size ? (earlyAgents ?? readAgents(c)).catch((e) => (orca.log(`agent list: ${message(e)}`), {})) : {}
     const [agents, reads] = await Promise.all([agentsRead, Promise.all([...newest].map(([, { run }]) => early.get(run.id) ?? readRun(c, run, terminals, dispatchCache)))])
-    for (const key of ties) tiesRead.add(key)
     // An early read holds the last list's run and no terminals; this refresh's replace them.
-    return new Map([...newest].map(([id, { run, kind }], i) => [id, { ...reads[i], run, terminals, environment, agents, panes, ...(kind && { kind }) }] as const))
+    return { ties, states: new Map([...newest].map(([id, { run, kind }], i) => [id, { ...reads[i], run, terminals, environment, agents, panes, ...(kind && { kind }) }] as const)) }
   }
 
   /** The epic, issue or task a run's objective names; the run prefix comes first, as a task's text can hold an issue link that the epic parse would take. */
@@ -563,7 +567,6 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
           epicsAt.set(l.path, epics)
           for (const run of epic ? l.runs : []) {
             tied ||= lineage.get(`${env}|${run}`)?.epic !== epic
-            if (lineage.get(`${env}|${run}`)?.epic !== epic) tiesRead.delete(`${env}|${run}`)
             lineage.set(`${env}|${run}`, { epic: epic!, path: l.path })
           }
         }))
@@ -728,7 +731,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
       const unread = (id: string) => {
         const env = envFor(id, false)
         // The run list can come in time while the read of the run its lanes tie to the epic is still out.
-        const late = () => [...lineage].some(([key, l]) => l.epic === id && !tiesRead.has(key) && runsLate.has(key.slice(0, key.indexOf('|'))))
+        const late = () => [...lineage].some(([key, l]) => l.epic === id && tiesRead.get(key) !== id && runsLate.has(key.slice(0, key.indexOf('|'))))
         return !runs.has(id) && (!runsRead.has(env) || orcaErrors.has(env) || linkErrors.has(env) || late())
       }
       const at: typeof ticketAt = new Map()
@@ -877,9 +880,10 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
       const add = (own: Space, shownIn: string | null, id = spaceKey(s)) => (cards.set(id, own), { ...workspaceOf(own, i === 0, shownIn), id })
       const at = ticketAt.get(spaceKey(s))
       const ticket = at && mine.has(at.epic) ? all.epics.find((e) => e.id === at.epic)?.tickets.find((t) => t.id === at.ticket) : undefined
-      // A closed ticket says nothing of an agent that still works or waits there.
+      // A closed ticket says nothing of an agent that still works or waits there, nor a failed one of an agent that waits.
       const closed = (ticket?.state === 'Merged' || ticket?.state === 'Canceled') && s.agents.some((a) => a.state !== 'Idle')
-      if (ticket) return [add(s, closed ? null : ticket.id)]
+      const asks = ticket?.state === 'Failed' && s.agents.some((a) => a.state === 'Needs you')
+      if (ticket) return [add(s, closed || asks ? null : ticket.id)]
       // A run stays the card of its workspace after its session closes, unless another session is open there now.
       const wasHome = (id: string) => !s.agents.length && !!homes[id]?.some((h) => h.env === s.env && (h.worktreeId === s.id || h.path === s.path))
       const home =

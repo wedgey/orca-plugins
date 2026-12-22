@@ -1222,7 +1222,7 @@ function Tickets({ epic, now }) {
 function Orchestrator({ epic, now }) {
   const own = read8(modelAtom)?.workspaces.find((w) => w.shownIn === epic.id);
   const agent = own?.agent;
-  if (!own || agent?.state !== "Needs you") return /* @__PURE__ */ jsx11(AgentText, { agent, now, who: "Orchestrator" });
+  if (!own || agent?.state !== "Needs you") return /* @__PURE__ */ jsx11(AgentText, { agent, now, who: epic.hasOrchestrator ? "Orchestrator" : "The epic's session" });
   return /* @__PURE__ */ jsx11(Callout6, { tone: "warning", icon: "warning", title: epic.hasOrchestrator ? "The orchestrator needs you" : "The epic's session needs you", children: /* @__PURE__ */ jsxs11(Stack9, { gap: "xs", children: [
     agent.message && /* @__PURE__ */ jsx11(Text11, { size: "xs", children: agent.message }),
     /* @__PURE__ */ jsx11(SessionLink, { input: { kind: "workspace", workspaceId: own.id }, place: "orchestrator", label: "Open session" })

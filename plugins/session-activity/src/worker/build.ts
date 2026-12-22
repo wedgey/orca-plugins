@@ -36,16 +36,14 @@ export type LaneInput = {
   needsYou: boolean
   idleMs: number | null
   unread?: boolean
-  /** A session in its workspace waits now, which even a spent retry must not hide. */
-  waits?: boolean
 }
 
 /** The one lifecycle precedence: the first rule that holds wins. */
-export function laneState({ ticket, task, tries, live, needsYou, idleMs, unread, waits }: LaneInput): LaneState {
+export function laneState({ ticket, task, tries, live, needsYou, idleMs, unread }: LaneInput): LaneState {
   if (ticket.canceled && !ticket.prs.some((p) => p.state === 'Merged')) return 'Canceled'
   // `prs` is newest first: a merged PR with a newer open one is a follow-up still in flight.
   if (!ticket.open || ticket.prs.find((p) => p.state !== 'Closed')?.state === 'Merged') return 'Merged'
-  if (task?.status === 'failed' && tries > MAX_RETRIES && !waits) return 'Failed'
+  if (task?.status === 'failed' && tries > MAX_RETRIES) return 'Failed'
   if (needsYou) return 'Needs you'
   if (live && idleMs !== null && idleMs > STUCK_MS) return 'Stuck'
   const pr = ticket.prs.find((p) => p.state === 'Open' || p.state === 'Draft')
@@ -137,7 +135,7 @@ function buildTicket(t: TrackerTicket, run: OrcaRunState | null, sessions: Reado
   // A lane is live while an agent works in its workspace, whichever task sent it there.
   const live = !!worker?.live || (!!agent && agent.state !== 'Idle')
   const planned = task ? plannedProfile(task.spec) : null
-  const state = laneState({ unread, waits: !!asks, ticket: t, task, tries: tries.length, live, needsYou: !!question, idleMs: lastOut === null ? null : now - lastOut })
+  const state = laneState({ unread, ticket: t, task, tries: tries.length, live, needsYou: !!question, idleMs: lastOut === null ? null : now - lastOut })
   const firstFailure = tries.length ? run?.dispatches[tries[0].dispatchId]?.failure ?? null : null
   // A single try failed when its task did, or when it stopped with a failure before reporting.
   const stoppedEarly = task?.status === 'dispatched' && !tries[0]?.live && !!firstFailure
