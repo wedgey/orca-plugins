@@ -87,13 +87,14 @@ function Tickets({ epic, now }: { epic: Epic; now: number }) {
 
 /** The agent of the epic's own session: a line, or its question and the way to it when it waits for you. */
 function Orchestrator({ epic, now }: { epic: Epic; now: number }) {
-  const agent = read(modelAtom)?.workspaces.find((w) => w.shownIn === epic.id)?.agent
-  if (agent?.state !== 'Needs you') return <AgentText agent={agent} now={now} who="Orchestrator" />
+  const own = read(modelAtom)?.workspaces.find((w) => w.shownIn === epic.id)
+  const agent = own?.agent
+  if (!own || agent?.state !== 'Needs you') return <AgentText agent={agent} now={now} who="Orchestrator" />
   return (
-    <Callout tone="warning" icon="warning" title="The orchestrator needs you">
+    <Callout tone="warning" icon="warning" title={epic.hasOrchestrator ? 'The orchestrator needs you' : "The epic's session needs you"}>
       <Stack gap="xs">
         {agent.message && <Text size="xs">{agent.message}</Text>}
-        <SessionLink input={{ kind: 'orchestrator', epicId: epic.id }} place="orchestrator" label="Open session" />
+        <SessionLink input={{ kind: 'workspace', workspaceId: own.id }} place="orchestrator" label="Open session" />
       </Stack>
     </Callout>
   )

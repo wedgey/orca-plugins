@@ -114,6 +114,8 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
   const runsRead = new Set<string | null>()
   /** The environments whose last run read is still out. */
   const runsLate = new Set<string>()
+  /** The `lineage` keys a runtime's runs were read with: an epic they left without a run has none. */
+  const tiesRead = new Set<string>()
   /** When each runtime last listed its workspaces (ms). */
   const spaceAt = new Map<string | null, number>()
   const spaceErrors = new Map<string | null, string>()
@@ -393,10 +395,12 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
       const id = named ? named.id : (idOf(r) ?? lineage.get(`${environment}|${r.id}`)?.epic)
       if (id && (!newest.has(id) || newest.get(id)!.run.createdAt < r.createdAt)) newest.set(id, { run: r, kind: named?.kind })
     }
+    const ties = [...lineage.keys()].filter((key) => key.startsWith(`${environment}|`))
     for (const [id, n] of newest) if (removedBefore(id, n)) newest.delete(id)
     // Beside the run reads, not before them: awaiting it first adds a round trip to every refresh.
     const agentsRead = newest.size ? (earlyAgents ?? readAgents(c)).catch((e) => (orca.log(`agent list: ${message(e)}`), {})) : {}
     const [agents, reads] = await Promise.all([agentsRead, Promise.all([...newest].map(([, { run }]) => early.get(run.id) ?? readRun(c, run, terminals, dispatchCache)))])
+    for (const key of ties) tiesRead.add(key)
     // An early read holds the last list's run and no terminals; this refresh's replace them.
     return new Map([...newest].map(([id, { run, kind }], i) => [id, { ...reads[i], run, terminals, environment, agents, panes, ...(kind && { kind }) }] as const))
   }
@@ -559,6 +563,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
           epicsAt.set(l.path, epics)
           for (const run of epic ? l.runs : []) {
             tied ||= lineage.get(`${env}|${run}`)?.epic !== epic
+            if (lineage.get(`${env}|${run}`)?.epic !== epic) tiesRead.delete(`${env}|${run}`)
             lineage.set(`${env}|${run}`, { epic: epic!, path: l.path })
           }
         }))
@@ -566,6 +571,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
         for (const [key, { path }] of lineage) {
           if (key.startsWith(`${env}|`) && !parents.get(path)) {
             lineage.delete(key)
+            tiesRead.delete(key)
             tied = true
           }
         }
@@ -692,13 +698,17 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
       if (forceGh) for (const env of envs) backoff.delete(env)
       let tied = false
       const ok = new Set<string>()
+      const held = envs.filter(suspect)
       let [orcaMs, linksMs] = await Promise.all([
         timed(() => readOrca(envs, ok)),
         timed(async () => {
           tied = await readLinked(forceGh, reads, envs, ok)
         }),
-        readWork(envs)
+        readWork([null, ...envs])
       ])
+      // A host that answers again was skipped above.
+      const back = held.filter((env) => !suspect(env))
+      if (back.length) await readWork(back)
       // A host whose read was skipped or failed stays discovered, or it would drop out until the next sweep.
       for (const env of envs) if (ok.has(`runs|${env}`) && ok.has(`worktrees|${env}`)) discovered.delete(env)
       // A run first tied to an epic by its lanes' worktrees is read now, not a poll later.
@@ -718,7 +728,7 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
       const unread = (id: string) => {
         const env = envFor(id, false)
         // The run list can come in time while the read of the run its lanes tie to the epic is still out.
-        const late = () => [...lineage].some(([key, l]) => l.epic === id && runsLate.has(key.slice(0, key.indexOf('|'))))
+        const late = () => [...lineage].some(([key, l]) => l.epic === id && !tiesRead.has(key) && runsLate.has(key.slice(0, key.indexOf('|'))))
         return !runs.has(id) && (!runsRead.has(env) || orcaErrors.has(env) || linkErrors.has(env) || late())
       }
       const at: typeof ticketAt = new Map()
@@ -798,9 +808,9 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
   }
 
   /** Reads every tracked runtime's workspaces. A failed or late read keeps the last rows; a late one shows at once and joins its tickets at the next refresh. */
-  async function readWork(envs: string[]) {
+  async function readWork(envs: (string | null)[]) {
     await Promise.all(
-      [null, ...envs].map(async (env) => {
+      envs.map(async (env) => {
         if (suspect(env)) return
         const out = spaceReads.get(env)
         const read =
@@ -878,7 +888,9 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
       if (!home) return s.agents.length || s.pr || s.issue ? [add(s, null)] : []
       const state = runs.get(home.id)
       const pane = state?.run.coordinator ? state.panes?.[state.run.coordinator]?.paneKey : null
-      const isOwn = (a: Space['agents'][number]) => !state || a.terminal === state.run.coordinator || (!!pane && a.paneKey === pane)
+      // With no run to name its session, the epic speaks for the one that matters most.
+      const first = topAgent(s.agents)
+      const isOwn = (a: Space['agents'][number]) => (!state ? a === first : a.terminal === state.run.coordinator || (!!pane && a.paneKey === pane))
       const others = s.agents.filter((a) => !isOwn(a))
       return [
         add({ ...s, agents: s.agents.filter(isOwn) }, home.id),
@@ -890,7 +902,8 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
   /** Whether the focused workspace's runtime failed its last read, and when it last answered. */
   function workspacesError(): Model['workspacesError'] {
     if (!focus) return null
-    const env = familyOf(focus, spaces)[0]?.env ?? resolved(focus, trees).env
+    const [root] = familyOf(focus, spaces)
+    const env = root ? root.env : resolved(focus, trees).env
     const failed = env === undefined ? [...spaceErrors.keys()][0] : env
     if (failed === undefined || !spaceErrors.has(failed)) return null
     const at = spaceAt.get(failed)

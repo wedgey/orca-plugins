@@ -650,10 +650,10 @@ var plannedProfile = (spec) => {
   const m = PROFILE_LINE.exec(spec);
   return m ? { agent: m[1], model: m[2], effort: m[3] } : null;
 };
-function laneState({ ticket, task, tries, live, needsYou: needsYou2, idleMs, unread }) {
+function laneState({ ticket, task, tries, live, needsYou: needsYou2, idleMs, unread, waits }) {
   if (ticket.canceled && !ticket.prs.some((p) => p.state === "Merged")) return "Canceled";
   if (!ticket.open || ticket.prs.find((p) => p.state !== "Closed")?.state === "Merged") return "Merged";
-  if (task?.status === "failed" && tries > MAX_RETRIES) return "Failed";
+  if (task?.status === "failed" && tries > MAX_RETRIES && !waits) return "Failed";
   if (needsYou2) return "Needs you";
   if (live && idleMs !== null && idleMs > STUCK_MS) return "Stuck";
   const pr = ticket.prs.find((p) => p.state === "Open" || p.state === "Draft");
@@ -715,10 +715,12 @@ function buildTicket(t, run2, sessions, now, work, unread) {
   const agent = work?.agent ?? null;
   const asks = agent?.state === "Needs you" ? { text: agent.message ?? "The session is waiting for you.", askedAt: agent.since ?? new Date(now).toISOString(), replySupported: false } : null;
   const question = (run2 && worker ? questionOf(run2, worker) : null) ?? asks;
-  const lastOut = Math.max(run2 && worker && lastActivity(run2, worker) || 0, agent && work.lastOutputAt || 0) || null;
+  const beside = !!agent && agent.terminal !== worker?.terminal;
+  const own = run2 && worker ? lastActivity(run2, worker) : null;
+  const lastOut = Math.max(own ?? 0, (beside || agent && !own ? work.lastOutputAt : 0) ?? 0) || null;
   const live = !!worker?.live || !!agent && agent.state !== "Idle";
   const planned = task ? plannedProfile(task.spec) : null;
-  const state = laneState({ unread, ticket: t, task, tries: tries.length, live, needsYou: !!question, idleMs: lastOut === null ? null : now - lastOut });
+  const state = laneState({ unread, waits: !!asks, ticket: t, task, tries: tries.length, live, needsYou: !!question, idleMs: lastOut === null ? null : now - lastOut });
   const firstFailure = tries.length ? run2?.dispatches[tries[0].dispatchId]?.failure ?? null : null;
   const stoppedEarly = task?.status === "dispatched" && !tries[0]?.live && !!firstFailure;
   const firstFailed = tries.length > 1 || tries.length === 1 && (task?.status === "failed" || stoppedEarly);
@@ -1361,6 +1363,7 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
   const spaceReads = /* @__PURE__ */ new Map();
   const runsRead = /* @__PURE__ */ new Set();
   const runsLate = /* @__PURE__ */ new Set();
+  const tiesRead = /* @__PURE__ */ new Set();
   const spaceAt = /* @__PURE__ */ new Map();
   const spaceErrors = /* @__PURE__ */ new Map();
   let ticketAt = /* @__PURE__ */ new Map();
@@ -1580,9 +1583,11 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
       const id = named2 ? named2.id : idOf(r) ?? lineage.get(`${environment}|${r.id}`)?.epic;
       if (id && (!newest.has(id) || newest.get(id).run.createdAt < r.createdAt)) newest.set(id, { run: r, kind: named2?.kind });
     }
+    const ties = [...lineage.keys()].filter((key) => key.startsWith(`${environment}|`));
     for (const [id, n] of newest) if (removedBefore(id, n)) newest.delete(id);
     const agentsRead = newest.size ? (earlyAgents ?? readAgents(c)).catch((e) => (orca2.log(`agent list: ${message(e)}`), {})) : {};
     const [agents, reads] = await Promise.all([agentsRead, Promise.all([...newest].map(([, { run: run2 }]) => early.get(run2.id) ?? readRun(c, run2, terminals, dispatchCache)))]);
+    for (const key of ties) tiesRead.add(key);
     return new Map([...newest].map(([id, { run: run2, kind }], i) => [id, { ...reads[i], run: run2, terminals, environment, agents, panes, ...kind && { kind } }]));
   }
   const idOf = (r) => {
@@ -1717,6 +1722,7 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
           epicsAt.set(l.path, epics);
           for (const run2 of epic ? l.runs : []) {
             tied ||= lineage.get(`${env}|${run2}`)?.epic !== epic;
+            if (lineage.get(`${env}|${run2}`)?.epic !== epic) tiesRead.delete(`${env}|${run2}`);
             lineage.set(`${env}|${run2}`, { epic, path: l.path });
           }
         }));
@@ -1724,6 +1730,7 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
         for (const [key, { path }] of lineage) {
           if (key.startsWith(`${env}|`) && !parents.get(path)) {
             lineage.delete(key);
+            tiesRead.delete(key);
             tied = true;
           }
         }
@@ -1826,13 +1833,16 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
       if (forceGh) for (const env of envs) backoff.delete(env);
       let tied = false;
       const ok = /* @__PURE__ */ new Set();
+      const held = envs.filter(suspect);
       let [orcaMs, linksMs] = await Promise.all([
         timed(() => readOrca(envs, ok)),
         timed(async () => {
           tied = await readLinked(forceGh, reads, envs, ok);
         }),
-        readWork(envs)
+        readWork([null, ...envs])
       ]);
+      const back = held.filter((env) => !suspect(env));
+      if (back.length) await readWork(back);
       for (const env of envs) if (ok.has(`runs|${env}`) && ok.has(`worktrees|${env}`)) discovered.delete(env);
       if (tied) orcaMs += await timed(() => readOrca(envs, ok));
       await adoptTasks();
@@ -1848,7 +1858,7 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
       const epicRun = (id) => runs.get(id)?.kind ? null : runs.get(id) ?? null;
       const unread = (id) => {
         const env = envFor(id, false);
-        const late = () => [...lineage].some(([key, l]) => l.epic === id && runsLate.has(key.slice(0, key.indexOf("|"))));
+        const late = () => [...lineage].some(([key, l]) => l.epic === id && !tiesRead.has(key) && runsLate.has(key.slice(0, key.indexOf("|"))));
         return !runs.has(id) && (!runsRead.has(env) || orcaErrors.has(env) || linkErrors.has(env) || late());
       };
       const at = /* @__PURE__ */ new Map();
@@ -1924,7 +1934,7 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
   }
   async function readWork(envs) {
     await Promise.all(
-      [null, ...envs].map(async (env) => {
+      envs.map(async (env) => {
         if (suspect(env)) return;
         const out = spaceReads.get(env);
         const read = out ?? viaEnv(env, readSpaces(cliFor(env), env)).then(
@@ -1978,7 +1988,8 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
       if (!home) return s.agents.length || s.pr || s.issue ? [add(s, null)] : [];
       const state = runs.get(home.id);
       const pane = state?.run.coordinator ? state.panes?.[state.run.coordinator]?.paneKey : null;
-      const isOwn = (a) => !state || a.terminal === state.run.coordinator || !!pane && a.paneKey === pane;
+      const first = topAgent(s.agents);
+      const isOwn = (a) => !state ? a === first : a.terminal === state.run.coordinator || !!pane && a.paneKey === pane;
       const others = s.agents.filter((a) => !isOwn(a));
       return [
         add({ ...s, agents: s.agents.filter(isOwn) }, home.id),
@@ -1988,7 +1999,8 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
   }
   function workspacesError() {
     if (!focus) return null;
-    const env = familyOf(focus, spaces)[0]?.env ?? resolved(focus, trees).env;
+    const [root] = familyOf(focus, spaces);
+    const env = root ? root.env : resolved(focus, trees).env;
     const failed2 = env === void 0 ? [...spaceErrors.keys()][0] : env;
     if (failed2 === void 0 || !spaceErrors.has(failed2)) return null;
     const at = spaceAt.get(failed2);

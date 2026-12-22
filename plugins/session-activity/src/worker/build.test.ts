@@ -374,3 +374,16 @@ test('a silent first terminal does not make a ticket Stuck while a later agent w
   const epic = buildEpic({ tracker: { id: 'acme/app#9', title: 'E', url: '', kind: 'github', tickets: [ticket] } as TrackerEpic, run, stored: undefined, sessions: new Set(), now, cap: 3, lastReadAt: null, readError: null, work: new Map([[ticket.id, { agent, lastOutputAt: now - 1000 }]]) })
   assert.equal(epic.tickets[0].state, 'Running')
 })
+
+test('a lane is Stuck by its own silence, whatever else prints in its workspace', () => {
+  const run = runOf([{ live: true, agent: 'claude', lastOut: NOW - 45 * 60_000 }])
+  const agent = { state: 'Working' as const, agent: 'claude', title: 'x', step: null, message: null, since: null, terminal: run.workers[0].terminal, paneKey: null }
+  const t = buildEpic({ tracker: tracker(ticket()), run, stored: undefined, sessions: new Set(), now: NOW, cap: 3, lastReadAt: null, readError: null, work: new Map([[ticket().id, { agent, lastOutputAt: NOW }]]) }).tickets[0]
+  assert.equal(t.state, 'Stuck')
+})
+
+test('a session that waits on a failed ticket makes it Needs you', () => {
+  const task = { status: 'failed' } as LaneInput['task']
+  assert.equal(laneState(lane({ task, tries: 2, needsYou: true })), 'Failed')
+  assert.equal(laneState(lane({ task, tries: 2, needsYou: true, waits: true })), 'Needs you')
+})

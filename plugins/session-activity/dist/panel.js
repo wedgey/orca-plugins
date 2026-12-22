@@ -1220,11 +1220,12 @@ function Tickets({ epic, now }) {
   ] });
 }
 function Orchestrator({ epic, now }) {
-  const agent = read8(modelAtom)?.workspaces.find((w) => w.shownIn === epic.id)?.agent;
-  if (agent?.state !== "Needs you") return /* @__PURE__ */ jsx11(AgentText, { agent, now, who: "Orchestrator" });
-  return /* @__PURE__ */ jsx11(Callout6, { tone: "warning", icon: "warning", title: "The orchestrator needs you", children: /* @__PURE__ */ jsxs11(Stack9, { gap: "xs", children: [
+  const own = read8(modelAtom)?.workspaces.find((w) => w.shownIn === epic.id);
+  const agent = own?.agent;
+  if (!own || agent?.state !== "Needs you") return /* @__PURE__ */ jsx11(AgentText, { agent, now, who: "Orchestrator" });
+  return /* @__PURE__ */ jsx11(Callout6, { tone: "warning", icon: "warning", title: epic.hasOrchestrator ? "The orchestrator needs you" : "The epic's session needs you", children: /* @__PURE__ */ jsxs11(Stack9, { gap: "xs", children: [
     agent.message && /* @__PURE__ */ jsx11(Text11, { size: "xs", children: agent.message }),
-    /* @__PURE__ */ jsx11(SessionLink, { input: { kind: "orchestrator", epicId: epic.id }, place: "orchestrator", label: "Open session" })
+    /* @__PURE__ */ jsx11(SessionLink, { input: { kind: "workspace", workspaceId: own.id }, place: "orchestrator", label: "Open session" })
   ] }) });
 }
 function Group({ epic, index, now }) {

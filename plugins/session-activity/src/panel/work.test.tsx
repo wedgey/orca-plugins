@@ -95,7 +95,7 @@ test('an orchestrator that waits shows its question and opens', async () => {
   assert.ok(view.find({ type: 'Callout', text: /orchestrator needs you/ }))
   assert.ok(view.find({ type: 'Text', text: 'Merge #1105 now?' }))
   await view.press({ type: 'Link', text: 'Open session' })
-  assert.deepEqual(calls, [{ kind: 'orchestrator', epicId: m.epics[0].id }])
+  assert.deepEqual(calls, [{ kind: 'workspace', workspaceId: m.workspaces[0].id }])
   await view.unmount()
 })
 

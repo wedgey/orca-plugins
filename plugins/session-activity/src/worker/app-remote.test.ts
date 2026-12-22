@@ -92,3 +92,42 @@ test("another session in the epic's workspace is a card of its own, not the orch
   assert.ok(cli.calls.some((c) => c.join(' ').includes('--terminal term_docs')))
   await w.deactivate()
 })
+
+test('a slow host does not flap an epic whose lanes were made by a run that names other work', async () => {
+  let slow = false
+  const b = base('Issue: https://github.com/acme/app/issues/50 Other work')
+  const list = b['orca orchestration run-list']
+  const { w, model } = await mount('epic', { ...b, 'orca orchestration run-list': async (args: string[]) => { if (slow && envOf(args)) await wait(500); return list(args) } })
+  const at = (m: Model) => four(m).state
+  const states = [at(model)]
+  slow = true
+  for (let i = 0; i < 2; i++) {
+    await w.emit('agent.status.changed', { workspaceId: 'x', paneKey: 'p', state: 'working', receivedAt: NOW })
+    states.push(at((await w.request('epics.get', {})) as Model))
+    await wait(700)
+    states.push(at((await w.request('epics.get', {})) as Model))
+  }
+  assert.deepEqual([...new Set(states)], [states[0]], states.join(', '))
+  assert.notEqual(states[0], 'Unknown')
+  await w.deactivate()
+})
+
+test('an epic with no run: its waiting session opens and the other session has a card', async () => {
+  const ps = fixture('orca-worktree-ps.json')
+  ps.result.worktrees[0].agents[0].state = 'waiting'
+  ps.result.worktrees[0].agents.push({ paneKey: 't9:l9', address: 'term_docs', state: 'working', agentType: 'claude', prompt: 'Fix the docs typo', stateStartedAt: 1796521000000, hasLivePty: true })
+  const { w, cli, model } = await mount('epic', { ...base('x'), 'orca orchestration run-list': none('runs'), 'orca worktree ps': on(ps, none('worktrees')), 'orca terminal switch': { ok: true, result: {} } })
+  const [own, other] = model.workspaces
+  assert.deepEqual([own.shownIn, own.agent?.state, other.shownIn, other.title], ['acme/app#99', 'Needs you', null, 'Fix the docs typo'])
+  assert.deepEqual(await w.request('session.open', { kind: 'workspace', workspaceId: own.id }), { opened: true })
+  assert.ok(cli.calls.some((c) => c.join(' ').includes('--terminal term_epic')))
+  await w.deactivate()
+})
+
+test("a workspace on this computer never shows a remote host's error", async () => {
+  const ps = (args: string[]) => { if (envOf(args)) throw new Error('unknown'); return fixture('orca-worktree-ps.json') }
+  const { w, model } = await mount('spur', { ...base('x'), 'orca worktree ps': ps }, { environments: ['env_ssh'] })
+  assert.equal(model.workspaces[0].name, 'spur')
+  assert.equal(model.workspacesError, null)
+  await w.deactivate()
+})
