@@ -2533,10 +2533,12 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
   orca2.panels.handle("link.open", async ({ url }) => {
     if (!/^https?:\/\//i.test(url ?? "")) return { opened: false, reason: "Not a web link." };
     if (!focus) return { opened: false, reason: "No workspace is focused." };
+    const [row] = familyOf(focus, spaces);
     const at = resolved(focus, trees);
-    if (at.env && down(at.env)) return { opened: false, reason: "This host does not answer." };
+    const env = row ? row.env : at.env;
+    if (down(env)) return { opened: false, reason: "This host does not answer." };
     try {
-      await within(LINK_MS, orca(cliFor(at.env), ["tab", "create", "--url", url, "--worktree", selectorOf(at.workspaceId), "--focus"]));
+      await within(LINK_MS, orca(cliFor(env), ["tab", "create", "--url", url, "--worktree", selectorOf(row?.id ?? at.workspaceId), "--focus"]));
       return { opened: true };
     } catch (e) {
       orca2.log(`tab create: ${message(e)}`);
