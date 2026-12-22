@@ -14,7 +14,7 @@ export class CliError extends Error {
 
 export type Tool = 'gh' | 'orca'
 
-/** Runs a CLI and resolves with its parsed JSON; rejects with a CliError. Injected so tests replay fixtures. `environment` runs gh on that saved Orca environment's computer. */
+/** Runs a CLI and resolves with its parsed JSON; rejects with a CliError. Injected so tests replay fixtures. `environment` runs the tool on that saved Orca environment's computer, over SSH. */
 export type Cli = (tool: Tool, args: string[], options?: { cwd?: string; environment?: string }) => Promise<unknown>
 
 /** A GUI app's PATH often lacks these, so an ENOENT tries the install paths next (spike #18). */
@@ -156,6 +156,9 @@ export async function reapMasters({ root = CONTROL_ROOT, alive = pidAlive, exit 
   )
 }
 
+/** Orca puts its CLI in a folder that only its own terminals have on their PATH. */
+const HOST_ORCA = ['sh', '-c', 'PATH="$PATH:$HOME/.orca/cli/bin" exec orca "$@"', 'orca']
+
 /** The CLI the worker uses. `run`, `spawn` and `sshConfig` are injected so tests cover the SSH path without ssh. `stop` ends every master. */
 export function createCli({
   run = runJson,
@@ -250,6 +253,6 @@ export function createCli({
   }
 
   const cli: Cli = (tool, args, options) =>
-    tool === 'gh' && options?.environment ? overSsh(options.environment, [tool, ...args], options.cwd) : run(candidates(tool), args, options?.cwd)
+    options?.environment ? overSsh(options.environment, [...(tool === 'orca' ? HOST_ORCA : [tool]), ...args], options.cwd) : run(candidates(tool), args, options?.cwd)
   return Object.assign(cli, { stop })
 }

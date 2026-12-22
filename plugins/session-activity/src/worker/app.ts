@@ -22,7 +22,7 @@ export const MAX_POLL_MS = 480_000
 /** One runtime's whole read; an offline environment must not hold up the others for the CLI's 30 s timeout. */
 const READ_MS = 15_000
 /** A link waits this long for Orca's browser, then the system browser is offered. */
-const LINK_MS = 10_000
+const LINK_MS = 15_000
 /** A Jira read through an environment, its subtasks' (SUBTASKS_MS) included: the owner's take longer than READ_MS. */
 const JIRA_MS = 40_000
 /** A runtime that times out or cannot be reached is skipped this long, doubled per failure up to the max, so it never holds up a refresh. */
@@ -1486,10 +1486,16 @@ export function start(orca: OrcaWorkerApi, { cli, now, tm = gitHub(cli), isHere 
     const env = row ? row.env : at.env
     if (down(env)) return { opened: false, reason: 'This host does not answer.' }
     try {
-      await within(LINK_MS, orcaCli(cliFor(env), ['tab', 'create', '--url', url, '--worktree', selectorOf(row?.id ?? at.workspaceId), '--focus']))
+      const to = ['--url', url, '--worktree', selectorOf(row?.id ?? at.workspaceId)]
+      const create = ['tab', 'create', ...to, '--focus']
+      // Orca gives a host's command the desktop's browser only when it runs on the host, so it goes over SSH and never as `--environment`.
+      const onHost: Cli = (tool, args) => cli(tool, args, { environment: env! })
+      // A paired server without SSH has only `open-url`; when that fails too, the first reason is the one to act on.
+      const open = env ? orcaCli(onHost, create).catch((e) => orcaCli(cliFor(env), ['open-url', ...to]).catch(() => Promise.reject(e))) : orcaCli(cli, create)
+      await within(LINK_MS, open)
       return { opened: true }
     } catch (e) {
-      orca.log(`tab create: ${message(e)}`)
+      orca.log(`link: ${message(e)}`)
       return { opened: false, reason: message(e) }
     }
   })

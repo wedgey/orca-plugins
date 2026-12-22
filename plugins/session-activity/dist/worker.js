@@ -185,6 +185,7 @@ async function reapMasters({ root = CONTROL_ROOT, alive = pidAlive, exit = exitM
     })
   );
 }
+var HOST_ORCA = ["sh", "-c", 'PATH="$PATH:$HOME/.orca/cli/bin" exec orca "$@"', "orca"];
 function createCli({
   run: run2 = runJson,
   sshConfig = readSshConfig,
@@ -267,7 +268,7 @@ function createCli({
       throw new CliError(e.code === "rate_limited" ? "rate_limited" : "failed", e.code === "not_found" ? `${e.message} (needed to reach ${alias})` : `${alias}: ${e.message}`, { exit: e.detail.exit, command });
     }
   }
-  const cli2 = (tool, args, options) => tool === "gh" && options?.environment ? overSsh(options.environment, [tool, ...args], options.cwd) : run2(candidates(tool), args, options?.cwd);
+  const cli2 = (tool, args, options) => options?.environment ? overSsh(options.environment, [...tool === "orca" ? HOST_ORCA : [tool], ...args], options.cwd) : run2(candidates(tool), args, options?.cwd);
   return Object.assign(cli2, { stop });
 }
 
@@ -1368,7 +1369,7 @@ var POLL_MS = 3e4;
 var GITHUB_MS = 3e4;
 var MAX_POLL_MS = 48e4;
 var READ_MS = 15e3;
-var LINK_MS = 1e4;
+var LINK_MS = 15e3;
 var JIRA_MS = 4e4;
 var BACKOFF_MS = 6e4;
 var MAX_BACKOFF_MS = 3e5;
@@ -2538,10 +2539,14 @@ function start(orca2, { cli: cli2, now, tm = gitHub(cli2), isHere = existsSync2,
     const env = row ? row.env : at.env;
     if (down(env)) return { opened: false, reason: "This host does not answer." };
     try {
-      await within(LINK_MS, orca(cliFor(env), ["tab", "create", "--url", url, "--worktree", selectorOf(row?.id ?? at.workspaceId), "--focus"]));
+      const to = ["--url", url, "--worktree", selectorOf(row?.id ?? at.workspaceId)];
+      const create = ["tab", "create", ...to, "--focus"];
+      const onHost = (tool, args) => cli2(tool, args, { environment: env });
+      const open = env ? orca(onHost, create).catch((e) => orca(cliFor(env), ["open-url", ...to]).catch(() => Promise.reject(e))) : orca(cli2, create);
+      await within(LINK_MS, open);
       return { opened: true };
     } catch (e) {
-      orca2.log(`tab create: ${message(e)}`);
+      orca2.log(`link: ${message(e)}`);
       return { opened: false, reason: message(e) };
     }
   });

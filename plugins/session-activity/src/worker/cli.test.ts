@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:net'
@@ -57,7 +58,7 @@ function runner(answer: () => unknown) {
   return { calls, run }
 }
 
-test('gh with an environment runs over ssh at its alias; orca and local gh never do', async () => {
+test('gh with an environment runs over ssh at its alias; local orca and gh never do', async () => {
   const { calls, run } = runner(() => ({ ok: 1 }))
   const cli = createCli({ run, sshConfig: () => 'Host Contexory.devpod\n', ...noMaster })
   assert.deepEqual(await cli('gh', ['repo', 'view'], { environment: 'env_dev' }), { ok: 1 })
@@ -65,8 +66,22 @@ test('gh with an environment runs over ssh at its alias; orca and local gh never
   assert.deepEqual(ssh.args.slice(-3), ['--', 'Contexory.devpod', "'gh' 'repo' 'view'"])
   assert.ok(ssh.args.includes('BatchMode=yes'))
   await cli('gh', ['repo', 'view'])
-  await cli('orca', ['run-list'], { environment: 'env_dev' })
+  await cli('orca', ['run-list'])
   assert.deepEqual(calls.slice(-2).map((c) => c.files[0]), ['gh', 'orca'])
+})
+
+test("orca with an environment runs the host's own CLI, whose folder a plain SSH command does not have on its PATH", async () => {
+  const { calls, run } = runner(() => ({ ok: 1 }))
+  const cli = createCli({ run, sshConfig: () => '', ...noMaster })
+  const url = "https://x.test/?a=1&b='$(touch pwned)'"
+  await cli('orca', ['tab', 'create', '--url', url], { environment: 'env_dev' })
+  const home = scratch()
+  mkdirSync(join(home, '.orca/cli/bin'), { recursive: true })
+  writeFileSync(join(home, '.orca/cli/bin/orca'), '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o755 })
+  const out = execFileSync('/bin/sh', ['-c', calls.at(-1)!.args.at(-1)!], { cwd: home, env: { HOME: home, PATH: '/usr/bin:/bin' }, encoding: 'utf8' })
+  assert.equal(out, `tab\ncreate\n--url\n${url}\n`)
+  assert.equal(existsSync(join(home, 'pwned')), false)
+  rmSync(home, { recursive: true })
 })
 
 test('the ssh path keeps a rate limit, names the host on a failure, and never reads as a missing gh', async () => {
