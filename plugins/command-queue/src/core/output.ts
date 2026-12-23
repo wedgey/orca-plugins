@@ -68,6 +68,15 @@ export function createOutputTracker(): OutputTracker {
       }
       return
     }
+    // Vitest prints one line for each finished file: `✓ src/a.test.ts (12 tests | 2 failed) 34ms`
+    const file = /(?:^|\s)[✓❯×]\s.*\((\d+) tests?((?:\s*\|\s*\d+ \w+)*)\)/.exec(line)
+    if (file) {
+      const count = (word: string) => Number(new RegExp(`(\\d+) ${word}`).exec(file[2]!)?.[1] ?? 0)
+      const bad = count('failed')
+      addPass(Number(file[1]) - bad - count('skipped') - count('todo'))
+      if (bad > 0) addFail(bad)
+      return
+    }
     // Cargo test summary: `test result: ok. 12 passed; 0 failed;`
     const cargo = /test result:.*?(\d+)\s+passed;\s+(\d+)\s+failed/.exec(line)
     if (cargo) {

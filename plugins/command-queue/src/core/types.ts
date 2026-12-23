@@ -137,6 +137,8 @@ export type CapacitySummary = {
   waiting: number
   minFreeMb: number
   hosts: HostCapacity[]
+  /** Hosts in use that have sent no reading. */
+  unread: { hostId: string; hostName: string; connected: boolean }[]
 }
 
 export type HostSnapshot = {

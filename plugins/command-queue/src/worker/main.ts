@@ -10,6 +10,7 @@ import { summarizeCapacity } from '../core/capacity.ts'
 import { typedQueued } from '../core/classify.ts'
 import { normalizeConfig, readConfig, writeConfig } from '../core/config.ts'
 import { ALL_HOOK_AGENTS, type HookAgent, inspectHook, installHook, removeHook } from '../core/hooks.ts'
+import { createHostMetricsReader, type HostMetricsReader, hostsToRead } from '../core/host-metrics.ts'
 import { checkLauncher, installLauncher, launcherPath, removeLauncher } from '../core/launcher.ts'
 import { cancelLocalTicket, moveLocalTicket, stopLocalSlot } from '../core/local-queue.ts'
 import { resolvePaths, validQueueName } from '../core/paths.ts'
@@ -49,6 +50,7 @@ type WorkspaceInfo = {
 
 let broker: QueueBroker | null = null
 let tunnels: SshTunnelManager | null = null
+let hostMetrics: HostMetricsReader | null = null
 let watchers: FSWatcher[] = []
 let pollTimer: NodeJS.Timeout | null = null
 let debounceTimer: NodeJS.Timeout | null = null
@@ -502,6 +504,14 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     },
   )
 
+  hostMetrics = createHostMetricsReader(CLI_BUNDLE, () => scheduleBroadcast())
+  const syncHostMetrics = () => {
+    const tunnelStates = tunnels?.statuses()
+    hostMetrics?.sync(
+      hostsToRead(config.sshHosts, (id) => tunnelStates?.get(id)?.state === 'connected', new Set(workspaceList.map((w) => w.hostId))),
+    )
+  }
+
   const directHostErrors = new Map<string, string>()
   const reconcilingDirect = new Set<string>()
 
@@ -517,7 +527,9 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     launcherPath: () => launcherPath(paths.binDir).replace(/\\/g, '/'),
     resolveWorkspace,
     getExternalHosts: () =>
-      (tunnels?.hostSnapshots(config.sshHosts) ?? []).map((snap) => {
+      (tunnels?.hostSnapshots(config.sshHosts) ?? []).map((bare) => {
+        const read = hostMetrics?.reading(bare.hostId)
+        const snap = read ? { ...bare, machine: read.machine, lastSeenAt: read.at } : bare
         if (snap.connectionMode !== 'direct') return snap
         const err = directHostErrors.get(snap.hostId)
         if (!err) return snap
@@ -1441,6 +1453,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       let localError: string | null = null
       try {
         tunnels?.stopAll()
+        hostMetrics?.sync([])
         config = normalizeConfig({})
         for (const a of ALL_HOOK_AGENTS) removeHook(paths, a)
         removeSkill(paths)
@@ -1478,6 +1491,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   let lastPollAt = 0
   let lastIpSig = [...localIpv4Addresses()].sort().join(',')
   pollTimer = setInterval(() => {
+    syncHostMetrics()
     const snap = broker?.status({ sampleLocalCpu: false })
     const isBusy = snap?.queues.some((q) => q.holders.length + q.waiters.length > 0) ?? false
     const now = Date.now()
@@ -1508,6 +1522,8 @@ export async function deactivate(): Promise<void> {
   for (const d of disposables.splice(0)) d.dispose()
   tunnels?.stopAll()
   tunnels = null
+  hostMetrics?.stopAll()
+  hostMetrics = null
   if (broker) {
     await broker.stop()
     broker = null

@@ -75,8 +75,27 @@ test('shows use against capacity for the fullest host, and the other hosts on re
   assert.equal(view.find({ type: 'Text', text: '87 of 128' }), null)
   await view.press({ type: 'Button', text: 'All hosts' })
   assert.ok(view.find({ type: 'Text', text: '87 of 128' }))
-  // The devpod has no swap, so only two hosts show it.
-  assert.equal(view.findAll({ type: 'Text', text: 'Swap' }).length, 2)
+  for (const text of ['dev-laptop', 'build-box', 'shop-web.devpod']) assert.ok(view.find({ type: 'Text', text }), text)
+  // The strip, dev-laptop and build-box: the devpod has no swap.
+  assert.equal(view.findAll({ type: 'Text', text: 'Swap' }).length, 3)
+})
+
+test('lists a host that sent no reading', async () => {
+  const { view } = await boot('queue', undefined, (s) => {
+    s.capacity.hosts = s.capacity.hosts.slice(0, 1)
+    s.capacity.unread = [{ hostId: 'ssh:build-box', hostName: 'build-box', connected: true }, { hostId: 'ssh:away', hostName: 'away', connected: false }]
+  })
+  await view.press({ type: 'Button', text: 'All hosts' })
+  for (const text of ['build-box', 'No reading yet', 'away', 'Not connected']) assert.ok(view.find({ type: 'Text', text }), text)
+})
+
+test('shows progress outside the command text, and the last output when there is no total', async () => {
+  const { view } = await boot('queue', undefined, (s) => {
+    const [a, b] = s.status.queues[0]!.holders
+    a!.output = { ...a!.output!, pct: null, total: null, passed: 412, lastLine: 'compiling' }
+    b!.output = null
+  })
+  for (const text of ['412 passed', 'compiling', 'No output yet', '64%', 'pnpm test:e2e']) assert.ok(view.find({ type: 'Text', text }), text)
 })
 
 test('finds a workspace, gives it priority and takes priority away', async () => {

@@ -49,7 +49,7 @@ import type {
 import type { PanelStatePayload } from '../protocol.ts'
 
 // Persisted state survives panel remounts without flashing "Connecting..."
-const panelState = atom<PanelStatePayload | null>('panelState', null, { persist: 'plugin', version: 2 })
+const panelState = atom<PanelStatePayload | null>('panelState', null, { persist: 'plugin', version: 3 })
 const dismissedHostNudge = atom<boolean>('dismissedHostNudge', false, { persist: 'plugin' })
 const activeTab = atom<string>('queue', 'queue', { persist: 'plugin' })
 
@@ -446,14 +446,30 @@ function HolderRow({ holder, group, data }: { holder: QueueHolder; group: QueueG
             </Text>
           ) : (
             <Row gap="sm" align="center">
-              <Text size="xs" muted truncate>
-                {`${holder.matchedCommand?.trim() || cleanCmd}${pct !== null ? ` · ${pct}%` : ''}`}
-              </Text>
-              {failed > 0 ? (
-                <Text size="xs" tone="danger">
-                  {failed} failed
+              <Box minWidth={0}>
+                <Text size="xs" muted truncate>
+                  {holder.matchedCommand?.trim() || cleanCmd}
                 </Text>
-              ) : null}
+              </Box>
+              {/* A long command must not cut these off. */}
+              <Box shrink={false}>
+                <Row gap="sm" align="center">
+                  {pct !== null ? (
+                    <Text size="xs" weight="medium">
+                      {`${pct}%`}
+                    </Text>
+                  ) : out?.passed ? (
+                    <Text size="xs" weight="medium">
+                      {`${out.passed} passed`}
+                    </Text>
+                  ) : null}
+                  {failed > 0 ? (
+                    <Text size="xs" tone="danger">
+                      {`${failed} failed`}
+                    </Text>
+                  ) : null}
+                </Row>
+              </Box>
             </Row>
           )}
         </TaskTitle>
@@ -472,7 +488,15 @@ function HolderRow({ holder, group, data }: { holder: QueueHolder; group: QueueG
         </Box>
       </Row>
 
-      {pct !== null && !holder.stalled ? <Progress value={pct} label={`${title} progress`} labelHidden /> : null}
+      {holder.stalled || holder.state === 'orphan' ? null : pct !== null ? (
+        <Progress value={pct} label={`${title} progress`} labelHidden />
+      ) : (
+        <Box paddingX="sm">
+          <Text size="xs" muted truncate>
+            {out?.lastLine ?? 'No output yet'}
+          </Text>
+        </Box>
+      )}
 
       {isConfirming ? (
         <ConfirmStrip
@@ -640,8 +664,9 @@ function HostStats({ host }: { host: HostCapacity }) {
 
 /** Slots, then the fullest host's CPU, memory and swap, each as used of total. */
 function CapacityStrip({ data }: { data: PanelStatePayload }) {
-  const { slotsBusy, slotsTotal, waiting, minFreeMb, hosts } = data.capacity
-  const [top, ...others] = hosts
+  const { slotsBusy, slotsTotal, waiting, minFreeMb, hosts, unread } = data.capacity
+  const top = hosts[0]
+  const hasMore = hosts.length + unread.length > 1
   const compared = hosts.filter((h) => h.staleSince === null).length
   const open = read(allHostsOpen)
 
@@ -671,7 +696,7 @@ function CapacityStrip({ data }: { data: PanelStatePayload }) {
                 </Text>
               )}
             </Box>
-            {others.length > 0 ? (
+            {hasMore ? (
               <Button size="xs" variant="ghost" onPress={() => set(allHostsOpen, !open)}>
                 {open ? 'Hide' : 'All hosts'}
               </Button>
@@ -680,9 +705,9 @@ function CapacityStrip({ data }: { data: PanelStatePayload }) {
         ) : null}
       </Box>
 
-      {open && others.length > 0 ? (
+      {open && hasMore ? (
         <Box border radius="md" background="card" padding="sm" gap="sm">
-          {others.map((h, idx) => (
+          {hosts.map((h, idx) => (
             <Stack key={h.hostId} gap="xs">
               {idx > 0 ? <Separator /> : null}
               <Row justify="between" align="center" gap="xs">
@@ -698,6 +723,19 @@ function CapacityStrip({ data }: { data: PanelStatePayload }) {
               <Box direction="row" wrap gap="sm">
                 <HostStats host={h} />
               </Box>
+            </Stack>
+          ))}
+          {unread.map((h) => (
+            <Stack key={h.hostId} gap="xs">
+              <Separator />
+              <Row justify="between" align="center" gap="xs">
+                <Text size="xs" weight="medium" truncate>
+                  {shortHostName(h.hostName)}
+                </Text>
+                <Text size="xs" muted>
+                  {h.connected ? 'No reading yet' : 'Not connected'}
+                </Text>
+              </Row>
             </Stack>
           ))}
         </Box>

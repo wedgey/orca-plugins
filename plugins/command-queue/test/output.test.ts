@@ -21,6 +21,16 @@ describe('output tracker', () => {
     assert.equal(snap.ts, 2000)
   })
 
+  it('counts Vitest tests while the run goes on, and lets the summary correct them', () => {
+    const t = createOutputTracker()
+    t.receive('stdout', ' ✓ src/a.test.ts (12 tests) 34ms\n ❯ |web| src/b.test.ts (10 tests | 2 failed | 1 skipped) 90ms\n', 1000)
+    assert.deepEqual([t.snapshot().passed, t.snapshot().failed, t.snapshot().pct], [19, 2, null])
+    t.receive('stdout', 'web:test:  ✓ src/c.test.ts (1 test) 5ms\n   × adds a coupon 3ms\n', 2000)
+    assert.deepEqual([t.snapshot().passed, t.snapshot().failed], [20, 2])
+    t.receive('stdout', '      Tests  2 failed | 20 passed | 1 skipped (23)\n', 3000)
+    assert.deepEqual([t.snapshot().passed, t.snapshot().failed], [20, 2])
+  })
+
   it('parses pytest, Go, Cargo, and node --test output', () => {
     const py = createOutputTracker()
     py.receive('stdout', 'tests/test_a.py .... [ 60%]\n12 passed, 1 failed in 2.40s\n', 1000)

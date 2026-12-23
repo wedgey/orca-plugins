@@ -53,5 +53,8 @@ export function summarizeCapacity(status: FullStatusSnapshot, config: QueueConfi
     waiting: status.queues.reduce((n, q) => n + q.waiters.length, 0),
     minFreeMb,
     hosts,
+    unread: status.hosts
+      .filter((h) => !hosts.some((r) => r.hostId === h.hostId) && config.sshHosts.some((s) => s.id === h.hostId && s.enabled))
+      .map(({ hostId, hostName, connected }) => ({ hostId, hostName, connected })),
   }
 }

@@ -534,22 +534,17 @@ export function createQueueBroker(options: BrokerOptions): QueueBroker {
       }),
     )
     for (const ext of options.getExternalHosts?.() ?? []) {
-      const seen = hosts.get(ext.hostId)
-      hostMap.set(
-        ext.hostId,
-        attachGroup({
-          ...ext,
-          lastSeenAt: seen?.lastSeenAt ?? ext.lastSeenAt,
-          machine: seen?.machine ?? ext.machine,
-        }),
-      )
+      hostMap.set(ext.hostId, attachGroup(ext))
     }
     for (const h of hosts.values()) {
       if (h.hostId === 'local') continue
       const existing = hostMap.get(h.hostId)
       if (existing) {
-        existing.lastSeenAt = h.lastSeenAt
-        existing.machine = h.machine ?? existing.machine
+        // The newest reading wins, but an older CLI leaves swap out, so the other reading fills that in.
+        const readAt = existing.lastSeenAt ?? 0
+        const [older, newer] = readAt > h.lastSeenAt ? [h.machine, existing.machine] : [existing.machine, h.machine]
+        existing.machine = older && newer ? { ...older, ...newer } : (newer ?? older)
+        existing.lastSeenAt = Math.max(readAt, h.lastSeenAt)
         existing.connected = existing.connected || now - h.lastSeenAt < 60_000
       } else {
         hostMap.set(

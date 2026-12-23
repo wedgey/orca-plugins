@@ -1713,6 +1713,16 @@ function createOutputTracker() {
             }
             return;
         }
+        // Vitest prints one line for each finished file: `✓ src/a.test.ts (12 tests | 2 failed) 34ms`
+        const file = /(?:^|\s)[✓❯×]\s.*\((\d+) tests?((?:\s*\|\s*\d+ \w+)*)\)/.exec(line);
+        if (file) {
+            const count = (word) => Number(new RegExp(`(\\d+) ${word}`).exec(file[2])?.[1] ?? 0);
+            const bad = count('failed');
+            addPass(Number(file[1]) - bad - count('skipped') - count('todo'));
+            if (bad > 0)
+                addFail(bad);
+            return;
+        }
         // Cargo test summary: `test result: ok. 12 passed; 0 failed;`
         const cargo = /test result:.*?(\d+)\s+passed;\s+(\d+)\s+failed/.exec(line);
         if (cargo) {
@@ -3083,7 +3093,7 @@ const { launcherPath } = __m_src_core_launcher_ts;
 const { findLocalDuplicate, isLocalQueueFull, moveLocalTicket, snapshotLocalQueues, stopLocalSlot } = __m_src_core_local_queue_ts;
 const { resolvePaths, validQueueName } = __m_src_core_paths_ts;
 const { runQueuedCommand } = __m_src_core_runner_ts;
-const { readMachineMetrics } = __m_src_core_system_ts;
+const { readMachineMetrics, sleepAsync } = __m_src_core_system_ts;
 const USAGE = `command-queue <command>
 
 Commands:
@@ -3553,10 +3563,23 @@ async function runCli(argv, env = process.env) {
         process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
         return 0;
     }
+    // The plugin runs this one over SSH, with the bundle on standard input (`node -`).
+    if (sub === 'host-metrics')
+        return printHostMetrics();
     process.stderr.write(USAGE);
     return 2;
 }
-const isMain = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1];
+async function printHostMetrics() {
+    process.stdout.on('error', () => process.exit(0));
+    // CPU use needs two samples.
+    readMachineMetrics();
+    await sleepAsync(1000);
+    for (;;) {
+        process.stdout.write(`${JSON.stringify(readMachineMetrics())}\n`);
+        await sleepAsync(10_000);
+    }
+}
+const isMain = process.argv[1] === '-' || (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]);
 if (isMain) {
     runCli(process.argv.slice(2)).then((code) => process.exit(code));
 }
