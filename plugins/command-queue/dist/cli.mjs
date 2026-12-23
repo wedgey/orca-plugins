@@ -882,6 +882,7 @@ const DEFAULT_CONFIG = {
     brokerBind: '127.0.0.1',
     brokerPort: 0,
     sshHosts: [],
+    priorityWorkspaces: [],
 };
 function writeJsonAtomic(file, value, mode) {
     const dir = dirname(file);
@@ -1024,6 +1025,16 @@ function normalizeSshHost(raw) {
         ...(installedHooks && installedHooks.length > 0 ? { installedHooks } : {}),
     };
 }
+function normalizePriorityWorkspaces(raw) {
+    const byId = new Map();
+    for (const item of Array.isArray(raw) ? raw : []) {
+        const id = typeof item?.id === 'string' ? item.id.trim() : '';
+        if (!id || byId.has(id))
+            continue;
+        byId.set(id, { id, name: (typeof item.name === 'string' && item.name.trim()) || id });
+    }
+    return [...byId.values()];
+}
 function normalizeConfig(raw) {
     const obj = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
     const hostScope = obj.hostScope === 'shared' ? 'shared' : obj.hostScope === 'grouped' ? 'grouped' : 'per-host';
@@ -1093,6 +1104,7 @@ function normalizeConfig(raw) {
         brokerBind,
         brokerPort: nonNegativeInt(obj.brokerPort, DEFAULT_CONFIG.brokerPort, 65535),
         sshHosts,
+        priorityWorkspaces: normalizePriorityWorkspaces(obj.priorityWorkspaces),
         ...(ignoredSshHostIds.length > 0 ? { ignoredSshHostIds } : {}),
     };
 }
@@ -1859,6 +1871,13 @@ function sleepAsync(ms, signal) {
         signal?.addEventListener('abort', onAbort, { once: true });
     });
 }
+function parseMacSwap(text) {
+    const kb = (key) => {
+        const m = new RegExp(`${key} = ([\\d.]+)M`).exec(text);
+        return m ? Math.round(Number(m[1]) * 1024) : null;
+    };
+    return { swapTotalKb: kb('total'), swapFreeKb: kb('free') };
+}
 function readMeminfo(env = process.env, platform = process.platform) {
     if (platform === 'linux') {
         try {
@@ -1870,7 +1889,7 @@ function readMeminfo(env = process.env, platform = process.platform) {
             const total = kb('MemTotal');
             const avail = kb('MemAvailable');
             if (total !== null || avail !== null)
-                return { memTotalKb: total, memAvailKb: avail };
+                return { memTotalKb: total, memAvailKb: avail, swapTotalKb: kb('SwapTotal'), swapFreeKb: kb('SwapFree') };
         }
         catch {
             /* fallback below */
@@ -1890,6 +1909,7 @@ function readMeminfo(env = process.env, platform = process.platform) {
                 return {
                     memTotalKb: Math.round(os.totalmem() / 1024),
                     memAvailKb: Math.round(availBytes / 1024),
+                    ...parseMacSwap(spawnSync('sysctl', ['-n', 'vm.swapusage'], { encoding: 'utf8', timeout: 2000 }).stdout ?? ''),
                 };
             }
         }
@@ -1902,6 +1922,8 @@ function readMeminfo(env = process.env, platform = process.platform) {
     return {
         memTotalKb: total > 0 ? Math.round(total / 1024) : null,
         memAvailKb: free > 0 ? Math.round(free / 1024) : null,
+        swapTotalKb: null,
+        swapFreeKb: null,
     };
 }
 function readCpuTotals(cpus = os.cpus()) {
@@ -1951,13 +1973,12 @@ function sampleHostCpuPct(now = Date.now()) {
     return lastCpuPct;
 }
 function readMachineMetrics(env = process.env) {
-    const { memTotalKb, memAvailKb } = readMeminfo(env);
+    const memory = readMeminfo(env);
     return {
         cores: os.availableParallelism(),
         cpuPct: sampleHostCpuPct(),
         load1: Number(os.loadavg()[0]?.toFixed(2) ?? 0),
-        memAvailKb,
-        memTotalKb,
+        ...memory,
     };
 }
 function memoryAdmits(minFreeMb, memAvailKb) {
@@ -2196,7 +2217,7 @@ function stopProcessTree(rootPid, graceMs = 5000) {
     return { ok: true, stopped: tree.length, killed: stubborn.length };
 }
 
-return { PROC_ENV, sleepSync, sleepAsync, readMeminfo, readCpuTotals, computeCpuPctDelta, sampleHostCpuPct, readMachineMetrics, memoryAdmits, pidAlive, processStartTime, isProcessRecordLive, snapshotProcLinux, snapshotPsPosix, treePids, treeMemKbLinux, sampleProcesses, lockHoldersLinux, stopProcessTree };
+return { PROC_ENV, sleepSync, sleepAsync, parseMacSwap, readMeminfo, readCpuTotals, computeCpuPctDelta, sampleHostCpuPct, readMachineMetrics, memoryAdmits, pidAlive, processStartTime, isProcessRecordLive, snapshotProcLinux, snapshotPsPosix, treePids, treeMemKbLinux, sampleProcesses, lockHoldersLinux, stopProcessTree };
 })();
 const __m_src_core_local_queue_ts = (() => {
 const spawnSync = __n_child_process_spawnSync;
@@ -2618,6 +2639,14 @@ function stopLocalSlot(stateDir, queue, slot, opts) {
     releaseLocalSlot(dir, slot);
     return { ok: result.ok, stopped: result.stopped, killed: result.killed };
 }
+function cancelLocalTicket(stateDir, ticket) {
+    for (const queue of localQueueNames(stateDir)) {
+        const mine = listLocalTickets(queueDir(stateDir, queue)).find((t) => t.ticket === ticket);
+        if (mine)
+            return { ok: stopProcessTree(mine.pid, 2000).ok };
+    }
+    return { ok: false, reason: 'this task no longer waits' };
+}
 function moveLocalTicket(stateDir, ticket, where) {
     if (!MOVES.includes(where))
         return { ok: false, reason: `where must be ${MOVES.join(', ')}` };
@@ -2659,7 +2688,7 @@ function moveLocalTicket(stateDir, ticket, where) {
     return { ok: true };
 }
 
-return { MIN_BACKOFF_MS, MAX_BACKOFF_MS, STALE_TICKET_MS, DUPLICATE_EXIT, TIMEOUT_EXIT, orderTickets, normalizeCommandForDupe, sameCommand, isFreshTicket, claimableSlots, hasFlock, isLocalSlotFree, tryClaimLocalSlot, updateLocalHolder, releaseLocalSlot, listLocalTickets, listLocalHolders, findLocalDuplicate, writeLocalTicket, touchTicket, localQueueNames, snapshotLocalQueues, isLocalQueueFull, stopLocalSlot, moveLocalTicket };
+return { MIN_BACKOFF_MS, MAX_BACKOFF_MS, STALE_TICKET_MS, DUPLICATE_EXIT, TIMEOUT_EXIT, orderTickets, normalizeCommandForDupe, sameCommand, isFreshTicket, claimableSlots, hasFlock, isLocalSlotFree, tryClaimLocalSlot, updateLocalHolder, releaseLocalSlot, listLocalTickets, listLocalHolders, findLocalDuplicate, writeLocalTicket, touchTicket, localQueueNames, snapshotLocalQueues, isLocalQueueFull, stopLocalSlot, cancelLocalTicket, moveLocalTicket };
 })();
 const __m_src_core_runner_ts = (() => {
 const spawn = __n_child_process_spawn;

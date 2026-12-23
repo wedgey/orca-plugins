@@ -23,6 +23,7 @@ describe('Orca worker lifecycle, hooks, and RPC handlers', () => {
     const hooks = new Map<string, (event: unknown, next: (e?: unknown) => unknown) => unknown>()
     const rpc = new Map<string, (input: unknown, ctx: unknown) => unknown>()
     const commands = new Map<string, (args: unknown, ctx: unknown) => unknown>()
+    const events = new Map<string, (payload: unknown) => void>()
     const panelPosts: { event: string; payload: unknown }[] = []
     const statusUpdates: { text?: string; tooltip?: string; tone?: string }[] = []
 
@@ -34,7 +35,12 @@ describe('Orca worker lifecycle, hooks, and RPC handlers', () => {
           return { dispose() {} }
         },
       },
-      events: { on: () => ({ dispose() {} }) },
+      events: {
+        on(name: string, fn: (payload: unknown) => void) {
+          events.set(name, fn)
+          return { dispose() {} }
+        },
+      },
       hooks: {
         on(name: string, fn: (event: unknown, next: (e?: unknown) => unknown) => unknown) {
           hooks.set(name, fn)
@@ -48,6 +54,7 @@ describe('Orca worker lifecycle, hooks, and RPC handlers', () => {
             return {
               workspaces: [
                 { id: 'ws-local', kind: 'worktree', name: 'app-main', path: '/local/app', branch: 'main', hostId: 'local' },
+                { id: 'ws-main', kind: 'worktree', name: 'main', project: 'shop-api', path: '/local/shop-api', branch: 'main', hostId: 'local' },
                 { id: 'ws-ssh', kind: 'worktree', name: 'api-box', path: '/srv/api', branch: 'feat/queue', hostId: 'ssh:devbox' },
               ],
               truncated: false,
@@ -197,6 +204,30 @@ describe('Orca worker lifecycle, hooks, and RPC handlers', () => {
       )) as { ok: boolean; state: { config: { hostGroups: { id: string; hostIds: string[] }[] } } }
       assert.equal(grpRes.ok, true)
       assert.deepEqual(grpRes.state.config.hostGroups[0]?.hostIds, ['local', 'ssh:devbox'])
+
+      // priority.set gives a workspace priority; a removed workspace loses it
+      const prioritySet = rpc.get('priority.set')!
+      type PriorityState = {
+        workspaces: { id: string; name: string; project: string | null }[]
+        capacity: { slotsTotal: number }
+        config: { priorityWorkspaces: { id: string; name: string }[] }
+      }
+      await prioritySet({ workspaceId: 'ws-local', prioritized: true }, {})
+      await prioritySet({ workspaceId: 'ws-ssh', prioritized: true }, {})
+      const set = (await prioritySet({ workspaceId: 'ws-ssh', prioritized: true }, {})) as { ok: boolean; state: PriorityState }
+      assert.equal(set.ok, true)
+      assert.deepEqual(set.state.config.priorityWorkspaces, [{ id: 'ws-local', name: 'app-main' }, { id: 'ws-ssh', name: 'api-box' }])
+      assert.deepEqual(
+        set.state.workspaces.map((w) => [w.id, w.name, w.project]),
+        [['ws-local', 'app-main', null], ['ws-main', 'shop-api main', 'shop-api'], ['ws-ssh', 'api-box', null]],
+      )
+      assert.ok(set.state.capacity.slotsTotal >= 1)
+      assert.equal(((await prioritySet({ workspaceId: 'nope', prioritized: true }, {})) as { ok: boolean }).ok, false)
+      events.get('workspace.removed')!({ workspaceId: 'other-id', workspaceListId: 'ws-ssh', kind: 'worktree', path: '/srv/api' })
+      const unset = (await prioritySet({ workspaceId: 'ws-local', prioritized: false }, {})) as { state: PriorityState }
+      assert.deepEqual(unset.state.config.priorityWorkspaces, [])
+      const cancelled = (await rpc.get('queue.cancel')!({ ticket: 'gone', source: 'broker' }, {})) as { ok: boolean; message?: string }
+      assert.equal(cancelled.ok, false)
 
       // ssh.discover discovers ssh:* hosts from Orca IPC (workspace.list) even when CLI has no SSH targets
       const sshRemove = rpc.get('ssh.remove')!

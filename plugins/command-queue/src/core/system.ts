@@ -36,11 +36,22 @@ export function sleepAsync(ms: number, signal?: AbortSignal): Promise<void> {
   })
 }
 
-/** Reads available and total memory in kB across Linux, macOS, and Windows. */
+type Meminfo = Pick<MachineMetrics, 'memTotalKb' | 'memAvailKb'> & { swapTotalKb: number | null; swapFreeKb: number | null }
+
+/** Parses `sysctl -n vm.swapusage`: `total = 2048.00M  used = 1024.00M  free = 1024.00M`. */
+export function parseMacSwap(text: string): Pick<Meminfo, 'swapTotalKb' | 'swapFreeKb'> {
+  const kb = (key: string) => {
+    const m = new RegExp(`${key} = ([\\d.]+)M`).exec(text)
+    return m ? Math.round(Number(m[1]) * 1024) : null
+  }
+  return { swapTotalKb: kb('total'), swapFreeKb: kb('free') }
+}
+
+/** Reads memory and swap in kB. Windows has no swap reading here. */
 export function readMeminfo(
   env: NodeJS.ProcessEnv = process.env,
   platform: string = process.platform,
-): { memTotalKb: number | null; memAvailKb: number | null } {
+): Meminfo {
   if (platform === 'linux') {
     try {
       const text = readFileSync(join(env[PROC_ENV] || '/proc', 'meminfo'), 'utf8')
@@ -50,7 +61,7 @@ export function readMeminfo(
       }
       const total = kb('MemTotal')
       const avail = kb('MemAvailable')
-      if (total !== null || avail !== null) return { memTotalKb: total, memAvailKb: avail }
+      if (total !== null || avail !== null) return { memTotalKb: total, memAvailKb: avail, swapTotalKb: kb('SwapTotal'), swapFreeKb: kb('SwapFree') }
     } catch {
       /* fallback below */
     }
@@ -69,6 +80,7 @@ export function readMeminfo(
         return {
           memTotalKb: Math.round(os.totalmem() / 1024),
           memAvailKb: Math.round(availBytes / 1024),
+          ...parseMacSwap(spawnSync('sysctl', ['-n', 'vm.swapusage'], { encoding: 'utf8', timeout: 2000 }).stdout ?? ''),
         }
       }
     } catch {
@@ -80,6 +92,8 @@ export function readMeminfo(
   return {
     memTotalKb: total > 0 ? Math.round(total / 1024) : null,
     memAvailKb: free > 0 ? Math.round(free / 1024) : null,
+    swapTotalKb: null,
+    swapFreeKb: null,
   }
 }
 
@@ -132,13 +146,12 @@ export function sampleHostCpuPct(now = Date.now()): number | null {
 }
 
 export function readMachineMetrics(env: NodeJS.ProcessEnv = process.env): MachineMetrics {
-  const { memTotalKb, memAvailKb } = readMeminfo(env)
+  const memory = readMeminfo(env)
   return {
     cores: os.availableParallelism(),
     cpuPct: sampleHostCpuPct(),
     load1: Number(os.loadavg()[0]?.toFixed(2) ?? 0),
-    memAvailKb,
-    memTotalKb,
+    ...memory,
   }
 }
 

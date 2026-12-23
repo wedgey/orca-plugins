@@ -14,6 +14,7 @@
   "scripts": {
     "build:cli": "node scripts/build-cli.mjs",
     "test": "node --test \"test/**/*.test.ts\"",
+    "test:panel": "orca plugin test .",
     "typecheck": "tsc --noEmit",
     "typecheck:plugin": "tsc --noEmit -p tsconfig.plugin.json",
     "check": "npm run typecheck && npm run typecheck:plugin && npm run build:cli && npm test"

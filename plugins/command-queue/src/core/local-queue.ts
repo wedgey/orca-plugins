@@ -521,6 +521,15 @@ export function stopLocalSlot(
   return { ok: result.ok, stopped: result.stopped, killed: result.killed }
 }
 
+/** Ends a waiting run. Its process would write the ticket again, so the process itself has to stop. */
+export function cancelLocalTicket(stateDir: string, ticket: string): { ok: boolean; reason?: string } {
+  for (const queue of localQueueNames(stateDir)) {
+    const mine = listLocalTickets(queueDir(stateDir, queue)).find((t) => t.ticket === ticket)
+    if (mine) return { ok: stopProcessTree(mine.pid, 2000).ok }
+  }
+  return { ok: false, reason: 'this task no longer waits' }
+}
+
 /** Reorders a waiting ticket within its priority tier (`gate` vs `normal`) by rewriting `createdAt` atomically. */
 export function moveLocalTicket(
   stateDir: string,

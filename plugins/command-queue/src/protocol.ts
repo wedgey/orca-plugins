@@ -1,4 +1,5 @@
 import type {
+  CapacitySummary,
   FullStatusSnapshot,
   HostGroupConfig,
   HostScope,
@@ -21,9 +22,11 @@ export type InstallState = {
 export type PanelStatePayload = {
   status: FullStatusSnapshot
   config: QueueConfig
+  capacity: CapacitySummary
+  workspaces: { id: string; name: string; project: string | null }[]
   install: InstallState
   note: string | null
-  focusTab?: 'queue' | 'lanes' | 'hosts' | 'settings' | null
+  focusTab?: 'queue' | 'priority' | 'hosts' | 'settings' | null
 }
 
 export type ActionResult = {
@@ -52,6 +55,8 @@ declare module 'orca' {
       input: { ticket: string; where: MoveDirection; source: 'broker' | 'local-file' }
       output: ActionResult
     }
+    'queue.cancel': { input: { ticket: string; source: 'broker' | 'local-file' }; output: ActionResult }
+    'priority.set': { input: { workspaceId: string; prioritized: boolean }; output: ActionResult }
     'config.save': {
       input: {
         hostScope: HostScope
@@ -90,6 +95,6 @@ declare module 'orca' {
 
   interface PluginPanelEvents {
     'state.updated': PanelStatePayload
-    'panel.focus': { tab: 'queue' | 'lanes' | 'hosts' | 'settings' }
+    'panel.focus': { tab: 'queue' | 'priority' | 'hosts' | 'settings' }
   }
 }

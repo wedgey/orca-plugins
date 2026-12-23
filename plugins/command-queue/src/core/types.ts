@@ -81,6 +81,8 @@ export type QueueConfig = {
   sshHosts: SshHostConfig[]
   /** SSH host IDs explicitly dismissed by the user so auto-discovery does not re-add them. */
   ignoredSshHostIds?: string[]
+  /** Workspaces whose new tasks join above the tasks of all other workspaces. The name is kept for a host that is not connected. */
+  priorityWorkspaces: { id: string; name: string }[]
 }
 
 export type OutputProgress = {
@@ -105,6 +107,36 @@ export type MachineMetrics = {
   load1: number
   memAvailKb: number | null
   memTotalKb: number | null
+  /** Absent from a host with an older CLI; null where the platform does not report swap. */
+  swapTotalKb?: number | null
+  swapFreeKb?: number | null
+}
+
+export type HostCapacity = {
+  hostId: string
+  hostName: string
+  cores: number
+  coresUsed: number
+  cpuPct: number
+  memUsedKb: number | null
+  memTotalKb: number | null
+  memPct: number | null
+  /** The three swap values are null together: no swap on the host, or no reading. */
+  swapUsedKb: number | null
+  swapTotalKb: number | null
+  swapPct: number | null
+  /** Too little free memory to start a run in a slot above slot 0. */
+  lowMemory: boolean
+  /** Epoch ms of the reading when it is too old to describe the host now. */
+  staleSince: number | null
+}
+
+export type CapacitySummary = {
+  slotsBusy: number
+  slotsTotal: number
+  waiting: number
+  minFreeMb: number
+  hosts: HostCapacity[]
 }
 
 export type HostSnapshot = {
@@ -135,6 +167,7 @@ export type QueueHolder = {
   slot: number
   pid: number | null
   cwd: string | null
+  workspaceId?: string | null
   workspaceName: string | null
   branch: string | null
   command: string | null
@@ -158,12 +191,15 @@ export type QueueWaiter = {
   queue: string
   pid: number | null
   cwd: string | null
+  workspaceId?: string | null
   workspaceName: string | null
   branch: string | null
   command: string | null
   /** Matched command segment that triggered this lane (shown as the lane item title). */
   matchedCommand?: string | null
   priority: Priority
+  /** Its workspace had priority when this task joined the line. */
+  prioritized?: boolean
   rank: number
   enqueuedAt: number
   waitedMs: number
