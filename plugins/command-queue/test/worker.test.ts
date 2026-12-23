@@ -58,6 +58,7 @@ describe('Orca worker lifecycle, hooks, and RPC handlers', () => {
               workspaces: [
                 { id: 'ws-local', kind: 'worktree', name: 'app-main', path: '/local/app', branch: 'main', hostId: 'local' },
                 { id: 'ws-main', kind: 'worktree', name: 'main', project: 'shop-api', path: '/local/shop-api', branch: 'main', hostId: 'local' },
+                { id: 'ws-far', kind: 'worktree', name: 'far', path: '/srv/far', branch: 'main', hostId: 'runtime:far' },
                 { id: 'ws-ssh', kind: 'worktree', name: 'api-box', path: '/srv/api', branch: 'feat/queue', hostId: 'ssh:devbox' },
               ],
               truncated: false,
@@ -72,7 +73,16 @@ describe('Orca worker lifecycle, hooks, and RPC handlers', () => {
       },
       panels: {
         handle(name: string, fn: (input: unknown, ctx: unknown) => unknown) {
-          rpc.set(name, fn)
+          // Orca refuses an answer that holds `undefined` anywhere.
+          const plain = (value: unknown, at = name): unknown => {
+            assert.notEqual(value, undefined, at)
+            if (value && typeof value === 'object') for (const [k, v] of Object.entries(value)) plain(v, `${at}.${k}`)
+            return value
+          }
+          rpc.set(name, (input, ctx) => {
+            const answer = fn(input, ctx)
+            return answer instanceof Promise ? answer.then((v) => plain(v)) : plain(answer)
+          })
           return { dispose() {} }
         },
         post(event: string, payload: unknown) {
@@ -119,6 +129,13 @@ describe('Orca worker lifecycle, hooks, and RPC handlers', () => {
       ) as { passed: { env: Record<string, string> } }
       assert.equal(sshRes.passed.env.COMMAND_QUEUE_HOST_ID, 'ssh:devbox')
       assert.equal(sshRes.passed.env.COMMAND_QUEUE_BROKER_URL, 'http://127.0.0.1:48123')
+
+      // A paired server reaches this computer only by its own broker.json
+      const farRes = launchHook(
+        { agent: 'claude', workspaceId: 'ws-far', workspaceKind: 'worktree', command: 'claude', env: {} },
+        (e) => ({ passed: e }),
+      ) as { passed: { env: Record<string, string> } }
+      assert.deepEqual(farRes.passed.env, { COMMAND_QUEUE_WORKSPACE_ID: 'ws-far' })
 
       // Direct-mode SSH host injects directUrl instead of loopback tunnel URL
       await saveHost(
@@ -223,7 +240,7 @@ describe('Orca worker lifecycle, hooks, and RPC handlers', () => {
       assert.deepEqual(set.state.config.priorityWorkspaces, [{ id: 'ws-local', name: 'app-main' }, { id: 'ws-ssh', name: 'api-box' }])
       assert.deepEqual(
         set.state.workspaces.map((w) => [w.id, w.name, w.project]),
-        [['ws-local', 'app-main', null], ['ws-main', 'shop-api main', 'shop-api'], ['ws-ssh', 'api-box', null]],
+        [['ws-local', 'app-main', null], ['ws-main', 'shop-api main', 'shop-api'], ['ws-far', 'far', null], ['ws-ssh', 'api-box', null]],
       )
       assert.ok(set.state.capacity.slotsTotal >= 1)
       assert.equal(((await prioritySet({ workspaceId: 'nope', prioritized: true }, {})) as { ok: boolean }).ok, false)
@@ -261,6 +278,8 @@ describe('Orca worker lifecycle, hooks, and RPC handlers', () => {
         writeLocalTicket(dir, join(dir, 'tickets', `${ticket}.json`), {
           pid: child.pid!, startTime: null, cwd: '/a', command: 'run-a', priority: 'normal', slots: 1, createdAt: 1000,
         })
+        const moved = (await rpc.get('queue.move')!({ ticket, where: 'up', source: 'local-file' }, {})) as { ok: boolean }
+        assert.equal(moved.ok, true)
         const ended = (await rpc.get('queue.cancel')!({ ticket, source: 'local-file' }, {})) as { ok: boolean }
         assert.equal(ended.ok, true)
         await exited

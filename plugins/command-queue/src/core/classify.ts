@@ -27,12 +27,38 @@ const INFO_ANYWHERE = new Set([
   '--list',
 ])
 const PYTEST = new Set(['pytest', 'py.test'])
-const WATCH = /^--(watch|watchAll|ui)(=|$)/
-const WATCH_SHORT_TOOLS = new Set(['tsc', 'jest', 'vitest'])
+const WATCH = /^--(watch|watchAll)(=(?!false)|$)/
+/** For these, `--ui` names a style, not the watch screen. */
+const UI_STYLE_TOOLS = new Set(['mocha', 'turbo'])
+const WATCH_SHORT_TOOLS = new Set(['tsc', 'vitest'])
+/** `-w`, but not `-w 4`, which is a number of workers. */
+const watchesShort = (args: string[]) => args.some((a, i) => a === '-w' && !/^\d/.test(args[i + 1] ?? ''))
 const VITEST_NO_RUN = new Set(['watch', 'dev', 'list'])
-const NAME_FILTER = /^(-[ktg]|--(testNamePattern|test-name-pattern|grep|filter))(=|$)/
 const SOURCE_FILE = /\.(py|[cm]?[jt]sx?|rb|exs?|go|rs|java|kt|cs|swift|php)(:\d+)*$/
-const VALUE_FLAGS = new Set(['-c', '--config'])
+/** Flags of the test runners that take the next word. If one is missing and its value is a source file, a full run skips the queue. */
+const VALUE_FLAGS = new Set(
+  [
+    '-c -e -f -g -k -m -n -o -p -r -t -W',
+    '--config --configuration --config-file --project --projects --selectProjects --root --rootDir --rootdir --roots --dir --basetemp --confcutdir',
+    '--testNamePattern --test-name-pattern --test-skip-pattern --grep --fgrep --filter --testPathPattern --testPathPatterns --testPathIgnorePatterns',
+    '--reporter --reporters --test-reporter --test-reporter-destination --outputFile --junitxml --log-junit --log-level --tb --durations',
+    '--environment --env --env-file --pool --mode --browser --shard --test-shard --seed --dist',
+    '--maxWorkers --minWorkers --testTimeout --hookTimeout --teardownTimeout --timeout --maxfail --retry --retries',
+    '--exclude --include --only --ignore --deselect --group --exclude-group --testsuite --logger --framework',
+    '--cov --cov-report --cov-config --coverageReporters --coverageProvider --coverageDirectory --collectCoverageFrom',
+    '--import --require --loader --experimental-loader --import-map --conditions --bootstrap',
+    '--globalSetup --globalTeardown --setupFiles --setupFilesAfterEnv --test-global-setup --file',
+    '--runner --diff --resolver --testRunner --testEnvironment --testSequencer --testResultsProcessor',
+  ].flatMap((line) => line.split(' ')),
+)
+/** `--coverage.include src/a.ts` */
+const DOTTED_FLAG = /^--[\w-]+\./
+const WORD = /(?:[^\s"'\\]|\\.|"(?:\\.|[^"\\])*"|'[^']*')+/g
+/** Runners match a name by its end, so `test.ts` alone selects nearly every file. */
+const MANY_FILES = /[*?{}[\]$`]|^(?:\.\/)?\.?(?:test|spec)\.[cm]?[jt]sx?$/
+/** Next.js folders such as `[slug]` and `[[...path]]` are names, not globs. */
+const ROUTE_FOLDER = /(?<=^|\/)\[{1,2}(?:\.\.\.)?[\w-]{2,}\]{1,2}(?=\/)/g
+const REDIRECT = /\s+\d*(?:>{1,2}|&>|<)&?\s*\S+/g
 const SCRIPT = /^(test|build|typecheck|e2e|ci|check|checks|verify)(:.+)?$/
 const PM_INSTALL = 'ci'
 const NEVER_EXITS = /:(watch|ui|open|dev|headed)(:|$)/
@@ -41,7 +67,7 @@ const GRADLE_TASKS = new Set(['test', 'build', 'check', 'assemble'])
 const MVN_GOALS = new Set(['test', 'verify', 'package', 'install'])
 const CARGO_HEAVY = new Set(['test', 'build', 'check', 'clippy', 'nextest'])
 const GO_HEAVY = new Set(['test', 'build', 'vet'])
-const PM_VALUE_FLAGS = new Set(['-C', '--dir', '--prefix', '--cwd'])
+const PM_VALUE_FLAGS = new Set(['-C', '--dir', '--prefix', '--cwd', '-F', '--filter', '--filter-prod'])
 const NPM_VALUE_FLAGS = new Set([...PM_VALUE_FLAGS, '-w', '--workspace'])
 const QUEUE_NAME = /^[A-Za-z0-9_-]+$/
 
@@ -73,6 +99,7 @@ export function bypassed(command: string, env: Record<string, string | undefined
 /** Extracts the tool and arguments from a command segment after stripping wrappers and env assignments. */
 export function commandHead(segment: string): string[] {
   const tokens = segment
+    .replace(/\\\r?\n/g, ' ')
     .replace(/^[\s(]+/, '')
     .replace(/[\s)]+$/, '')
     .split(/\s+/)
@@ -119,7 +146,16 @@ export function commandHead(segment: string): string[] {
 }
 
 const positional = (args: string[]) => args.filter((a) => !a.startsWith('-'))
-const hasFilter = (args: string[]) => args.some((a) => a === '--filter' || a === '-F' || a.startsWith('--filter='))
+/** The words that a runner passes on to the script: `--` and all after it. */
+const afterDashes = (args: string[]) => (args.includes('--') ? args.slice(args.indexOf('--')) : [])
+/** The task names of a turbo call. `turbo watch` never exits, so it has none. */
+function turboTasks(all: string[]): string[] {
+  const passed = afterDashes(all)
+  if (passed.includes('--ui') || watchesShort(passed)) return []
+  const args = all.slice(0, all.length - passed.length)
+  const tasks = positional(args.filter((_, i) => !PM_VALUE_FLAGS.has(args[i - 1] ?? '')))
+  return tasks.includes('watch') ? [] : tasks
+}
 const isCommandList = (v: unknown): v is string[] => Array.isArray(v) && v.every((c) => typeof c === 'string' && c.trim() !== '')
 
 /** Parses `.orca/command-queue.json`. `light` entries win over `heavy`. */
@@ -169,18 +205,39 @@ export function declaredQueue(head: string[], config: ParsedQueueRules | null): 
   return rule === undefined ? undefined : rule.queue
 }
 
-const scoped = (args: string[]) =>
-  args.some(
-    (a, i) =>
-      NAME_FILTER.test(a) ||
-      (!a.startsWith('-') && !VALUE_FLAGS.has(args[i - 1] ?? '') && (a.includes('::') || SOURCE_FILE.test(a))),
-  )
+const unquote = (word: string) => word.replace(/['"\\]/g, '')
+
+/**
+ * True when a test run names 1 or 2 files and nothing else, so it can skip the queue. A name filter still loads the
+ * whole suite, and a folder, a glob or a variable can hold any number of files. The value of a flag that is not in
+ * VALUE_FLAGS counts as a folder, which only costs a wait.
+ */
+function scoped(args: string[]): boolean {
+  if (args.includes('--findRelatedTests')) return false
+  const words = (` ${args.join(' ')}`.replace(REDIRECT, '').match(WORD) ?? []).map(unquote)
+  const files = new Set<string>()
+  for (let i = 0; i < words.length; i += 1) {
+    const word = words[i]!
+    const before = words[i - 1]
+    if (word === '--' || (word === 'run' && (before === undefined || before === '--'))) continue
+    if (word.startsWith('-')) {
+      if (!word.includes('=') && (VALUE_FLAGS.has(word) || DOTTED_FLAG.test(word)) && !words[i + 1]?.startsWith('-')) i += 1
+      continue
+    }
+    if (/^\d+%?$/.test(word) && before?.startsWith('-')) continue
+    const file = word.split('::')[0]!.replace(/(:\d+)+$/, '')
+    if (!SOURCE_FILE.test(file) || MANY_FILES.test(file.replace(ROUTE_FOLDER, ''))) return false
+    files.add(file)
+  }
+  return files.size === 1 || files.size === 2
+}
 
 const isShortInfo = (tool: string, args: string[]) => args.length === 1 && (args[0] === '-h' || (args[0] === '-v' && !PYTEST.has(tool)))
 
 const neverQueued = (tool: string, args: string[]) =>
   args.some((a) => WATCH.test(a)) ||
-  (WATCH_SHORT_TOOLS.has(tool) && args.includes('-w')) ||
+  (!UI_STYLE_TOOLS.has(tool) && args.includes('--ui')) ||
+  (WATCH_SHORT_TOOLS.has(tool) && watchesShort(args)) ||
   (tool === 'vitest' && VITEST_NO_RUN.has(args[0] ?? ''))
 
 const taskQueue = (tasks: string[]): string | null => {
@@ -190,7 +247,6 @@ const taskQueue = (tasks: string[]): string | null => {
 }
 
 function packageScriptQueue(tool: string, args: string[], config: ParsedQueueRules | null): string | null {
-  if (hasFilter(args)) return null
   const valueFlags = tool === 'npm' ? NPM_VALUE_FLAGS : PM_VALUE_FLAGS
   const nextWord = (from: number) => {
     let i = from
@@ -206,6 +262,12 @@ function packageScriptQueue(tool: string, args: string[], config: ParsedQueueRul
   const name = args[nameAt]
   if (name === undefined) return null
   const forwarded = args.slice(nameAt + 1)
+  // `pnpm --filter web exec tsc`: commandHead drops only an `exec` that comes first
+  if (!isRun && (name === 'exec' || name === 'dlx')) {
+    return heavyQueue(commandHead(forwarded.slice(forwarded.findIndex((a) => !a.startsWith('-'))).join(' ')), config)
+  }
+  // These reach the script itself. npm forwards only what follows `--`.
+  if (watchesShort(tool === 'npm' ? afterDashes(forwarded) : forwarded)) return null
   if (isRun ? SCRIPT.test(name) : PM_SHORT.has(name) || (tool !== 'npm' && name !== PM_INSTALL && SCRIPT.test(name))) {
     const queue = taskQueue([name])
     return queue === 'e2e' || !scoped(forwarded) ? queue : null
@@ -262,7 +324,7 @@ export function heavyQueue(head: string[], config: ParsedQueueRules | null = nul
     case 'next':
       return tests(args[0] === 'build')
     case 'turbo':
-      return hasFilter(args) ? null : taskQueue(positional(args[0] === 'run' ? args.slice(1) : args))
+      return taskQueue(turboTasks(args))
     case 'nx':
       return args[0] === 'run-many' ? taskQueue(args.slice(1).flatMap((a) => a.replace(/^--targets?=/, '').split(','))) : null
     case 'make':
@@ -329,7 +391,6 @@ export function findUnqueuedHeavy(command: string, config: ParsedQueueRules | nu
   return null
 }
 
-const REDIRECT = /\s+\d*(?:>{1,2}|&>|<)&?\s*\S+/g
 const normalized = (text: string) => text.replace(REDIRECT, '').replace(/\s+/g, ' ').trim()
 
 const SETUP_ONLY_TOOLS = new Set(['cd', 'Set-Location', 'pushd', 'popd', 'export', 'set', 'unset', 'source', '.'])

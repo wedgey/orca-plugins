@@ -7,7 +7,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { createBrokerClient } from '../src/core/broker-client.ts'
 import { createQueueBroker } from '../src/core/broker.ts'
 import { normalizeConfig } from '../src/core/config.ts'
-import { createHostMetricsReader, hostsToRead } from '../src/core/host-metrics.ts'
+import { createHostMetricsReader } from '../src/core/host-metrics.ts'
 
 const BUNDLE = join(import.meta.dirname, '..', 'dist', 'cli.mjs')
 const box = { id: 'ssh:box', name: 'box', sshTarget: 'box', remotePort: 0, enabled: true }
@@ -49,22 +49,13 @@ describe('SSH host readings', () => {
     }
   })
 
-  it('reads only set-up hosts that Orca or a tunnel uses now', () => {
-    const host = (id: string, change = {}) => ({ ...box, id, remoteSetupAt: 1, ...change })
-    const hosts = [
-      host('ssh:tunnel'), host('ssh:orca'), host('ssh:stopped'), host('ssh:off', { enabled: false }), host('ssh:new', { remoteSetupAt: undefined }),
-    ]
-    const used = new Set(['local', 'ssh:orca', 'ssh:off', 'ssh:new'])
-    assert.deepEqual(hostsToRead(hosts, (id) => id === 'ssh:tunnel', used).map((h) => h.id), ['ssh:tunnel', 'ssh:orca'])
-  })
-
   it('does not connect again at once after a failure', async () => {
     const log = join(tmp, 'calls')
     fakeSsh(`echo x >> "${log}"; exit 255`)
     const reader = createHostMetricsReader(BUNDLE, () => undefined)
     try {
-      for (let i = 0; i < 5; i++) {
-        reader.sync([box])
+      for (let i = 0; i < 6; i++) {
+        reader.sync(i % 2 ? [] : [box])
         await sleep(60)
       }
       assert.equal(readFileSync(log, 'utf8'), 'x\n')
@@ -79,7 +70,7 @@ describe('SSH host readings', () => {
     const reader = createHostMetricsReader(join(tmp, 'missing.mjs'), () => undefined)
     try {
       reader.sync([box])
-      assert.equal(reader.due([box]), false)
+      assert.ok(reader.endedAt('ssh:box') > 0)
       await sleep(200)
       assert.equal(existsSync(log), false)
     } finally {
@@ -98,7 +89,7 @@ describe('SSH host readings', () => {
       assert.deepEqual(reader.reading('ssh:box')!.machine, {
         cores: 8, cpuPct: null, load1: 2, memAvailKb: null, memTotalKb: 9, swapTotalKb: null, swapFreeKb: null,
       })
-      assert.equal(reader.due([box]), false)
+      assert.equal(reader.isOpen('ssh:box'), true)
       reader.sync([{ ...box, sshTarget: 'other' }])
       assert.equal(reader.reading('ssh:box'), null)
     } finally {

@@ -10,7 +10,7 @@ import { summarizeCapacity } from '../core/capacity.ts'
 import { typedQueued } from '../core/classify.ts'
 import { normalizeConfig, readConfig, writeConfig } from '../core/config.ts'
 import { ALL_HOOK_AGENTS, type HookAgent, inspectHook, installHook, removeHook } from '../core/hooks.ts'
-import { createHostMetricsReader, type HostMetricsReader, hostsToRead } from '../core/host-metrics.ts'
+import { createHostMetricsReader, type HostMetricsReader } from '../core/host-metrics.ts'
 import { checkLauncher, installLauncher, launcherPath, removeLauncher } from '../core/launcher.ts'
 import { cancelLocalTicket, moveLocalTicket, stopLocalSlot } from '../core/local-queue.ts'
 import { resolvePaths, validQueueName } from '../core/paths.ts'
@@ -32,21 +32,14 @@ import {
   writeRemoteBrokerFile,
 } from '../core/ssh.ts'
 import type { HostScope, QueueConfig, SshHostConfig } from '../core/types.ts'
+import { findWorkspace, type WorkspaceInfo, workspaceHostId } from '../core/workspaces.ts'
 import type { ActionResult, InstallState, PanelStatePayload } from '../protocol.ts'
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const CLI_BUNDLE = join(PLUGIN_ROOT, 'dist', 'cli.mjs')
 const CLI_TS_FALLBACK = join(PLUGIN_ROOT, 'src', 'cli', 'main.ts')
 const SKILL_SOURCE = join(PLUGIN_ROOT, 'skill', 'command-queue', 'SKILL.md')
-
-type WorkspaceInfo = {
-  id: string
-  name: string
-  project: string | null
-  path: string
-  branch: string | null
-  hostId: string
-}
+const ASK_ORCA_MS = 60_000
 
 let broker: QueueBroker | null = null
 let tunnels: SshTunnelManager | null = null
@@ -272,14 +265,12 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     }
   }
 
-  /** Whether the list changed, or null when Orca gave no list and the old one stays. */
-  const refreshWorkspaces = async (): Promise<boolean | null> => {
+  const refreshWorkspaces = async (): Promise<boolean> => {
     try {
-      if (!orca.host.has('workspace.list')) return null
+      if (!orca.host.has('workspace.list')) return false
       const res = await orca.host.call('workspace.list')
       workspacesById.clear()
       workspaceList = res.workspaces.map((w) => {
-        const rawHost = w.hostId?.trim() || 'local'
         // Orca 1.4.317 sends `project`; the bundled typings are older.
         const project = (w as { project?: string | null }).project?.trim() || null
         const info: WorkspaceInfo = {
@@ -288,7 +279,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
           project,
           path: w.path,
           branch: w.branch,
-          hostId: rawHost === 'local' ? 'local' : normalizeSshHostId(rawHost),
+          hostId: workspaceHostId(w.hostId, w.path),
         }
         workspacesById.set(w.id, info)
         return info
@@ -299,7 +290,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       return changed
     } catch {
       /* workspace:read may not be granted yet */
-      return null
+      return false
     }
   }
 
@@ -308,34 +299,8 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     cwd: string | null,
     opts?: { workspaceId?: string | null; command?: string | null },
   ) => {
-    if (opts?.workspaceId) {
-      const exact = workspacesById.get(opts.workspaceId)
-      if (exact) return { workspaceId: exact.id, workspaceName: exact.name, branch: exact.branch }
-    }
-    const normHost = hostId === 'local' ? 'local' : normalizeSshHostId(hostId)
-    const matchPath = (candidatePath: string | null | undefined): WorkspaceInfo | null => {
-      if (!candidatePath) return null
-      const norm = candidatePath.replace(/\\/g, '/').replace(/\/+$/, '')
-      let best: WorkspaceInfo | null = null
-      for (const w of workspaceList) {
-        if (w.hostId !== normHost) continue
-        const wp = w.path.replace(/\\/g, '/').replace(/\/+$/, '')
-        if (norm === wp || norm.startsWith(`${wp}/`)) {
-          if (!best || wp.length > best.path.length) best = w
-        }
-      }
-      return best
-    }
-    const byCwd = matchPath(cwd)
-    if (byCwd) return { workspaceId: byCwd.id, workspaceName: byCwd.name, branch: byCwd.branch }
-    // Also check leading `cd <dir>` inside wrapped commands (e.g. `bash -c 'cd /workspace/... && npm run check'`)
-    if (opts?.command) {
-      const cdMatch = /(?:^|['"\s])cd\s+(?:'([^']+)'|"([^"]+)"|([^\s&;|'"]+))/.exec(opts.command)
-      const cdDir = cdMatch?.[1] ?? cdMatch?.[2] ?? cdMatch?.[3]
-      const byCd = matchPath(cdDir)
-      if (byCd) return { workspaceId: byCd.id, workspaceName: byCd.name, branch: byCd.branch }
-    }
-    return { workspaceId: null, workspaceName: null, branch: null }
+    const ws = findWorkspace(workspaceList, hostId, cwd, opts)
+    return { workspaceId: ws?.id ?? null, workspaceName: ws?.name ?? null, branch: ws?.branch ?? null }
   }
 
   const buildInstallState = (): InstallState => {
@@ -495,6 +460,13 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     () => scheduleBroadcast(),
     (host, allocatedPort) => {
       if (!broker) return
+      // Ask for the same port after a restart: running CLIs keep calling it.
+      if (config.sshHosts.some((h) => h.id === host.id && h.remotePort !== allocatedPort)) {
+        config = writeConfig(paths.config, {
+          ...config,
+          sshHosts: config.sshHosts.map((h) => (h.id === host.id ? { ...h, remotePort: allocatedPort } : h)),
+        })
+      }
       void writeRemoteBrokerFile({
         sshTarget: host.sshTarget,
         brokerUrl: `http://127.0.0.1:${allocatedPort}`,
@@ -506,22 +478,34 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   )
 
   hostMetrics = createHostMetricsReader(CLI_BUNDLE, () => scheduleBroadcast())
-  let syncingHostMetrics = false
+  let askedOrcaAt = 0
+  let orcaSaid = { at: 0, connected: new Set<string>() }
+  // A connection can start a devcontainer that the user stopped, so open one only on a sign of life after the last one
+  // ended: the host's own CLI called, its tunnel is up, or Orca says that it is connected.
   const syncHostMetrics = async () => {
-    if (syncingHostMetrics) return
-    syncingHostMetrics = true
-    try {
-      const inUse = () => {
-        const tunnelStates = tunnels?.statuses()
-        const orcaHostIds = new Set(workspaceList.map((w) => w.hostId))
-        return hostsToRead(config.sshHosts, (id) => tunnelStates?.get(id)?.state === 'connected', orcaHostIds)
-      }
-      // No event tells the worker that a host went away, so ask Orca again before each new connection.
-      if (hostMetrics?.due(inUse()) && (await refreshWorkspaces()) === null) return
-      hostMetrics?.sync(inUse())
-    } finally {
-      syncingHostMetrics = false
+    const metrics = hostMetrics
+    if (!metrics || !broker) return
+    const wanted = () => config.sshHosts.filter((h) => h.enabled && h.remoteSetupAt && h.sshTarget.trim())
+    if (wanted().some((h) => !metrics.isOpen(h.id)) && Date.now() - askedOrcaAt > ASK_ORCA_MS) {
+      const at = (askedOrcaAt = Date.now())
+      const { hosts: rows } = await discoverOrcaHosts({ home: paths.home })
+      const up = rows.filter((r) => r.kind === 'ssh' && r.connected === true)
+      orcaSaid = { at, connected: new Set(up.map((r) => normalizeSshHostId(r.id))) }
+      // The user can turn a host or the plugin off during this wait.
+      if (hostMetrics !== metrics || !broker) return
     }
+    const tunnelStates = tunnels?.statuses()
+    metrics.sync(
+      wanted().filter((h) => {
+        const endedAt = metrics.endedAt(h.id)
+        return (
+          metrics.isOpen(h.id) ||
+          tunnelStates?.get(h.id)?.state === 'connected' ||
+          broker!.contactAt(h.id) > endedAt ||
+          (orcaSaid.at > endedAt && orcaSaid.connected.has(normalizeSshHostId(h.id)))
+        )
+      }),
+    )
   }
 
   const directHostErrors = new Map<string, string>()
@@ -690,8 +674,6 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       ...hostWithoutDirect,
       enabled: opts.connect !== false ? true : host.enabled,
       remoteSetupAt: Date.now(),
-      // Prefer dynamic port 0 for tunnels so reloads never collide with stale listeners
-      remotePort: res.directUrl ? host.remotePort : 0,
       ...(res.directUrl ? { directUrl: res.directUrl } : {}),
       ...(mergedHooks.length > 0 ? { installedHooks: mergedHooks } : {}),
       ...(nextPlatform ? { platform: nextPlatform } : {}),
@@ -924,6 +906,10 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
         url = broker?.url
       }
       if (!broker) return next(event)
+      // Only the host's own broker.json knows the way from a paired server to this computer.
+      if (hostId.startsWith('runtime:')) {
+        return next({ ...event, env: { ...event.env, COMMAND_QUEUE_WORKSPACE_ID: event.workspaceId! } })
+      }
       return next({
         ...event,
         env: {
@@ -1055,21 +1041,21 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       lastNote = res.ok ? (note ?? `Stopped ${queue} slot ${slot}`) : `Stop refused: ${res.reason ?? 'unknown error'}`
       const state = buildPanelState(false)
       updateStatusBar(state)
-      return { ok: res.ok, message: lastNote ?? undefined, state }
+      return { ok: res.ok, message: lastNote, state }
     }),
     orca.panels.handle('queue.move', ({ ticket, where, source }): ActionResult => {
       const res = source === 'broker' ? broker!.moveWaiter(ticket, where) : moveLocalTicket(paths.stateDir, ticket, where)
       lastNote = null
       const state = buildPanelState(false)
       updateStatusBar(state)
-      return { ok: res.ok, message: res.ok ? undefined : `Move refused: ${res.reason ?? 'unknown error'}`, state }
+      return { ok: res.ok, ...(res.ok ? {} : { message: `Move refused: ${res.reason ?? 'unknown error'}` }), state }
     }),
     orca.panels.handle('queue.cancel', ({ ticket, source }): ActionResult => {
       const res = source === 'broker' ? broker!.cancelWaiter(ticket) : cancelLocalTicket(paths.stateDir, ticket)
       lastNote = null
       const state = buildPanelState(false)
       updateStatusBar(state)
-      return { ok: res.ok, message: res.ok ? undefined : `Not removed: ${res.reason ?? 'the command did not stop'}.`, state }
+      return { ok: res.ok, ...(res.ok ? {} : { message: `Not removed: ${res.reason ?? 'the command did not stop'}.` }), state }
     }),
     orca.panels.handle('priority.set', ({ workspaceId, prioritized }): ActionResult => {
       if (prioritized && !workspacesById.has(workspaceId)) {
