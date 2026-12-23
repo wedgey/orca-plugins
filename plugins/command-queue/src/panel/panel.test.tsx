@@ -5,8 +5,9 @@ import check from './panel.check.ts'
 
 const scenarios = check as unknown as Record<string, { requests: { 'state.get': PanelStatePayload } }>
 
-async function boot(name = 'queue', persisted?: Record<string, unknown>) {
-  const state = scenarios[name]!.requests['state.get']
+async function boot(name = 'queue', persisted?: Record<string, unknown>, edit?: (state: PanelStatePayload) => void) {
+  const state = structuredClone(scenarios[name]!.requests['state.get'])
+  edit?.(state)
   const calls: [string, unknown][] = []
   const action = (method: string) => (input: unknown) => (calls.push([method, input]), { ok: true, state })
   const methods = ['queue.stop', 'queue.move', 'queue.cancel', 'priority.set']
@@ -55,6 +56,17 @@ test('shows only the arrows that can move a task', async () => {
   assert.equal(view.findAll({ type: 'Button', text: '↓' }).length, 1)
   await view.press({ type: 'Button', text: '↑' })
   assert.deepEqual(calls, [['queue.move', { ticket: 'tests-2-local', where: 'up', source: 'broker' }]])
+})
+
+test('hides an arrow when the file queue would refuse the move', async () => {
+  const arrows = async (edit: (tests: PanelStatePayload['status']['queues'][number]['waiters']) => void) => {
+    const { view } = await boot('queue', undefined, (s) => edit(s.status.queues.find((q) => q.waiters.length === 2)!.waiters))
+    return view.findAll({ type: 'Button', text: /^[↑↓]$/ }).length
+  }
+  assert.equal(await arrows((w) => w.forEach((t) => (t.source = 'local-file'))), 2)
+  assert.equal(await arrows((w) => { w.forEach((t) => (t.source = 'local-file')); w[0]!.priority = 'gate' }), 0)
+  assert.equal(await arrows((w) => (w[1]!.source = 'local-file')), 0)
+  assert.equal(await arrows((w) => (w[0]!.priority = 'gate')), 2)
 })
 
 test('shows use against capacity for the fullest host, and the other hosts on request', async () => {

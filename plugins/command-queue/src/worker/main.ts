@@ -1035,12 +1035,14 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     }),
     orca.panels.handle('queue.move', ({ ticket, where, source }): ActionResult => {
       const res = source === 'broker' ? broker!.moveWaiter(ticket, where) : moveLocalTicket(paths.stateDir, ticket, where)
+      lastNote = null
       const state = buildPanelState(false)
       updateStatusBar(state)
       return { ok: res.ok, message: res.ok ? undefined : `Move refused: ${res.reason ?? 'unknown error'}`, state }
     }),
     orca.panels.handle('queue.cancel', ({ ticket, source }): ActionResult => {
       const res = source === 'broker' ? broker!.cancelWaiter(ticket) : cancelLocalTicket(paths.stateDir, ticket)
+      lastNote = null
       const state = buildPanelState(false)
       updateStatusBar(state)
       return { ok: res.ok, message: res.ok ? undefined : `Not removed: ${res.reason ?? 'the command did not stop'}.`, state }
@@ -1050,6 +1052,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
         return { ok: false, message: 'Orca does not list this workspace now.', state: buildPanelState(false) }
       }
       setPriority(workspaceId, prioritized)
+      lastNote = null
       return { ok: true, state: buildPanelState(false) }
     }),
     orca.panels.handle('config.save', async (input): Promise<ActionResult> => {

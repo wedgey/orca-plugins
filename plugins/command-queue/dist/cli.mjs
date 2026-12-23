@@ -1873,8 +1873,8 @@ function sleepAsync(ms, signal) {
 }
 function parseMacSwap(text) {
     const kb = (key) => {
-        const m = new RegExp(`${key} = ([\\d.]+)M`).exec(text);
-        return m ? Math.round(Number(m[1]) * 1024) : null;
+        const m = new RegExp(`${key} = ([\\d.,]+)M`).exec(text);
+        return m ? Math.round(Number(m[1].replace(',', '.')) * 1024) : null;
     };
     return { swapTotalKb: kb('total'), swapFreeKb: kb('free') };
 }
@@ -2639,11 +2639,12 @@ function stopLocalSlot(stateDir, queue, slot, opts) {
     releaseLocalSlot(dir, slot);
     return { ok: result.ok, stopped: result.stopped, killed: result.killed };
 }
+const CANCEL_GRACE_MS = 1000;
 function cancelLocalTicket(stateDir, ticket) {
     for (const queue of localQueueNames(stateDir)) {
-        const mine = listLocalTickets(queueDir(stateDir, queue)).find((t) => t.ticket === ticket);
+        const mine = listLocalTickets(queueDir(stateDir, queue)).find((t) => t.ticket === ticket && isFreshTicket(t));
         if (mine)
-            return { ok: stopProcessTree(mine.pid, 2000).ok };
+            return { ok: stopProcessTree(mine.pid, CANCEL_GRACE_MS).ok };
     }
     return { ok: false, reason: 'this task no longer waits' };
 }

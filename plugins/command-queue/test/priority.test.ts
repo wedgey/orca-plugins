@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import { join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { describe, it } from 'node:test'
 import { createQueueBroker, type QueueBroker } from '../src/core/broker.ts'
 import { createBrokerClient } from '../src/core/broker-client.ts'
@@ -22,6 +23,7 @@ async function withLane(
     freeSlot: () => Promise<void>
   }) => Promise<void>,
   hostScope: 'shared' | 'per-host' = 'shared',
+  waiterTtlMs?: number,
 ): Promise<void> {
   const tmp = mkdtempSync(join(os.tmpdir(), 'cq-priority-'))
   let config: QueueConfig = normalizeConfig({ hostScope, queues: { tests: 1 } })
@@ -29,14 +31,20 @@ async function withLane(
     getConfig: () => config,
     stateDir: join(tmp, 'state'),
     token: 'priority-token',
-    resolveWorkspace: (_host, cwd) => ({ workspaceId: `ws-${cwd?.slice(1)}`, workspaceName: cwd?.slice(1) ?? null, branch: null }),
+    waiterTtlMs,
+    // Orca does not list the workspace `unlisted`, so only the CLI knows its id.
+    resolveWorkspace: (_host, cwd) => ({
+      workspaceId: cwd === '/unlisted' ? null : `ws-${cwd?.slice(1)}`,
+      workspaceName: cwd?.slice(1) ?? null,
+      branch: null,
+    }),
   })
   try {
     const info = await broker.start()
     const client = createBrokerClient({ ...info, hostId: 'local', hostName: 'laptop' })
     let pid = 0
     const enqueue = async (name: string, priority: 'gate' | 'normal', on = client) => {
-      const res = await on.enqueue({ queue: 'tests', priority, cwd: `/${name}`, command: `run ${name}`, pid: ++pid, machine })
+      const res = await on.enqueue({ queue: 'tests', priority, cwd: `/${name}`, workspaceId: `ws-${name}`, command: `run ${name}`, pid: ++pid, machine })
       assert.ok(res.ok && res.data.ok)
       return res.data
     }
@@ -139,11 +147,34 @@ describe('workspace priority', () => {
       assert.equal(broker.moveWaiter(a, 'down').note, 'already at the bottom')
       assert.equal(broker.moveWaiter(a, 'up').ok, true)
       assert.deepEqual(line(), ['p1', 'a', 'gate'])
+      assert.equal(broker.moveWaiter(p1, 'down').ok, true)
+      assert.deepEqual(line(), ['a', 'p1', 'gate'])
+      assert.equal(broker.moveWaiter(p1, 'down').ok, true)
+      assert.deepEqual(line(), ['a', 'gate', 'p1'])
+      assert.equal(broker.moveWaiter(p1, 'top').ok, true)
       assert.equal(broker.moveWaiter(a, 'top').ok, true)
       assert.deepEqual(line(), ['a', 'p1', 'gate'])
       await wait('p2')
       assert.deepEqual(line(), ['a', 'p1', 'p2', 'gate'])
     })
+  })
+
+  it('keeps priority for a workspace that Orca does not list now', async () => {
+    await withLane(async ({ line, prioritize, wait }) => {
+      prioritize('ws-unlisted')
+      await wait('a')
+      await wait('unlisted')
+      assert.deepEqual(line(), ['unlisted', 'a'])
+    })
+  })
+
+  it('drops a task whose command no longer polls', async () => {
+    await withLane(async ({ line, wait }) => {
+      await wait('a')
+      assert.deepEqual(line(), ['a'])
+      await sleep(400)
+      assert.deepEqual(line(), [])
+    }, 'shared', 300)
   })
 
   it('orders each host on its own when hosts do not share a queue', async () => {

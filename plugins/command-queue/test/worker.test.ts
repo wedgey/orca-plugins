@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import type { OrcaWorkerApi } from 'orca/worker'
+import { writeLocalTicket } from '../src/core/local-queue.ts'
+import { queueDir } from '../src/core/paths.ts'
 import { computeCpuPctDelta } from '../src/core/system.ts'
 import activate, { deactivate } from '../src/worker/main.ts'
 
@@ -211,6 +214,7 @@ describe('Orca worker lifecycle, hooks, and RPC handlers', () => {
         workspaces: { id: string; name: string; project: string | null }[]
         capacity: { slotsTotal: number }
         config: { priorityWorkspaces: { id: string; name: string }[] }
+        note: string | null
       }
       await prioritySet({ workspaceId: 'ws-local', prioritized: true }, {})
       await prioritySet({ workspaceId: 'ws-ssh', prioritized: true }, {})
@@ -223,11 +227,46 @@ describe('Orca worker lifecycle, hooks, and RPC handlers', () => {
       )
       assert.ok(set.state.capacity.slotsTotal >= 1)
       assert.equal(((await prioritySet({ workspaceId: 'nope', prioritized: true }, {})) as { ok: boolean }).ok, false)
+      events.get('workspace.changed')!({ workspaceId: 'ws-ssh', workspaceListId: 'ws-ssh', kind: 'worktree', path: '/srv/api' })
+      const same = (await prioritySet({ workspaceId: 'ws-local', prioritized: true }, {})) as { state: PriorityState }
+      assert.deepEqual(same.state.config.priorityWorkspaces.map((p) => p.id), ['ws-ssh', 'ws-local'])
       events.get('workspace.removed')!({ workspaceId: 'other-id', workspaceListId: 'ws-ssh', kind: 'worktree', path: '/srv/api' })
       const unset = (await prioritySet({ workspaceId: 'ws-local', prioritized: false }, {})) as { state: PriorityState }
       assert.deepEqual(unset.state.config.priorityWorkspaces, [])
       const cancelled = (await rpc.get('queue.cancel')!({ ticket: 'gone', source: 'broker' }, {})) as { ok: boolean; message?: string }
       assert.equal(cancelled.ok, false)
+      await prioritySet({ workspaceId: 'ws-main', prioritized: true }, {})
+      events.get('workspace.removed')!({ workspaceId: 'ws-main', kind: 'worktree', path: '/local/shop-api' })
+      const none = (await prioritySet({ workspaceId: 'ws-local', prioritized: false }, {})) as { state: PriorityState }
+      assert.deepEqual(none.state.config.priorityWorkspaces, [])
+
+      // A notice belongs to the action before: these three actions clear it
+      for (const [method, input] of [
+        ['priority.set', { workspaceId: 'ws-local', prioritized: false }],
+        ['queue.move', { ticket: 'gone', where: 'up', source: 'broker' }],
+        ['queue.cancel', { ticket: 'gone', source: 'broker' }],
+      ] as const) {
+        const noted = (await scopeSet({ hostScope: 'shared' }, {})) as { state: PriorityState }
+        assert.ok(noted.state.note)
+        const after = (await rpc.get(method)!(input, {})) as { state: PriorityState }
+        assert.equal(after.state.note, null, method)
+      }
+
+      // queue.cancel for a run in the local file queue ends the command that waits
+      const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
+      try {
+        const exited = new Promise((resolve) => child.once('exit', resolve))
+        const dir = queueDir(join(tmp, 'state'), 'tests')
+        const ticket = `normal-1000-${child.pid}`
+        writeLocalTicket(dir, join(dir, 'tickets', `${ticket}.json`), {
+          pid: child.pid!, startTime: null, cwd: '/a', command: 'run-a', priority: 'normal', slots: 1, createdAt: 1000,
+        })
+        const ended = (await rpc.get('queue.cancel')!({ ticket, source: 'local-file' }, {})) as { ok: boolean }
+        assert.equal(ended.ok, true)
+        await exited
+      } finally {
+        child.kill('SIGKILL')
+      }
 
       // ssh.discover discovers ssh:* hosts from Orca IPC (workspace.list) even when CLI has no SSH targets
       const sshRemove = rpc.get('ssh.remove')!

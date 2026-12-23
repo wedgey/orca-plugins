@@ -521,11 +521,14 @@ export function stopLocalSlot(
   return { ok: result.ok, stopped: result.stopped, killed: result.killed }
 }
 
+/** The stop blocks the broker, and a CLI on another host leaves the shared queue when a poll takes over 1500 ms. */
+const CANCEL_GRACE_MS = 1000
+
 /** Ends a waiting run. Its process would write the ticket again, so the process itself has to stop. */
 export function cancelLocalTicket(stateDir: string, ticket: string): { ok: boolean; reason?: string } {
   for (const queue of localQueueNames(stateDir)) {
-    const mine = listLocalTickets(queueDir(stateDir, queue)).find((t) => t.ticket === ticket)
-    if (mine) return { ok: stopProcessTree(mine.pid, 2000).ok }
+    const mine = listLocalTickets(queueDir(stateDir, queue)).find((t) => t.ticket === ticket && isFreshTicket(t))
+    if (mine) return { ok: stopProcessTree(mine.pid, CANCEL_GRACE_MS).ok }
   }
   return { ok: false, reason: 'this task no longer waits' }
 }

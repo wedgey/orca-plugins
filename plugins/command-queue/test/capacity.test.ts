@@ -59,10 +59,10 @@ describe('summarizeCapacity', () => {
 
   it('never calls an old reading the fullest, and marks its age', () => {
     const { hosts } = summarizeCapacity(
-      status([host('ssh:old', machine(8, 99, 15, 16), { lastSeenAt: NOW - 6 * 60_000 }), host('local', machine(12, 10, 4, 32))]),
+      status([host('ssh:old', machine(8, 99, 15, 16), { lastSeenAt: NOW - 61_000 }), host('ssh:recent', machine(8, 50, 1, 16), { lastSeenAt: NOW - 59_000 }), host('local', machine(12, 10, 4, 32))]),
       config,
     )
-    assert.deepEqual(hosts.map((h) => [h.hostId, h.staleSince]), [['local', null], ['ssh:old', NOW - 6 * 60_000]])
+    assert.deepEqual(hosts.map((h) => [h.hostId, h.staleSince]), [['ssh:recent', null], ['local', null], ['ssh:old', NOW - 61_000]])
   })
 
   it('leaves out hosts with no reading and copes with missing CPU and memory totals', () => {

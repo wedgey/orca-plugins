@@ -41,8 +41,8 @@ type Meminfo = Pick<MachineMetrics, 'memTotalKb' | 'memAvailKb'> & { swapTotalKb
 /** Parses `sysctl -n vm.swapusage`: `total = 2048.00M  used = 1024.00M  free = 1024.00M`. */
 export function parseMacSwap(text: string): Pick<Meminfo, 'swapTotalKb' | 'swapFreeKb'> {
   const kb = (key: string) => {
-    const m = new RegExp(`${key} = ([\\d.]+)M`).exec(text)
-    return m ? Math.round(Number(m[1]) * 1024) : null
+    const m = new RegExp(`${key} = ([\\d.,]+)M`).exec(text)
+    return m ? Math.round(Number(m[1]!.replace(',', '.')) * 1024) : null
   }
   return { swapTotalKb: kb('total'), swapFreeKb: kb('free') }
 }

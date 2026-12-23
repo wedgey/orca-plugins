@@ -503,7 +503,12 @@ function HolderRow({ holder, group, data }: { holder: QueueHolder; group: QueueG
   )
 }
 
-function WaiterRow({ waiter, totalWaiters }: { waiter: QueueWaiter; totalWaiters: number }) {
+/** A host's own file queue keeps gate runs apart from normal runs, and it cannot reorder the broker's runs. */
+const canPass = (waiter: QueueWaiter, other: QueueWaiter | undefined): boolean =>
+  other !== undefined && other.source === waiter.source && (waiter.source === 'broker' || other.priority === waiter.priority)
+
+function WaiterRow({ waiter, line }: { waiter: QueueWaiter; line: QueueWaiter[] }) {
+  const at = line.indexOf(waiter)
   const rowKey = `waiter:${waiter.ticket}`
   const busy = read(busyAction) !== null
   const isConfirming = read(confirmRemoveTicket) === waiter.ticket
@@ -545,10 +550,10 @@ function WaiterRow({ waiter, totalWaiters }: { waiter: QueueWaiter; totalWaiters
         </TaskTitle>
         <Box shrink={false}>
           <Row gap="none" align="center">
-            {totalWaiters > 1 ? (
+            {line.length > 1 ? (
               <Toolbar label={`Reorder ${title}`} gap="none">
-                {arrow('up', waiter.rank > 0)}
-                {arrow('down', waiter.rank < totalWaiters - 1)}
+                {arrow('up', canPass(waiter, line[at - 1]))}
+                {arrow('down', canPass(waiter, line[at + 1]))}
               </Toolbar>
             ) : null}
             <IconButton
@@ -769,7 +774,7 @@ function QueueTab({ data }: { data: PanelStatePayload }) {
                   </Text>
                 ) : null}
                 {group.waiters.map((w) => (
-                  <WaiterRow key={w.ticket} waiter={w} totalWaiters={group.waiters.length} />
+                  <WaiterRow key={w.ticket} waiter={w} line={group.waiters} />
                 ))}
               </Stack>
             )

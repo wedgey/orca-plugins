@@ -26,7 +26,8 @@ number of heavy runs start at once. The other runs wait and start when a slot is
   above the runs of other workspaces, and below prioritized runs that already wait. A running command
   never stops for them. This needs Orca: a CLI that uses its own file queue has no workspace priority.
 - **Controls.** Stop a run or remove a waiting one (both after a confirmation), and move a waiting run
-  up or down past any other run in its lane.
+  up or down past any other run in its lane. In a host's own file queue, a normal run cannot pass a gate
+  run. If the broker stops in the second after you remove a run, the run can still start.
 - **Use against capacity.** Slots, CPU, memory and swap in use, each as a part of its total, for the
   fullest host or for all hosts. Windows hosts do not report swap.
 - **Status bar.** Shows `queue <busy>/<slots> +<waiting>`. It changes to a warning tone when the
