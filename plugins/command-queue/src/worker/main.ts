@@ -272,9 +272,10 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     }
   }
 
-  const refreshWorkspaces = async (): Promise<boolean> => {
+  /** Whether the list changed, or null when Orca gave no list and the old one stays. */
+  const refreshWorkspaces = async (): Promise<boolean | null> => {
     try {
-      if (!orca.host.has('workspace.list')) return false
+      if (!orca.host.has('workspace.list')) return null
       const res = await orca.host.call('workspace.list')
       workspacesById.clear()
       workspaceList = res.workspaces.map((w) => {
@@ -298,7 +299,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       return changed
     } catch {
       /* workspace:read may not be granted yet */
-      return false
+      return null
     }
   }
 
@@ -505,11 +506,22 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   )
 
   hostMetrics = createHostMetricsReader(CLI_BUNDLE, () => scheduleBroadcast())
-  const syncHostMetrics = () => {
-    const tunnelStates = tunnels?.statuses()
-    hostMetrics?.sync(
-      hostsToRead(config.sshHosts, (id) => tunnelStates?.get(id)?.state === 'connected', new Set(workspaceList.map((w) => w.hostId))),
-    )
+  let syncingHostMetrics = false
+  const syncHostMetrics = async () => {
+    if (syncingHostMetrics) return
+    syncingHostMetrics = true
+    try {
+      const inUse = () => {
+        const tunnelStates = tunnels?.statuses()
+        const orcaHostIds = new Set(workspaceList.map((w) => w.hostId))
+        return hostsToRead(config.sshHosts, (id) => tunnelStates?.get(id)?.state === 'connected', orcaHostIds)
+      }
+      // No event tells the worker that a host went away, so ask Orca again before each new connection.
+      if (hostMetrics?.due(inUse()) && (await refreshWorkspaces()) === null) return
+      hostMetrics?.sync(inUse())
+    } finally {
+      syncingHostMetrics = false
+    }
   }
 
   const directHostErrors = new Map<string, string>()
@@ -1491,7 +1503,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   let lastPollAt = 0
   let lastIpSig = [...localIpv4Addresses()].sort().join(',')
   pollTimer = setInterval(() => {
-    syncHostMetrics()
+    void syncHostMetrics()
     const snap = broker?.status({ sampleLocalCpu: false })
     const isBusy = snap?.queues.some((q) => q.holders.length + q.waiters.length > 0) ?? false
     const now = Date.now()

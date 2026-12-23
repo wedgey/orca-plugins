@@ -733,7 +733,7 @@ function CapacityStrip({ data }: { data: PanelStatePayload }) {
                   {shortHostName(h.hostName)}
                 </Text>
                 <Text size="xs" muted>
-                  {h.connected ? 'No reading yet' : 'Not connected'}
+                  {h.connected ? 'No reading' : 'Not connected'}
                 </Text>
               </Row>
             </Stack>

@@ -29,6 +29,11 @@ describe('output tracker', () => {
     assert.deepEqual([t.snapshot().passed, t.snapshot().failed], [20, 2])
     t.receive('stdout', '      Tests  2 failed | 20 passed | 1 skipped (23)\n', 3000)
     assert.deepEqual([t.snapshot().passed, t.snapshot().failed], [20, 2])
+    t.receive('stdout', ' ✓ next/d.test.ts (3 tests | 1 expected fail) 5ms\n', 4000)
+    assert.deepEqual([t.snapshot().passed, t.snapshot().total, t.snapshot().pct], [23, null, null])
+    const started = Date.now()
+    t.receive('stdout', `${'✓ '.repeat(50_000)}\n`, 5000)
+    assert.ok(Date.now() - started < 1000)
   })
 
   it('parses pytest, Go, Cargo, and node --test output', () => {

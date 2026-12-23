@@ -86,7 +86,7 @@ test('lists a host that sent no reading', async () => {
     s.capacity.unread = [{ hostId: 'ssh:build-box', hostName: 'build-box', connected: true }, { hostId: 'ssh:away', hostName: 'away', connected: false }]
   })
   await view.press({ type: 'Button', text: 'All hosts' })
-  for (const text of ['build-box', 'No reading yet', 'away', 'Not connected']) assert.ok(view.find({ type: 'Text', text }), text)
+  for (const text of ['build-box', 'No reading', 'away', 'Not connected']) assert.ok(view.find({ type: 'Text', text }), text)
 })
 
 test('shows progress outside the command text, and the last output when there is no total', async () => {

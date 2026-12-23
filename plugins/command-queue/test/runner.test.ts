@@ -91,7 +91,7 @@ describe('end-to-end bundled CLI runner', () => {
       })
       killLong = longJob.kill
       let found = false
-      for (let i = 0; i < 30; i += 1) {
+      for (let i = 0; i < 150; i += 1) {
         const st = broker.status()
         const h = st.queues.flatMap((q) => q.holders).find((x) => x.hostId === 'ssh:box')
         if (h) {

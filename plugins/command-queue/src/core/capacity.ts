@@ -2,7 +2,7 @@ import { resolveMinFreeMb } from './config.ts'
 import { memoryAdmits } from './system.ts'
 import type { CapacitySummary, FullStatusSnapshot, HostCapacity, HostSnapshot, QueueConfig } from './types.ts'
 
-/** A host reports only while it has a run, so an older reading says nothing about its load now. */
+/** A host in use reports every few seconds, so an older reading says nothing about its load now. */
 const STALE_READING_MS = 60_000
 
 const pct = (part: number, whole: number) => Math.min(100, Math.round((part / whole) * 100))

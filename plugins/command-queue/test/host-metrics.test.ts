@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import { delimiter, join } from 'node:path'
-import { afterEach, beforeEach, describe, it } from 'node:test'
+import { afterEach, beforeEach, describe, it, mock } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { createBrokerClient } from '../src/core/broker-client.ts'
 import { createQueueBroker } from '../src/core/broker.ts'
@@ -73,6 +73,39 @@ describe('SSH host readings', () => {
     }
   })
 
+  it('starts no ssh when the CLI bundle is missing', async () => {
+    const log = join(tmp, 'calls')
+    fakeSsh(`echo x >> "${log}"; exec sleep 5`)
+    const reader = createHostMetricsReader(join(tmp, 'missing.mjs'), () => undefined)
+    try {
+      reader.sync([box])
+      assert.equal(reader.due([box]), false)
+      await sleep(200)
+      assert.equal(existsSync(log), false)
+    } finally {
+      reader.stopAll()
+    }
+  })
+
+  it('keeps only the numbers it knows, joins split lines, and follows a changed target', async () => {
+    fakeSsh(`echo '{"cores":"8"}'; printf '{"cores":8,"cpuPct":"x",'; sleep 0.1; echo '"load1":2,"memTotalKb":9,"extra":{"a":1}}'; exec sleep 5`)
+    let onReading = () => {}
+    const reader = createHostMetricsReader(BUNDLE, () => onReading())
+    try {
+      const first = new Promise<void>((resolve) => (onReading = resolve))
+      reader.sync([box])
+      await first
+      assert.deepEqual(reader.reading('ssh:box')!.machine, {
+        cores: 8, cpuPct: null, load1: 2, memAvailKb: null, memTotalKb: 9, swapTotalKb: null, swapFreeKb: null,
+      })
+      assert.equal(reader.due([box]), false)
+      reader.sync([{ ...box, sshTarget: 'other' }])
+      assert.equal(reader.reading('ssh:box'), null)
+    } finally {
+      reader.stopAll()
+    }
+  })
+
   it('keeps the swap reading when an older CLI on the same host reports without swap', async () => {
     const machine = { cores: 8, cpuPct: 10, load1: 1, memAvailKb: 100, memTotalKb: 200, swapTotalKb: 50, swapFreeKb: 20 }
     let external = { machine, lastSeenAt: Date.now() - 5000 }
@@ -92,7 +125,31 @@ describe('SSH host readings', () => {
       assert.deepEqual([seen().machine?.cpuPct, seen().machine?.swapTotalKb], [90, 50])
       external = { machine: { ...machine, cpuPct: 30 }, lastSeenAt: Date.now() + 1000 }
       assert.equal(seen().machine?.cpuPct, 30)
+      assert.equal(seen().lastSeenAt, external.lastSeenAt)
     } finally {
+      await broker.stop()
+    }
+  })
+
+  it('does not call a host connected because its reading is new', async () => {
+    const at = Date.now()
+    const broker = createQueueBroker({
+      getConfig: () => normalizeConfig({}),
+      stateDir: join(tmp, 'state'),
+      token: 'metrics-token',
+      getExternalHosts: () => [
+        { hostId: 'ssh:box', hostName: 'box', platform: 'linux', kind: 'ssh', connected: false, lastSeenAt: Date.now(), machine: { cores: 8, load1: 1, memAvailKb: 1, memTotalKb: 2 } },
+      ],
+    })
+    try {
+      const client = createBrokerClient({ ...(await broker.start()), hostId: 'ssh:box', hostName: 'box' })
+      await client.enqueue({ queue: 'tests', priority: 'normal', cwd: '/a', command: 'run a', pid: 1, machine: { cores: 8, load1: 1, memAvailKb: 1, memTotalKb: 2 } })
+      const connected = () => broker.status().hosts.find((h) => h.hostId === 'ssh:box')!.connected
+      assert.equal(connected(), true)
+      mock.timers.enable({ apis: ['Date'], now: at + 120_000 })
+      assert.equal(connected(), false)
+    } finally {
+      mock.timers.reset()
       await broker.stop()
     }
   })
