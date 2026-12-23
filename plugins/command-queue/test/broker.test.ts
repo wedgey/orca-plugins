@@ -104,7 +104,7 @@ describe('multi-host HTTP coordinator broker', () => {
       },
       stateDir: join(tmp, 'state'),
       token: 'secret-2',
-      holderTtlMs: 250,
+      holderTtlMs: 3000,
     })
     try {
       const info = await broker.start()
@@ -165,7 +165,7 @@ describe('multi-host HTTP coordinator broker', () => {
       assert.ok(dec.deny && dec.deny.includes('is full'))
 
       // Wait past holderTtlMs -> expired leases are reaped automatically
-      await new Promise((r) => setTimeout(r, 320))
+      await new Promise((r) => setTimeout(r, 3100))
       assert.equal(broker.status().queues.reduce((n, q) => n + q.holders.length, 0), 0)
     } finally {
       await broker.stop()

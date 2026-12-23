@@ -10,6 +10,7 @@ import { summarizeCapacity } from '../core/capacity.ts'
 import { typedQueued } from '../core/classify.ts'
 import { normalizeConfig, readConfig, writeConfig } from '../core/config.ts'
 import { ALL_HOOK_AGENTS, type HookAgent, inspectHook, installHook, removeHook } from '../core/hooks.ts'
+import { createHostMetricsReader, type HostMetricsReader, hostsToRead } from '../core/host-metrics.ts'
 import { checkLauncher, installLauncher, launcherPath, removeLauncher } from '../core/launcher.ts'
 import { cancelLocalTicket, moveLocalTicket, stopLocalSlot } from '../core/local-queue.ts'
 import { resolvePaths, validQueueName } from '../core/paths.ts'
@@ -49,6 +50,7 @@ type WorkspaceInfo = {
 
 let broker: QueueBroker | null = null
 let tunnels: SshTunnelManager | null = null
+let hostMetrics: HostMetricsReader | null = null
 let watchers: FSWatcher[] = []
 let pollTimer: NodeJS.Timeout | null = null
 let debounceTimer: NodeJS.Timeout | null = null
@@ -270,9 +272,10 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     }
   }
 
-  const refreshWorkspaces = async (): Promise<boolean> => {
+  /** Whether the list changed, or null when Orca gave no list and the old one stays. */
+  const refreshWorkspaces = async (): Promise<boolean | null> => {
     try {
-      if (!orca.host.has('workspace.list')) return false
+      if (!orca.host.has('workspace.list')) return null
       const res = await orca.host.call('workspace.list')
       workspacesById.clear()
       workspaceList = res.workspaces.map((w) => {
@@ -296,7 +299,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       return changed
     } catch {
       /* workspace:read may not be granted yet */
-      return false
+      return null
     }
   }
 
@@ -502,6 +505,25 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     },
   )
 
+  hostMetrics = createHostMetricsReader(CLI_BUNDLE, () => scheduleBroadcast())
+  let syncingHostMetrics = false
+  const syncHostMetrics = async () => {
+    if (syncingHostMetrics) return
+    syncingHostMetrics = true
+    try {
+      const inUse = () => {
+        const tunnelStates = tunnels?.statuses()
+        const orcaHostIds = new Set(workspaceList.map((w) => w.hostId))
+        return hostsToRead(config.sshHosts, (id) => tunnelStates?.get(id)?.state === 'connected', orcaHostIds)
+      }
+      // No event tells the worker that a host went away, so ask Orca again before each new connection.
+      if (hostMetrics?.due(inUse()) && (await refreshWorkspaces()) === null) return
+      hostMetrics?.sync(inUse())
+    } finally {
+      syncingHostMetrics = false
+    }
+  }
+
   const directHostErrors = new Map<string, string>()
   const reconcilingDirect = new Set<string>()
 
@@ -517,7 +539,9 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     launcherPath: () => launcherPath(paths.binDir).replace(/\\/g, '/'),
     resolveWorkspace,
     getExternalHosts: () =>
-      (tunnels?.hostSnapshots(config.sshHosts) ?? []).map((snap) => {
+      (tunnels?.hostSnapshots(config.sshHosts) ?? []).map((bare) => {
+        const read = hostMetrics?.reading(bare.hostId)
+        const snap = read ? { ...bare, machine: read.machine, lastSeenAt: read.at } : bare
         if (snap.connectionMode !== 'direct') return snap
         const err = directHostErrors.get(snap.hostId)
         if (!err) return snap
@@ -1441,6 +1465,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       let localError: string | null = null
       try {
         tunnels?.stopAll()
+        hostMetrics?.sync([])
         config = normalizeConfig({})
         for (const a of ALL_HOOK_AGENTS) removeHook(paths, a)
         removeSkill(paths)
@@ -1478,6 +1503,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   let lastPollAt = 0
   let lastIpSig = [...localIpv4Addresses()].sort().join(',')
   pollTimer = setInterval(() => {
+    void syncHostMetrics()
     const snap = broker?.status({ sampleLocalCpu: false })
     const isBusy = snap?.queues.some((q) => q.holders.length + q.waiters.length > 0) ?? false
     const now = Date.now()
@@ -1508,6 +1534,8 @@ export async function deactivate(): Promise<void> {
   for (const d of disposables.splice(0)) d.dispose()
   tunnels?.stopAll()
   tunnels = null
+  hostMetrics?.stopAll()
+  hostMetrics = null
   if (broker) {
     await broker.stop()
     broker = null

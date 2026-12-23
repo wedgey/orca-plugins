@@ -16,7 +16,7 @@ import {
 } from '../core/local-queue.ts'
 import { resolvePaths, validQueueName } from '../core/paths.ts'
 import { runQueuedCommand } from '../core/runner.ts'
-import { readMachineMetrics } from '../core/system.ts'
+import { readMachineMetrics, sleepAsync } from '../core/system.ts'
 import type { FullStatusSnapshot, MoveDirection, Priority } from '../core/types.ts'
 
 const USAGE = `command-queue <command>
@@ -526,11 +526,26 @@ export async function runCli(argv: string[], env: NodeJS.ProcessEnv = process.en
     return 0
   }
 
+  // The plugin runs this one over SSH, with the bundle on standard input (`node -`).
+  if (sub === 'host-metrics') return printHostMetrics()
+
   process.stderr.write(USAGE)
   return 2
 }
 
-const isMain = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]
+/** The remote side of `core/host-metrics.ts`: one JSON line for each reading, until the connection closes. */
+async function printHostMetrics(): Promise<never> {
+  process.stdout.on('error', () => process.exit(0))
+  // CPU use needs two samples.
+  readMachineMetrics()
+  await sleepAsync(1000)
+  for (;;) {
+    process.stdout.write(`${JSON.stringify(readMachineMetrics())}\n`)
+    await sleepAsync(10_000)
+  }
+}
+
+const isMain = process.argv[1] === '-' || (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1])
 if (isMain) {
   runCli(process.argv.slice(2)).then((code) => process.exit(code))
 }

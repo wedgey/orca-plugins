@@ -341,6 +341,12 @@ export function discoverOrcaHosts(opts?: {
   })
 }
 
+/** ssh can end before it reads the script. Its exit code reports that, and an unhandled error would stop the worker. */
+function sendScript(child: ChildProcess, script: string): void {
+  child.stdin?.on('error', () => undefined)
+  child.stdin?.end(script)
+}
+
 export type TunnelStatus = {
   hostId: string
   state: 'connected' | 'connecting' | 'disconnected' | 'error'
@@ -828,7 +834,7 @@ export function installOnSshHost(opts: {
         resolve({ ok: true, output: stdout.trim(), directUrl: null })
       }
     })
-    child.stdin?.end(script)
+    sendScript(child, script)
   })
 }
 
@@ -918,7 +924,7 @@ export function probeAndWriteRemoteBroker(opts: {
         resolve({ ok: true, directUrl: null })
       }
     })
-    child.stdin?.end(script)
+    sendScript(child, script)
   })
 }
 
@@ -963,7 +969,7 @@ export function writeRemoteBrokerFile(opts: {
     })
     child.on('error', (err) => resolve({ ok: false, error: err.message }))
     child.on('exit', (code) => resolve(code === 0 ? { ok: true } : { ok: false, error: stderr.trim() || `ssh exit ${code}` }))
-    child.stdin?.end(script)
+    sendScript(child, script)
   })
 }
 
@@ -1009,7 +1015,7 @@ export function uninstallOnSshHost(sshTarget: string, timeoutMs = 60_000): Promi
       clearTimeout(timer)
       resolve(code === 0 ? { ok: true } : { ok: false, error: stderr.trim() || `ssh exited with code ${code}` })
     })
-    child.stdin?.end(script)
+    sendScript(child, script)
   })
 }
 

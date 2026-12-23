@@ -68,6 +68,18 @@ export function createOutputTracker(): OutputTracker {
       }
       return
     }
+    // Vitest prints one line for each finished file: `✓ src/a.test.ts (12 tests | 2 failed) 34ms`
+    // The pattern gets slow on a very long line, and that would hold up the heartbeat.
+    const file = line.length < 1000 ? /(?:^|\s)[✓❯×]\s.*\((\d+) tests?((?:\s*\|[^|)]*)*)\)/.exec(line) : null
+    if (file) {
+      const count = (word: string) => Number(new RegExp(`(\\d+) ${word}`).exec(file[2]!)?.[1] ?? 0)
+      const bad = count('failed')
+      // A new file after a summary belongs to the next run in the same command, and its total is not known.
+      total = pct = null
+      addPass(Number(file[1]) - bad - count('skipped') - count('todo'))
+      if (bad > 0) addFail(bad)
+      return
+    }
     // Cargo test summary: `test result: ok. 12 passed; 0 failed;`
     const cargo = /test result:.*?(\d+)\s+passed;\s+(\d+)\s+failed/.exec(line)
     if (cargo) {

@@ -65,6 +65,15 @@ describe('summarizeCapacity', () => {
     assert.deepEqual(hosts.map((h) => [h.hostId, h.staleSince]), [['ssh:recent', null], ['local', null], ['ssh:old', NOW - 61_000]])
   })
 
+  it('names the hosts in use that sent no reading, but not the ones that are off', () => {
+    const ssh = (id: string, enabled: boolean) => ({ id, name: id, sshTarget: id, remotePort: 0, enabled })
+    const { unread } = summarizeCapacity(
+      status([host('local', machine(12, 10, 4, 32)), host('ssh:on', null), host('ssh:off', null)]),
+      { ...config, sshHosts: [ssh('ssh:on', true), ssh('ssh:off', false)] },
+    )
+    assert.deepEqual(unread.map((h) => h.hostId), ['ssh:on'])
+  })
+
   it('leaves out hosts with no reading and copes with missing CPU and memory totals', () => {
     const { hosts } = summarizeCapacity(
       status([host('local', { cores: 8, load1: 12, memAvailKb: null, memTotalKb: null }), host('ssh:none', null)]),

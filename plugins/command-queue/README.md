@@ -29,7 +29,8 @@ number of heavy runs start at once. The other runs wait and start when a slot is
   up or down past any other run in its lane. In a host's own file queue, a normal run cannot pass a gate
   run. If the broker stops in the second after you remove a run, the run can still start.
 - **Use against capacity.** Slots, CPU, memory and swap in use, each as a part of its total, for the
-  fullest host or for all hosts. Windows hosts do not report swap.
+  fullest host or for all hosts. SSH hosts report these also when they run nothing. Windows hosts do
+  not report swap.
 - **Status bar.** Shows `queue <busy>/<slots> +<waiting>`. It changes to a warning tone when the
   load is high or a run stalls.
 - **Agent hooks.** Optional hooks for Claude Code, Codex and Antigravity send heavy commands into
@@ -66,6 +67,8 @@ account's access. Read this list before you install it:
 - It starts a broker that listens on `127.0.0.1` by default (the `brokerBind` config key changes
   this). Every request must carry a random token.
 - It opens reverse SSH tunnels (`ssh -N -R …`) to the SSH hosts that you set up.
+- It keeps one more SSH connection to each of those hosts while Orca uses the host. That connection reads
+  CPU, memory and swap every 10 seconds.
 - Remote setup writes `~/.agents/bin/command-queue`, `~/.agents/command-queue/cli.mjs` and
   `~/.agents/command-queue/broker.json` on each SSH host. If you turn on the agent hooks, it also
   edits the hook settings of Claude Code, Codex or Antigravity on that host.
