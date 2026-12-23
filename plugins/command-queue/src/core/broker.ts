@@ -11,8 +11,10 @@
  */
 
 import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { join } from 'node:path'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import os from 'node:os'
+import { createBrokerClient } from './broker-client.ts'
 import { extractMatchingCommand, findUnqueuedHeavy, hasQueued, queuedForm, triage } from './classify.ts'
 import {
   configToQueueRules,
@@ -88,6 +90,8 @@ type BrokerWaiter = {
 
 type BrokerHolder = {
   id: string
+  /** The ticket that became this lease. A poll repeats it when the first answer got lost. */
+  ticket: string
   hostId: string
   hostName: string
   platform: string
@@ -133,6 +137,8 @@ export type QueueBroker = {
   }): { ok: boolean; reason?: string; note?: string }
   moveWaiter(ticket: string, where: MoveDirection): { ok: boolean; reason?: string; note?: string }
   cancelWaiter(ticket: string): { ok: boolean; reason?: string }
+  /** Epoch ms of the last call from this host's own CLI since the start, or 0. */
+  contactAt(hostId: string): number
   decide(input: {
     command: string
     background?: boolean
@@ -219,11 +225,41 @@ export function createQueueBroker(options: BrokerOptions): QueueBroker {
   let seq = 0
   let reaper: NodeJS.Timeout | null = null
 
-  const notify = () => options.onChange?.()
+  // A plugin update restarts the broker, so the line is on disk too. Without it, a running task would no longer hold
+  // its slot, and a waiting one would end without its command.
+  const lineFile = join(options.stateDir, 'broker-line.json')
+  const lineSig = () => JSON.stringify([[...holders.values()].map((h) => [h.id, h.cancelRequested]), waiters.map((w) => [w.ticket, w.cancelled])])
+  let savedSig = lineSig()
+  const saveLine = () => {
+    const sig = lineSig()
+    if (sig === savedSig) return
+    savedSig = sig
+    writeJsonAtomic(lineFile, { holders: [...holders.values()], waiters }, 0o600)
+  }
+  /** Takes the saved tasks back. The ones that ended meanwhile send nothing, so the TTL drops them. */
+  const restoreLine = () => {
+    if (holders.size > 0 || waiters.length > 0) return
+    const saved = readJsonSafe<{ holders?: BrokerHolder[]; waiters?: BrokerWaiter[] }>(lineFile)
+    const now = Date.now()
+    for (const h of saved?.holders ?? []) {
+      if (h?.id && h.hostId && validQueueName(h.queue)) holders.set(h.id, { ...h, lastHeartbeatAt: now })
+    }
+    waiters = (saved?.waiters ?? []).filter((w) => w?.ticket && w.hostId && validQueueName(w.queue)).map((w) => ({ ...w, lastSeenAt: now }))
+    savedSig = lineSig()
+  }
+
+  const notify = () => {
+    saveLine()
+    options.onChange?.()
+  }
+
+  /** The last call from each host's own CLI, agent hooks included. */
+  const contacts = new Map<string, number>()
 
   const recordHost = (hostId: string, hostName: string, platform: string, machine?: MachineMetrics | null) => {
     const now = Date.now()
     const prev = hosts.get(hostId)
+    contacts.set(hostId, now)
     hosts.set(hostId, {
       hostId,
       hostName: hostName || prev?.hostName || hostId,
@@ -351,6 +387,7 @@ export function createQueueBroker(options: BrokerOptions): QueueBroker {
     dropWaiter(w.ticket)
     const holder: BrokerHolder = {
       id: `lease-${now}-${++seq}`,
+      ticket: w.ticket,
       hostId: w.hostId,
       hostName: w.hostName,
       platform: w.platform,
@@ -788,6 +825,12 @@ export function createQueueBroker(options: BrokerOptions): QueueBroker {
     if (url.pathname === '/v1/poll') {
       const ticket = typeof body.ticket === 'string' ? body.ticket : ''
       const w = findWaiter(ticket)
+      const lease = w ? undefined : [...holders.values()].find((h) => ticket !== '' && h.ticket === ticket)
+      if (lease) {
+        lease.lastHeartbeatAt = now
+        sendJson(res, 200, { ok: true, state: 'granted', leaseId: lease.id, slot: lease.slot, hostScope: options.getConfig().hostScope })
+        return
+      }
       if (!w) {
         sendJson(res, 404, { ok: false, error: 'unknown ticket' })
         return
@@ -798,9 +841,8 @@ export function createQueueBroker(options: BrokerOptions): QueueBroker {
         w.memAvailKb = machine.memAvailKb
         recordHost(w.hostId, w.hostName, w.platform, machine)
       }
+      // The entry stays until the CLI releases it, so a lost answer can repeat.
       if (w.cancelled) {
-        dropWaiter(ticket)
-        notify()
         sendJson(res, 200, { ok: true, state: 'cancelled' })
         return
       }
@@ -856,6 +898,7 @@ export function createQueueBroker(options: BrokerOptions): QueueBroker {
       let removed = false
       if (leaseId && holders.delete(leaseId)) removed = true
       if (ticket && dropWaiter(ticket)) removed = true
+      for (const h of holders.values()) if (ticket && h.ticket === ticket) removed = holders.delete(h.id)
       if (removed) notify()
       sendJson(res, 200, { ok: true, removed })
       return
@@ -885,6 +928,7 @@ export function createQueueBroker(options: BrokerOptions): QueueBroker {
     }
 
     if (url.pathname === '/v1/decide') {
+      if (typeof body.hostId === 'string') contacts.set(body.hostId, now)
       const result = decide({
         command: typeof body.command === 'string' ? body.command : '',
         background: body.background === true,
@@ -972,6 +1016,8 @@ export function createQueueBroker(options: BrokerOptions): QueueBroker {
         }
       }
       if (!bound) await listenOn(0)
+      // Not earlier: the broker before this one can grant a slot until it frees the port.
+      restoreLine()
       const addr = server.address()
       boundPort = typeof addr === 'object' && addr ? addr.port : cfg.brokerPort
       const connectHost = cfg.brokerBind === '0.0.0.0' || cfg.brokerBind === '::' ? '127.0.0.1' : cfg.brokerBind
@@ -984,11 +1030,17 @@ export function createQueueBroker(options: BrokerOptions): QueueBroker {
         pid: process.pid,
         updatedAt: Date.now(),
       }
-      if (options.brokerFile) {
+      // Another computer's queue set this host up. While it answers, this host's tasks belong there.
+      const setUpBy = options.brokerFile ? readJsonSafe<BrokerConnectionInfo>(options.brokerFile) : null
+      const taken =
+        Boolean(setUpBy?.url && setUpBy.url !== boundUrl && setUpBy.token && setUpBy.hostId && setUpBy.hostId !== 'local') &&
+        (await createBrokerClient(setUpBy!).health(3000)).ok
+      if (options.brokerFile && !taken) {
         writeJsonAtomic(options.brokerFile, info, 0o600)
       }
       reaper = setInterval(() => {
         if (reapExpired()) notify()
+        else saveLine()
       }, 2000)
       reaper.unref()
       return info
@@ -1008,6 +1060,7 @@ export function createQueueBroker(options: BrokerOptions): QueueBroker {
     stopHolder,
     moveWaiter,
     cancelWaiter,
+    contactAt: (hostId) => contacts.get(hostId) ?? 0,
     decide,
     setHostScope(scope: HostScope) {
       const current = options.getConfig()

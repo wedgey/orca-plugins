@@ -34,6 +34,13 @@ test('a press on a row opens its details, and a second press closes them', async
   assert.equal(view.find({ type: 'KeyValue' }), null)
 })
 
+test('each task shows its time: since it started, or since it joined the queue', async () => {
+  const { view, state } = await boot()
+  const tasks = state.status.queues.flatMap((q) => [...q.holders.map((h) => h.acquiredAt), ...q.waiters.map((w) => w.enqueuedAt)])
+  const shown = view.findAll({ type: 'RelativeTime' }).map((t) => t.props.at)
+  assert.deepEqual(shown, tasks)
+})
+
 test('stop and remove ask first, and then act on the right task', async () => {
   const { view, calls } = await boot()
   await view.press({ label: 'Stop upgrade-react' })

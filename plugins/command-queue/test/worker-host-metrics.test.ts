@@ -5,19 +5,26 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, it } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { OrcaWorkerApi } from 'orca/worker'
-import { pidAlive } from '../src/core/system.ts'
+import { createBrokerClient } from '../src/core/broker-client.ts'
+import { pidAlive, readMachineMetrics } from '../src/core/system.ts'
 import type { PanelStatePayload } from '../src/protocol.ts'
 import activate, { deactivate } from '../src/worker/main.ts'
 
-const ENV_KEYS = ['HOME', 'COMMAND_QUEUE_HOME', 'COMMAND_QUEUE_DIR', 'ORCA_CLI', 'PATH'] as const
+const ENV_KEYS = ['HOME', 'COMMAND_QUEUE_HOME', 'COMMAND_QUEUE_DIR', 'ORCA_CMD', 'PATH'] as const
 
 describe('SSH host readings in the worker', () => {
   let tmp: string
   let prevEnv: Record<string, string | undefined>
   let rpc: Map<string, (input: unknown, ctx: unknown) => unknown>
-  /** What Orca lists now; null makes the call fail. */
-  let hostIds: string[] | null
   const pidFile = () => join(tmp, 'ssh.pid')
+
+  const orcaSays = (connected: boolean) => {
+    const file = join(tmp, 'bin', 'orca')
+    writeFileSync(file, `#!/bin/sh\necho '${JSON.stringify({ result: { hosts: [{ kind: 'ssh', id: 'pod', name: 'pod', connected }] } })}'\n`)
+    chmodSync(file, 0o755)
+  }
+  const pod = async () =>
+    ((await rpc.get('state.get')!(undefined, {})) as PanelStatePayload).capacity.hosts.find((h) => h.hostId === 'ssh:pod')
 
   const start = async () => {
     const disposable = { dispose() {} }
@@ -29,11 +36,11 @@ describe('SSH host readings in the worker', () => {
       hooks: on,
       host: {
         has: (method: string) => method === 'workspace.list',
-        call: async (method: string) => {
-          if (method !== 'workspace.list') return {}
-          if (!hostIds) throw new Error('no list')
-          return { workspaces: hostIds.map((hostId) => ({ id: hostId, name: 'api', path: '/srv/api', branch: 'main', hostId })) }
-        },
+        // Orca names a paired server, not our SSH host.
+        call: async (method: string) =>
+          method === 'workspace.list'
+            ? { workspaces: [{ id: 'far::/srv/api', name: 'api', path: '/srv/api', branch: 'main', hostId: 'runtime:far' }] }
+            : {},
       },
       panels: { handle: (name: string, fn: (input: unknown, ctx: unknown) => unknown) => (rpc.set(name, fn), disposable), post() {} },
       storage: { get: async () => null, set: async () => {}, delete: async () => {}, keys: async () => [], onDidChange: () => disposable },
@@ -48,7 +55,6 @@ describe('SSH host readings in the worker', () => {
     tmp = mkdtempSync(join(os.tmpdir(), 'cq-worker-metrics-'))
     prevEnv = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]))
     rpc = new Map()
-    hostIds = ['ssh:pod']
     const bin = join(tmp, 'bin')
     mkdirSync(bin)
     writeFileSync(
@@ -56,6 +62,7 @@ describe('SSH host readings in the worker', () => {
       `#!/bin/sh\ncase "$*" in *host-metrics*) echo $$ > "${pidFile()}"; echo '{"cores":8,"load1":1,"memAvailKb":10,"memTotalKb":20,"swapTotalKb":30,"swapFreeKb":5}'; exec sleep 30;; esac\nexit 255\n`,
     )
     chmodSync(join(bin, 'ssh'), 0o755)
+    orcaSays(false)
     const root = join(tmp, 'cq')
     mkdirSync(root)
     writeFileSync(
@@ -67,7 +74,7 @@ describe('SSH host readings in the worker', () => {
       }),
     )
     Object.assign(process.env, {
-      HOME: tmp, COMMAND_QUEUE_HOME: root, COMMAND_QUEUE_DIR: join(tmp, 'state'), ORCA_CLI: join(tmp, 'missing-orca'), PATH: `${bin}:${process.env.PATH}`,
+      HOME: tmp, COMMAND_QUEUE_HOME: root, COMMAND_QUEUE_DIR: join(tmp, 'state'), ORCA_CMD: join(bin, 'orca'), PATH: `${bin}:${process.env.PATH}`,
     })
   })
 
@@ -80,10 +87,9 @@ describe('SSH host readings in the worker', () => {
     rmSync(tmp, { recursive: true, force: true })
   })
 
-  it('shows the swap of a host that runs nothing, and ends the connection with the worker', async () => {
+  it('reads a host that Orca is connected to, and ends the connection with the worker', async () => {
+    orcaSays(true)
     await start()
-    const pod = async () =>
-      ((await rpc.get('state.get')!(undefined, {})) as PanelStatePayload).capacity.hosts.find((h) => h.hostId === 'ssh:pod')
     for (let i = 0; i < 80 && !(await pod()); i++) await sleep(100)
     assert.equal((await pod())?.swapTotalKb, 30)
     const pid = Number(readFileSync(pidFile(), 'utf8'))
@@ -93,12 +99,16 @@ describe('SSH host readings in the worker', () => {
     assert.equal(pidAlive(pid), false)
   })
 
-  for (const [name, next] of [["the host left Orca's list", []], ['Orca gives no list', null]] as [string, string[] | null][]) {
-    it(`opens no connection when ${name}, with no event`, async () => {
-      await start()
-      hostIds = next
-      await sleep(3600)
-      assert.equal(existsSync(pidFile()), false)
-    })
-  }
+  it('opens no connection to a silent host, then reads it when its CLI calls, and knows the workspace', async () => {
+    await start()
+    await sleep(3600)
+    assert.equal(existsSync(pidFile()), false)
+    const info = JSON.parse(readFileSync(join(tmp, 'cq', 'broker.json'), 'utf8'))
+    const client = createBrokerClient({ ...info, hostId: 'ssh:pod', hostName: 'pod' })
+    await client.enqueue({ queue: 'tests', priority: 'normal', cwd: '/tmp', command: 'run a', pid: 1, workspaceId: 'repo::/srv/api', machine: readMachineMetrics() })
+    const { status } = (await rpc.get('state.get')!(undefined, {})) as PanelStatePayload
+    assert.equal(status.queues.find((q) => q.queue === 'tests')?.holders[0]?.workspaceName, 'api')
+    for (let i = 0; i < 80 && (await pod())?.swapTotalKb !== 30; i++) await sleep(100)
+    assert.equal((await pod())?.swapTotalKb, 30)
+  })
 })

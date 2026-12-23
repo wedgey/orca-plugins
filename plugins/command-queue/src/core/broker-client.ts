@@ -29,6 +29,13 @@ export function resolveBrokerInfo(brokerFile: string, env: NodeJS.ProcessEnv = p
   }
 }
 
+/** The new address of the same broker, after a restart gave it or its tunnel another port. A host's own worker reuses the token, so the host id decides too. */
+export function movedBroker(info: BrokerConnectionInfo, brokerFile: string): BrokerConnectionInfo | null {
+  const now = readJsonSafe<BrokerConnectionInfo>(brokerFile)
+  const url = now?.url?.replace(/\/+$/, '')
+  return url && url !== info.url && now?.token === info.token && now.hostId === info.hostId ? { ...info, url } : null
+}
+
 export type BrokerHttpResult<T> = { ok: true; status: number; data: T } | { ok: false; status: number; error: string; data?: T }
 
 async function requestJson<T>(
@@ -120,7 +127,7 @@ export function createBrokerClient(info: BrokerConnectionInfo) {
         hostId: info.hostId,
         hostName: info.hostName,
         platform: process.platform,
-      }),
+      }, 5000),
     poll: (ticket: string, machine: MachineMetrics) =>
       requestJson<PollResponse>(info, 'POST', '/v1/poll', { ticket, machine }),
     heartbeat: (payload: {

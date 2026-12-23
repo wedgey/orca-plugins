@@ -368,9 +368,13 @@ export function hostUsesDirectConnection(host: SshHostConfig): boolean {
   return Boolean(host.directUrl && host.connectionMode !== 'tunnel')
 }
 
+const PORT_TRIES = 4
+
 export function createSshTunnelManager(
   onChange?: () => void,
+  /** Each connection calls this, also one on a saved port: the host's broker.json can point elsewhere by then. */
   onAllocatedPort?: (host: SshHostConfig, port: number) => void,
+  portRetryMs = 1000,
 ): SshTunnelManager {
   type Entry = {
     host: SshHostConfig
@@ -382,6 +386,7 @@ export function createSshTunnelManager(
     forceDynamic: boolean
     reconnectTimer: NodeJS.Timeout | null
     attempts: number
+    collisions: number
     stopped: boolean
   }
 
@@ -430,6 +435,7 @@ export function createSshTunnelManager(
         entry.state = 'connected'
         entry.attempts = 0
         entry.error = null
+        if (requestedPort !== 0) onAllocatedPort?.(entry.host, requestedPort)
         onChange?.()
       }
     }, 1500)
@@ -443,6 +449,10 @@ export function createSshTunnelManager(
           notifiedPort = true
           clearTimeout(healthyTimer)
           entry.activePort = allocated
+          // A reconnect asks for this port again
+          entry.host = { ...entry.host, remotePort: allocated }
+          entry.forceDynamic = false
+          entry.collisions = 0
           entry.state = 'connected'
           entry.attempts = 0
           entry.error = null
@@ -471,20 +481,24 @@ export function createSshTunnelManager(
         onChange?.()
         return
       }
-      // If a fixed remote port collided with a stale listener, auto-heal by switching to dynamic port 0 immediately.
+      // The listener of the last session can hold a fixed remote port for a moment. Running CLIs know that port, so
+      // try it again before a switch to dynamic port 0.
       if (requestedPort !== 0 && /remote port forwarding failed/i.test(stderrBuf)) {
-        entry.forceDynamic = true
+        entry.collisions += 1
+        entry.forceDynamic = entry.collisions >= PORT_TRIES
         entry.state = 'connecting'
         entry.error = null
         onChange?.()
         entry.reconnectTimer = setTimeout(() => {
           entry.reconnectTimer = null
           launch(entry)
-        }, 250)
+        }, portRetryMs)
         entry.reconnectTimer.unref()
         return
       }
       entry.attempts += 1
+      // Not in the healthy timer: a slow connection passes that before it reports a collision
+      entry.collisions = 0
       entry.state = 'error'
       entry.error = stderrBuf.trim() || `ssh exited with code ${code ?? 'unknown'}`
       onChange?.()
@@ -547,6 +561,7 @@ export function createSshTunnelManager(
           forceDynamic: host.remotePort === 0,
           reconnectTimer: null,
           attempts: 0,
+          collisions: 0,
           stopped: false,
         }
         entries.set(host.id, entry)
@@ -569,6 +584,7 @@ export function createSshTunnelManager(
         forceDynamic: host.remotePort === 0,
         reconnectTimer: null,
         attempts: 0,
+        collisions: 0,
         stopped: false,
       }
       entries.set(host.id, entry)

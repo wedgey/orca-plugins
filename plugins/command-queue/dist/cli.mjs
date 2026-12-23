@@ -10,6 +10,7 @@ const __m_src_core_shell_ts = (() => {
 const SEPARATORS = new Set([';', '|', '&', '\n']);
 const WORD_START = /[\s;&|()]/;
 const MAX_DEPTH = 64;
+const SUBSTITUTED = '$_';
 function codeOnly(command) {
     let out = '';
     const n = command.length;
@@ -130,9 +131,11 @@ function codeTexts(command) {
             }
             else if (command[i] === '`') {
                 i = code(i + 1, '`', depth + 1);
+                out += SUBSTITUTED;
             }
             else if (command.startsWith('$(', i)) {
                 i = code(i + 2, ')', depth + 1);
+                out += SUBSTITUTED;
             }
             else {
                 out += command[i++];
@@ -165,9 +168,11 @@ function codeTexts(command) {
             }
             else if (ch === '`') {
                 i = code(i + 1, '`', depth + 1);
+                out += SUBSTITUTED;
             }
             else if (command.startsWith('$(', i)) {
                 i = code(i + 2, ')', depth + 1);
+                out += SUBSTITUTED;
             }
             else if (ch === '(') {
                 i = code(i + 1, ')', depth + 1);
@@ -277,7 +282,7 @@ function shellWords(text) {
 }
 function shellBodies(command) {
     const bodies = [];
-    const re = /(?:^|[\s;&|(])(?:(?:\/[\w./-]+)?(?:ba|z|da)?sh|pwsh|powershell(?:\.exe)?)\s+(?:-[a-zA-Z]*c|-[Cc]ommand)\s+('(?:[^']*)'|"(?:\\.|[^"\\])*")/g;
+    const re = /(?:^|[\s;&|(])(?:(?:\/[\w./-]+)?(?:ba|z|da)?sh|pwsh|powershell(?:\.exe)?)\s+(?:-[a-zA-Z]*c|-[Cc]ommand)\s+('(?:[^']*)'|"(?:\\[\s\S]|[^"\\])*")/g;
     for (const m of command.matchAll(re)) {
         const raw = m[1];
         if (!raw)
@@ -381,12 +386,30 @@ const INFO_ANYWHERE = new Set([
     '--list',
 ]);
 const PYTEST = new Set(['pytest', 'py.test']);
-const WATCH = /^--(watch|watchAll|ui)(=|$)/;
-const WATCH_SHORT_TOOLS = new Set(['tsc', 'jest', 'vitest']);
+const WATCH = /^--(watch|watchAll)(=(?!false)|$)/;
+const UI_STYLE_TOOLS = new Set(['mocha', 'turbo']);
+const WATCH_SHORT_TOOLS = new Set(['tsc', 'vitest']);
+const watchesShort = (args) => args.some((a, i) => a === '-w' && !/^\d/.test(args[i + 1] ?? ''));
 const VITEST_NO_RUN = new Set(['watch', 'dev', 'list']);
-const NAME_FILTER = /^(-[ktg]|--(testNamePattern|test-name-pattern|grep|filter))(=|$)/;
 const SOURCE_FILE = /\.(py|[cm]?[jt]sx?|rb|exs?|go|rs|java|kt|cs|swift|php)(:\d+)*$/;
-const VALUE_FLAGS = new Set(['-c', '--config']);
+const VALUE_FLAGS = new Set([
+    '-c -e -f -g -k -m -n -o -p -r -t -W',
+    '--config --configuration --config-file --project --projects --selectProjects --root --rootDir --rootdir --roots --dir --basetemp --confcutdir',
+    '--testNamePattern --test-name-pattern --test-skip-pattern --grep --fgrep --filter --testPathPattern --testPathPatterns --testPathIgnorePatterns',
+    '--reporter --reporters --test-reporter --test-reporter-destination --outputFile --junitxml --log-junit --log-level --tb --durations',
+    '--environment --env --env-file --pool --mode --browser --shard --test-shard --seed --dist',
+    '--maxWorkers --minWorkers --testTimeout --hookTimeout --teardownTimeout --timeout --maxfail --retry --retries',
+    '--exclude --include --only --ignore --deselect --group --exclude-group --testsuite --logger --framework',
+    '--cov --cov-report --cov-config --coverageReporters --coverageProvider --coverageDirectory --collectCoverageFrom',
+    '--import --require --loader --experimental-loader --import-map --conditions --bootstrap',
+    '--globalSetup --globalTeardown --setupFiles --setupFilesAfterEnv --test-global-setup --file',
+    '--runner --diff --resolver --testRunner --testEnvironment --testSequencer --testResultsProcessor',
+].flatMap((line) => line.split(' ')));
+const DOTTED_FLAG = /^--[\w-]+\./;
+const WORD = /(?:[^\s"'\\]|\\.|"(?:\\.|[^"\\])*"|'[^']*')+/g;
+const MANY_FILES = /[*?{}[\]$`]|^(?:\.\/)?\.?(?:test|spec)\.[cm]?[jt]sx?$/;
+const ROUTE_FOLDER = /(?<=^|\/)\[{1,2}(?:\.\.\.)?[\w-]{2,}\]{1,2}(?=\/)/g;
+const REDIRECT = /\s+\d*(?:>{1,2}|&>|<)&?\s*\S+/g;
 const SCRIPT = /^(test|build|typecheck|e2e|ci|check|checks|verify)(:.+)?$/;
 const PM_INSTALL = 'ci';
 const NEVER_EXITS = /:(watch|ui|open|dev|headed)(:|$)/;
@@ -395,7 +418,7 @@ const GRADLE_TASKS = new Set(['test', 'build', 'check', 'assemble']);
 const MVN_GOALS = new Set(['test', 'verify', 'package', 'install']);
 const CARGO_HEAVY = new Set(['test', 'build', 'check', 'clippy', 'nextest']);
 const GO_HEAVY = new Set(['test', 'build', 'vet']);
-const PM_VALUE_FLAGS = new Set(['-C', '--dir', '--prefix', '--cwd']);
+const PM_VALUE_FLAGS = new Set(['-C', '--dir', '--prefix', '--cwd', '-F', '--filter', '--filter-prod']);
 const NPM_VALUE_FLAGS = new Set([...PM_VALUE_FLAGS, '-w', '--workspace']);
 const QUEUE_NAME = /^[A-Za-z0-9_-]+$/;
 const QUEUE_BIN_TOKEN = /(?:^|[\\/])(?:command-queue(?:\.cmd|\.mjs)?|queue\.mjs)["']?$/i;
@@ -417,6 +440,7 @@ function bypassed(command, env) {
 }
 function commandHead(segment) {
     const tokens = segment
+        .replace(/\\\r?\n/g, ' ')
         .replace(/^[\s(]+/, '')
         .replace(/[\s)]+$/, '')
         .split(/\s+/)
@@ -479,7 +503,15 @@ function commandHead(segment) {
     }
 }
 const positional = (args) => args.filter((a) => !a.startsWith('-'));
-const hasFilter = (args) => args.some((a) => a === '--filter' || a === '-F' || a.startsWith('--filter='));
+const afterDashes = (args) => (args.includes('--') ? args.slice(args.indexOf('--')) : []);
+function turboTasks(all) {
+    const passed = afterDashes(all);
+    if (passed.includes('--ui') || watchesShort(passed))
+        return [];
+    const args = all.slice(0, all.length - passed.length);
+    const tasks = positional(args.filter((_, i) => !PM_VALUE_FLAGS.has(args[i - 1] ?? '')));
+    return tasks.includes('watch') ? [] : tasks;
+}
 const isCommandList = (v) => Array.isArray(v) && v.every((c) => typeof c === 'string' && c.trim() !== '');
 function parseQueueConfig(text) {
     let raw;
@@ -529,11 +561,35 @@ function declaredQueue(head, config) {
     const rule = config?.rules.find((r) => r.words.length <= head.length && r.words.every((w, i) => head[i] === w));
     return rule === undefined ? undefined : rule.queue;
 }
-const scoped = (args) => args.some((a, i) => NAME_FILTER.test(a) ||
-    (!a.startsWith('-') && !VALUE_FLAGS.has(args[i - 1] ?? '') && (a.includes('::') || SOURCE_FILE.test(a))));
+const unquote = (word) => word.replace(/['"\\]/g, '');
+function scoped(args) {
+    if (args.includes('--findRelatedTests'))
+        return false;
+    const words = (` ${args.join(' ')}`.replace(REDIRECT, '').match(WORD) ?? []).map(unquote);
+    const files = new Set();
+    for (let i = 0; i < words.length; i += 1) {
+        const word = words[i];
+        const before = words[i - 1];
+        if (word === '--' || (word === 'run' && (before === undefined || before === '--')))
+            continue;
+        if (word.startsWith('-')) {
+            if (!word.includes('=') && (VALUE_FLAGS.has(word) || DOTTED_FLAG.test(word)) && !words[i + 1]?.startsWith('-'))
+                i += 1;
+            continue;
+        }
+        if (/^\d+%?$/.test(word) && before?.startsWith('-'))
+            continue;
+        const file = word.split('::')[0].replace(/(:\d+)+$/, '');
+        if (!SOURCE_FILE.test(file) || MANY_FILES.test(file.replace(ROUTE_FOLDER, '')))
+            return false;
+        files.add(file);
+    }
+    return files.size === 1 || files.size === 2;
+}
 const isShortInfo = (tool, args) => args.length === 1 && (args[0] === '-h' || (args[0] === '-v' && !PYTEST.has(tool)));
 const neverQueued = (tool, args) => args.some((a) => WATCH.test(a)) ||
-    (WATCH_SHORT_TOOLS.has(tool) && args.includes('-w')) ||
+    (!UI_STYLE_TOOLS.has(tool) && args.includes('--ui')) ||
+    (WATCH_SHORT_TOOLS.has(tool) && watchesShort(args)) ||
     (tool === 'vitest' && VITEST_NO_RUN.has(args[0] ?? ''));
 const taskQueue = (tasks) => {
     const task = tasks.find((t) => SCRIPT.test(t) && !NEVER_EXITS.test(t));
@@ -542,8 +598,6 @@ const taskQueue = (tasks) => {
     return /e2e|playwright|cypress/.test(task) ? 'e2e' : 'tests';
 };
 function packageScriptQueue(tool, args, config) {
-    if (hasFilter(args))
-        return null;
     const valueFlags = tool === 'npm' ? NPM_VALUE_FLAGS : PM_VALUE_FLAGS;
     const nextWord = (from) => {
         let i = from;
@@ -561,6 +615,13 @@ function packageScriptQueue(tool, args, config) {
     if (name === undefined)
         return null;
     const forwarded = args.slice(nameAt + 1);
+    // `pnpm --filter web exec tsc`: commandHead drops only an `exec` that comes first
+    if (!isRun && (name === 'exec' || name === 'dlx')) {
+        return heavyQueue(commandHead(forwarded.slice(forwarded.findIndex((a) => !a.startsWith('-'))).join(' ')), config);
+    }
+    // These reach the script itself. npm forwards only what follows `--`.
+    if (watchesShort(tool === 'npm' ? afterDashes(forwarded) : forwarded))
+        return null;
     if (isRun ? SCRIPT.test(name) : PM_SHORT.has(name) || (tool !== 'npm' && name !== PM_INSTALL && SCRIPT.test(name))) {
         const queue = taskQueue([name]);
         return queue === 'e2e' || !scoped(forwarded) ? queue : null;
@@ -613,7 +674,7 @@ function heavyQueue(head, config = null) {
         case 'next':
             return tests(args[0] === 'build');
         case 'turbo':
-            return hasFilter(args) ? null : taskQueue(positional(args[0] === 'run' ? args.slice(1) : args));
+            return taskQueue(turboTasks(args));
         case 'nx':
             return args[0] === 'run-many' ? taskQueue(args.slice(1).flatMap((a) => a.replace(/^--targets?=/, '').split(','))) : null;
         case 'make':
@@ -679,7 +740,6 @@ function findUnqueuedHeavy(command, config = null) {
     }
     return null;
 }
-const REDIRECT = /\s+\d*(?:>{1,2}|&>|<)&?\s*\S+/g;
 const normalized = (text) => text.replace(REDIRECT, '').replace(/\s+/g, ' ').trim();
 const SETUP_ONLY_TOOLS = new Set(['cd', 'Set-Location', 'pushd', 'popd', 'export', 'set', 'unset', 'source', '.']);
 function stripOuterShellWrappers(raw) {
@@ -1317,6 +1377,11 @@ function resolveBrokerInfo(brokerFile, env = process.env) {
         updatedAt: fromFile?.updatedAt ?? Date.now(),
     };
 }
+function movedBroker(info, brokerFile) {
+    const now = readJsonSafe(brokerFile);
+    const url = now?.url?.replace(/\/+$/, '');
+    return url && url !== info.url && now?.token === info.token && now.hostId === info.hostId ? { ...info, url } : null;
+}
 async function requestJson(info, method, path, body, timeoutMs = 1500) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -1361,7 +1426,7 @@ function createBrokerClient(info) {
             hostId: info.hostId,
             hostName: info.hostName,
             platform: process.platform,
-        }),
+        }, 5000),
         poll: (ticket, machine) => requestJson(info, 'POST', '/v1/poll', { ticket, machine }),
         heartbeat: (payload) => requestJson(info, 'POST', '/v1/heartbeat', payload, 2000),
         release: (payload) => requestJson(info, 'POST', '/v1/release', payload, 1500),
@@ -1371,7 +1436,7 @@ function createBrokerClient(info) {
     };
 }
 
-return { BROKER_URL_ENV, BROKER_TOKEN_ENV, HOST_ID_ENV, HOST_NAME_ENV, resolveBrokerInfo, createBrokerClient };
+return { BROKER_URL_ENV, BROKER_TOKEN_ENV, HOST_ID_ENV, HOST_NAME_ENV, resolveBrokerInfo, movedBroker, createBrokerClient };
 })();
 const __m_src_core_paths_ts = (() => {
 const homedir = __n_os_homedir;
@@ -2709,7 +2774,7 @@ const spawn = __n_child_process_spawn;
 const rmSync = __n_fs_rmSync;
 const os = __n_os_default;
 const join = __n_path_join;
-const { createBrokerClient, resolveBrokerInfo } = __m_src_core_broker_client_ts;
+const { createBrokerClient, movedBroker, resolveBrokerInfo } = __m_src_core_broker_client_ts;
 const { readConfig, readJsonSafe, resolveMinFreeMb, resolveSlots } = __m_src_core_config_ts;
 const { claimableSlots, DUPLICATE_EXIT, findLocalDuplicate, isFreshTicket, isLocalSlotFree, listLocalHolders, listLocalTickets, MAX_BACKOFF_MS, MIN_BACKOFF_MS, orderTickets, releaseLocalSlot, TIMEOUT_EXIT, touchTicket, tryClaimLocalSlot, updateLocalHolder, writeLocalTicket } = __m_src_core_local_queue_ts;
 const { createOutputTracker } = __m_src_core_output_ts;
@@ -2818,13 +2883,25 @@ async function runTrackedChild(opts) {
         });
     });
 }
+const BROKER_RESTART_MS = 20_000;
 async function runViaBroker(opts, config, cwd, env, log) {
     const paths = resolvePaths(env);
     const info = resolveBrokerInfo(paths.broker, env);
     if (!info)
         return null;
-    const client = createBrokerClient(info);
-    const health = await client.health(500);
+    let client = createBrokerClient(info);
+    const follow = () => {
+        // Back to the first address when the file has no other: one slow answer looks the same as a dead address.
+        const next = movedBroker(client.info, paths.broker) ?? info;
+        if (next.url === client.info.url)
+            return false;
+        client = createBrokerClient(next);
+        return true;
+    };
+    // A busy host is slow to answer, and the fallback queue is one that the panel cannot show.
+    let health = await client.health(3000);
+    if (!health.ok && follow())
+        health = await client.health(3000);
     if (!health.ok)
         return null;
     const commandStr = opts.command.join(' ');
@@ -2866,6 +2943,7 @@ async function runViaBroker(opts, config, cwd, env, log) {
         process.on('SIGINT', onStop);
         process.on('SIGTERM', onStop);
         try {
+            let lostAt = null;
             for (let attempt = 0; !ac.signal.aborted; attempt += 1) {
                 const waitedMs = Date.now() - startedAt;
                 if (waitedMs >= opts.timeoutMs) {
@@ -2878,10 +2956,20 @@ async function runViaBroker(opts, config, cwd, env, log) {
                     break;
                 const polled = await client.poll(ticket, readMachineMetrics(env));
                 if (!polled.ok) {
-                    if (polled.status === 0)
-                        return null; // broker vanished mid-wait; caller falls back to local
+                    // A plugin update restarts the broker, so give it time before the caller falls back to the local queue.
+                    if (polled.status === 0 || polled.status >= 500) {
+                        follow();
+                        lostAt ??= Date.now();
+                        if (Date.now() - lostAt < BROKER_RESTART_MS)
+                            continue;
+                        return null;
+                    }
+                    // The broker no longer knows this ticket: join the line again.
+                    if (polled.status === 404)
+                        return runViaBroker({ ...opts, timeoutMs: opts.timeoutMs - (Date.now() - startedAt) }, config, cwd, env, log);
                     return 1;
                 }
+                lostAt = null;
                 if (polled.data.state === 'cancelled') {
                     log(`[command-queue] waiting ticket ${ticket} was cancelled.\n`);
                     return 130;
@@ -2932,6 +3020,8 @@ async function runViaBroker(opts, config, cwd, env, log) {
                     output,
                     machine: readMachineMetrics(env),
                 });
+                if (!hb.ok && hb.status === 0)
+                    follow();
                 return { cancel: hb.ok && hb.data.cancelRequested };
             },
         });
@@ -3095,7 +3185,7 @@ const { ALL_HOOK_AGENTS, installHook, inspectHook, removeHook } = __m_src_core_h
 const { launcherPath } = __m_src_core_launcher_ts;
 const { findLocalDuplicate, isLocalQueueFull, moveLocalTicket, snapshotLocalQueues, stopLocalSlot } = __m_src_core_local_queue_ts;
 const { resolvePaths, validQueueName } = __m_src_core_paths_ts;
-const { runQueuedCommand } = __m_src_core_runner_ts;
+const { HELD_ENV, runQueuedCommand } = __m_src_core_runner_ts;
 const { readMachineMetrics, sleepAsync } = __m_src_core_system_ts;
 const USAGE = `command-queue <command>
 
@@ -3158,6 +3248,9 @@ async function handleHook(agent, env) {
         // emitting `{}` (missing `decision`) causes Antigravity to deny the tool call with an empty reason.
         return 0;
     };
+    // An agent that itself runs in a slot would wait for that slot.
+    if (env[HELD_ENV])
+        return emitPass();
     let input;
     try {
         input = JSON.parse(readStdin());

@@ -6,6 +6,8 @@
 const SEPARATORS = new Set([';', '|', '&', '\n'])
 const WORD_START = /[\s;&|()]/
 const MAX_DEPTH = 64
+/** Stands for the output of a command substitution, so a reader still sees that a word was there. */
+const SUBSTITUTED = '$_'
 
 /**
  * Strips single-quoted strings, double-quoted strings, `$'...'`, escapes, comments,
@@ -123,8 +125,10 @@ export function codeTexts(command: string): string[] {
         i += 2
       } else if (command[i] === '`') {
         i = code(i + 1, '`', depth + 1)
+        out += SUBSTITUTED
       } else if (command.startsWith('$(', i)) {
         i = code(i + 2, ')', depth + 1)
+        out += SUBSTITUTED
       } else {
         out += command[i++]
       }
@@ -152,8 +156,10 @@ export function codeTexts(command: string): string[] {
         i = at + 1
       } else if (ch === '`') {
         i = code(i + 1, '`', depth + 1)
+        out += SUBSTITUTED
       } else if (command.startsWith('$(', i)) {
         i = code(i + 2, ')', depth + 1)
+        out += SUBSTITUTED
       } else if (ch === '(') {
         i = code(i + 1, ')', depth + 1)
         out += ';'
@@ -251,7 +257,7 @@ export function shellWords(text: string): string[] | null {
 /** Extracts quoted bodies passed to `sh -c '...'`, `bash -lc "..."`, or `pwsh -Command "..."`. */
 export function shellBodies(command: string): string[] {
   const bodies: string[] = []
-  const re = /(?:^|[\s;&|(])(?:(?:\/[\w./-]+)?(?:ba|z|da)?sh|pwsh|powershell(?:\.exe)?)\s+(?:-[a-zA-Z]*c|-[Cc]ommand)\s+('(?:[^']*)'|"(?:\\.|[^"\\])*")/g
+  const re = /(?:^|[\s;&|(])(?:(?:\/[\w./-]+)?(?:ba|z|da)?sh|pwsh|powershell(?:\.exe)?)\s+(?:-[a-zA-Z]*c|-[Cc]ommand)\s+('(?:[^']*)'|"(?:\\[\s\S]|[^"\\])*")/g
   for (const m of command.matchAll(re)) {
     const raw = m[1]
     if (!raw) continue

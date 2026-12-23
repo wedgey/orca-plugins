@@ -15,7 +15,7 @@ When running full test suites, typechecks, builds, or end-to-end tests across pa
 ## Rules
 
 - Run full suites (`tests`, `e2e`, `build`, `typecheck`) through `command-queue run` and run them in the **background** when the queue may be busy.
-- Scoped single-file or single-test unit runs (for example `vitest run foo.test.ts` or `pytest tests/test_a.py::test_one`) do not need the queue. Every `e2e` run always queues.
+- A unit test run skips the queue only when it names 1 or 2 test files and no folder (for example `vitest run foo.test.ts` or `pytest tests/test_a.py::test_one`). A name filter alone (`-t`, `-k`, `--grep`), a folder, a glob or a shell variable queues. `pnpm --filter <package>` and `turbo --filter` queue like the unfiltered command. Every `e2e` run always queues.
 - Never queue watch modes (`--watch`, `vitest dev`) -- they never exit and would hold a slot forever.
 - Never sleep-poll while waiting for a queued run. Wait for the command's completion notice.
 - Use `--priority=gate` only for final pre-merge verification gates.

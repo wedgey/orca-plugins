@@ -15,7 +15,7 @@ import {
   stopLocalSlot,
 } from '../core/local-queue.ts'
 import { resolvePaths, validQueueName } from '../core/paths.ts'
-import { runQueuedCommand } from '../core/runner.ts'
+import { HELD_ENV, runQueuedCommand } from '../core/runner.ts'
 import { readMachineMetrics, sleepAsync } from '../core/system.ts'
 import type { FullStatusSnapshot, MoveDirection, Priority } from '../core/types.ts'
 
@@ -95,6 +95,8 @@ async function handleHook(agent: string, env: NodeJS.ProcessEnv): Promise<number
     // emitting `{}` (missing `decision`) causes Antigravity to deny the tool call with an empty reason.
     return 0
   }
+  // An agent that itself runs in a slot would wait for that slot.
+  if (env[HELD_ENV]) return emitPass()
   let input: HookInput
   try {
     input = JSON.parse(readStdin()) as HookInput

@@ -34,7 +34,9 @@ number of heavy runs start at once. The other runs wait and start when a slot is
 - **Status bar.** Shows `queue <busy>/<slots> +<waiting>`. It changes to a warning tone when the
   load is high or a run stalls.
 - **Agent hooks.** Optional hooks for Claude Code, Codex and Antigravity send heavy commands into
-  the queue. Scoped runs, such as one test file, do not queue.
+  the queue. A test run skips the queue only when it names 1 or 2 test files and no folder. A name
+  filter such as `-t` does not make a run small. `pnpm --filter <package> test` queues also. To let
+  the check of a small package skip, add it to the light commands, word for word as agents type it.
 - **Memory guard.** Slot 0 always starts. Extra slots wait until the host has enough free memory.
 
 ## SSH hosts and devcontainers

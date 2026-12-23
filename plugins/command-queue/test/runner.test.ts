@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import { dirname, join } from 'node:path'
 import { describe, it } from 'node:test'
@@ -113,6 +113,69 @@ describe('end-to-end bundled CLI runner', () => {
     }
   })
 
+  it('keeps the running and the waiting task when the broker restarts on another port, and joins again after a lost ticket', async () => {
+    const tmp = mkdtempSync(join(os.tmpdir(), 'hq-restart-'))
+    const config = normalizeConfig({ queues: { tests: 1 } })
+    // The short limits prove that both commands call the new address
+    const make = (preferredPort: number, stateDir = 'state') =>
+      createQueueBroker({
+        getConfig: () => config, stateDir: join(tmp, stateDir), brokerFile: join(tmp, 'broker.json'), token: 'restart-token', preferredPort,
+        holderTtlMs: 9000, waiterTtlMs: 9000,
+      })
+    let broker = make(0)
+    const kills: (() => void)[] = []
+    try {
+      const info = await broker.start()
+      const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        CI: '',
+        COMMAND_QUEUE_HELD: '',
+        COMMAND_QUEUE_HOME: tmp,
+        COMMAND_QUEUE_DIR: join(tmp, 'cli-state'),
+        COMMAND_QUEUE_BROKER_URL: info.url,
+        COMMAND_QUEUE_BROKER_TOKEN: info.token,
+        COMMAND_QUEUE_HOST_ID: 'ssh:box',
+        COMMAND_QUEUE_HOST_NAME: 'box',
+      }
+      const line = () => {
+        const queues = broker.status().queues.filter((q) => q.queue === 'tests' && q.holders.length + q.waiters.length > 0)
+        return [queues.flatMap((q) => q.holders.map((h) => h.command)), queues.flatMap((q) => q.waiters.map((w) => w.command))]
+      }
+      const until = async (done: () => boolean) => {
+        for (let i = 0; i < 200 && !done(); i += 1) await new Promise((r) => setTimeout(r, 100))
+        assert.ok(done(), JSON.stringify(line()))
+      }
+      const long = runCliAsync(['run', '--queue=tests', '--', process.execPath, '-e', 'setInterval(() => {}, 1000)'], env)
+      kills.push(long.kill)
+      await until(() => line()[0]!.length === 1)
+      const next = runCliAsync(['run', '--queue=tests', '--', process.execPath, '-e', 'console.log("ran")'], env)
+      kills.push(next.kill)
+      await until(() => line()[1]!.length === 1)
+
+      const before = line()
+      await broker.stop()
+      await new Promise((r) => setTimeout(r, 1500))
+      broker = make(0)
+      const moved = await broker.start()
+      assert.notEqual(moved.url, info.url)
+      // As the setup writes it on that host
+      writeFileSync(join(tmp, 'broker.json'), JSON.stringify({ ...moved, hostId: 'ssh:box' }))
+      await new Promise((r) => setTimeout(r, 12_000))
+      assert.deepEqual(line(), before)
+
+      // A broker that lost its line: the waiting task joins again, and the free slot is its own.
+      await broker.stop()
+      broker = make(Number(new URL(moved.url).port), 'empty')
+      await broker.start()
+      const res = await next.promise
+      assert.deepEqual([res.code, res.stdout.trim()], [0, 'ran'])
+    } finally {
+      for (const kill of kills) kill()
+      await broker.stop()
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+
   it('falls back to local file queue when offline and handles claude & codex hooks', async () => {
     const tmp = mkdtempSync(join(os.tmpdir(), 'hq-offline-'))
     try {
@@ -138,6 +201,18 @@ describe('end-to-end bundled CLI runner', () => {
       })
       assert.equal(claude.status, 2)
       assert.match(claude.stderr, /command-queue.*run --queue=tests/)
+
+      // Inside a slot, neither the hook nor the CLI queues again
+      const heldEnv = { ...env, COMMAND_QUEUE_HELD: 'tests:0' }
+      const heldHook = spawnSync(process.execPath, [CLI, 'hook', 'claude'], {
+        env: heldEnv,
+        input: JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'pnpm test' }, cwd: tmp }),
+        encoding: 'utf8',
+      })
+      assert.equal(heldHook.status, 0)
+      const heldRun = await runCliAsync(['run', '--queue=tests', '--', process.execPath, '-e', 'console.log("held-ok")'], heldEnv).promise
+      assert.equal(heldRun.stdout.trim(), 'held-ok')
+      assert.match(heldRun.stderr, /already holding tests:0/)
 
       // Codex hook exits 0 with PreToolUse deny JSON
       const codex = spawnSync(process.execPath, [CLI, 'hook', 'codex'], {

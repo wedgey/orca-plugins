@@ -5,17 +5,10 @@
 
 import { type ChildProcess, spawn } from 'node:child_process'
 import { readFileSync } from 'node:fs'
-import { normalizeSshHostId, splitSshTargetArgs } from './ssh.ts'
+import { splitSshTargetArgs } from './ssh.ts'
 import type { MachineMetrics, SshHostConfig } from './types.ts'
 
 const RETRY_MS = 60_000
-
-/** Only hosts that Orca or a tunnel uses now: a connection can start a devcontainer that the user stopped. */
-export const hostsToRead = (hosts: SshHostConfig[], tunnelUp: (id: string) => boolean, orcaHostIds: Set<string>): SshHostConfig[] =>
-  hosts.filter(
-    (h) =>
-      h.enabled && Boolean(h.remoteSetupAt) && h.sshTarget.trim() !== '' && (tunnelUp(h.id) || orcaHostIds.has(normalizeSshHostId(h.id))),
-  )
 
 export type HostReading = { machine: MachineMetrics; at: number }
 
@@ -37,8 +30,9 @@ function parseReading(line: string): MachineMetrics | null {
 }
 
 export type HostMetricsReader = {
-  /** True when `sync` would open a connection for one of these hosts now. */
-  due(hosts: SshHostConfig[]): boolean
+  isOpen(hostId: string): boolean
+  /** When the last connection to this host ended by itself, or 0. */
+  endedAt(hostId: string): number
   /** Opens a connection to each of these hosts, and closes every other one. Call it often: it also reconnects. */
   sync(hosts: SshHostConfig[]): void
   reading(hostId: string): HostReading | null
@@ -46,11 +40,12 @@ export type HostMetricsReader = {
 }
 
 export function createHostMetricsReader(cliBundle: string, onReading: () => void): HostMetricsReader {
-  type Entry = { target: string; proc: ChildProcess | null; retryAt: number; reading: HostReading | null }
+  type Entry = { target: string; proc: ChildProcess | null; reading: HostReading | null }
   const entries = new Map<string, Entry>()
+  /** Outlives the entry, so a host that comes and goes still waits between two connections. */
+  const ended = new Map<string, number>()
 
-  const open = (entry: Entry) => {
-    entry.retryAt = Infinity
+  const open = (id: string, entry: Entry) => {
     try {
       const bundle = readFileSync(cliBundle)
       const child = spawn(
@@ -66,7 +61,7 @@ export function createHostMetricsReader(cliBundle: string, onReading: () => void
       const closed = () => {
         if (entry.proc !== child) return
         entry.proc = null
-        entry.retryAt = Date.now() + RETRY_MS
+        ended.set(id, Date.now())
       }
       let rest = ''
       child.stdout.setEncoding('utf8')
@@ -89,7 +84,7 @@ export function createHostMetricsReader(cliBundle: string, onReading: () => void
       child.stdin.on('error', () => undefined)
       child.stdin.end(bundle)
     } catch {
-      entry.retryAt = Date.now() + RETRY_MS
+      ended.set(id, Date.now())
     }
   }
 
@@ -104,15 +99,16 @@ export function createHostMetricsReader(cliBundle: string, onReading: () => void
   process.on('exit', stopAll)
 
   return {
-    due: (hosts) => hosts.some((h) => Date.now() >= (entries.get(h.id)?.retryAt ?? 0)),
+    isOpen: (hostId) => Boolean(entries.get(hostId)?.proc),
+    endedAt: (hostId) => ended.get(hostId) ?? 0,
     sync(hosts) {
       for (const [id, entry] of [...entries]) {
         if (!hosts.some((h) => h.id === id && h.sshTarget === entry.target)) close(id)
       }
       for (const host of hosts) {
         let entry = entries.get(host.id)
-        if (!entry) entries.set(host.id, (entry = { target: host.sshTarget, proc: null, retryAt: 0, reading: null }))
-        if (Date.now() >= entry.retryAt) open(entry)
+        if (!entry) entries.set(host.id, (entry = { target: host.sshTarget, proc: null, reading: null }))
+        if (!entry.proc && Date.now() - (ended.get(host.id) ?? 0) >= RETRY_MS) open(host.id, entry)
       }
     },
     reading: (hostId) => entries.get(hostId)?.reading ?? null,

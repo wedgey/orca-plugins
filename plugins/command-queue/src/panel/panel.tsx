@@ -573,21 +573,24 @@ function WaiterRow({ waiter, line }: { waiter: QueueWaiter; line: QueueWaiter[] 
           </Row>
         </TaskTitle>
         <Box shrink={false}>
-          <Row gap="none" align="center">
-            {line.length > 1 ? (
-              <Toolbar label={`Reorder ${title}`} gap="none">
-                {arrow('up', canPass(waiter, line[at - 1]))}
-                {arrow('down', canPass(waiter, line[at + 1]))}
-              </Toolbar>
-            ) : null}
-            <IconButton
-              size="xs"
-              variant="ghost"
-              icon="close"
-              label={`Remove ${title} from the queue`}
-              disabled={busy}
-              onPress={() => set(confirmRemoveTicket, isConfirming ? null : waiter.ticket)}
-            />
+          <Row gap="xs" align="center">
+            {waiter.enqueuedAt ? <RelativeTime at={waiter.enqueuedAt} format="duration" muted /> : null}
+            <Row gap="none" align="center">
+              {line.length > 1 ? (
+                <Toolbar label={`Reorder ${title}`} gap="none">
+                  {arrow('up', canPass(waiter, line[at - 1]))}
+                  {arrow('down', canPass(waiter, line[at + 1]))}
+                </Toolbar>
+              ) : null}
+              <IconButton
+                size="xs"
+                variant="ghost"
+                icon="close"
+                label={`Remove ${title} from the queue`}
+                disabled={busy}
+                onPress={() => set(confirmRemoveTicket, isConfirming ? null : waiter.ticket)}
+              />
+            </Row>
           </Row>
         </Box>
       </Row>
@@ -1040,7 +1043,7 @@ const BUILTIN_LANE_PREFIXES: Record<'tests' | 'e2e', { prefixes: readonly string
       'turbo / nx / make',
       'gradle / mvn / dotnet / swift / rspec / phpunit',
     ],
-    note: 'Auto-exempts watch/ui modes, --help/--version, and single-file or name-filtered runs.',
+    note: 'Auto-exempts watch/ui modes, --help/--version, and test runs of 1 or 2 named files.',
   },
   e2e: {
     prefixes: [

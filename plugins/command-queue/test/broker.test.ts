@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { createQueueBroker } from '../src/core/broker.ts'
-import { createBrokerClient } from '../src/core/broker-client.ts'
+import { createBrokerClient, movedBroker } from '../src/core/broker-client.ts'
 import { DEFAULT_CONFIG, normalizeConfig } from '../src/core/config.ts'
 import type { QueueConfig } from '../src/core/types.ts'
 
@@ -301,6 +301,107 @@ describe('multi-host HTTP coordinator broker', () => {
       }
     } finally {
       await b1.stop()
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+
+  it('leaves the address of another computer in place while that computer answers', async () => {
+    const tmp = mkdtempSync(join(os.tmpdir(), 'hq-broker-taken-'))
+    const brokerFile = join(tmp, 'broker.json')
+    const make = (name: string, file?: string) =>
+      createQueueBroker({ getConfig: () => normalizeConfig({}), stateDir: join(tmp, name), brokerFile: file, preferredPort: 0 })
+    const far = make('far')
+    const near = [make('near', brokerFile), make('near', brokerFile)]
+    const written = () => JSON.parse(readFileSync(brokerFile, 'utf8')) as { url: string; hostId: string }
+    try {
+      const { url, token } = await far.start()
+      writeFileSync(brokerFile, JSON.stringify({ url, token, hostId: 'ssh:box', hostName: 'box' }))
+      await near[0]!.start()
+      assert.deepEqual([written().url, written().hostId], [url, 'ssh:box'])
+      await far.stop()
+      const own = await near[1]!.start()
+      assert.deepEqual([written().url, written().hostId], [own.url, 'local'])
+    } finally {
+      for (const b of [far, ...near]) await b.stop()
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+
+  it('repeats a lost answer: the same slot for a granted ticket, and "cancelled" for a removed one', async () => {
+    const tmp = mkdtempSync(join(os.tmpdir(), 'hq-broker-lost-'))
+    const broker = createQueueBroker({ getConfig: () => normalizeConfig({ queues: { tests: 1 } }), stateDir: tmp, token: 'lost-token', preferredPort: 0 })
+    try {
+      const client = createBrokerClient({ ...(await broker.start()), hostId: 'ssh:box', hostName: 'box' })
+      const join_ = async (name: string) => {
+        const res = await client.enqueue({ queue: 'tests', priority: 'normal', cwd: `/${name}`, command: name, pid: 1, machine: healthyMachine })
+        assert.ok(res.ok && res.data.ok)
+        return res.data
+      }
+      const poll = async (ticket: string) => {
+        const res = await client.poll(ticket, healthyMachine)
+        assert.ok(res.ok)
+        return res.data
+      }
+      const first = await join_('a')
+      const second = await join_('b')
+      const third = await join_('c')
+      assert.ok(first.state === 'granted' && second.state === 'waiting' && third.state === 'waiting')
+      await client.release({ leaseId: first.leaseId })
+      const granted = await poll(second.ticket)
+      assert.equal(granted.state, 'granted')
+      assert.deepEqual(await poll(second.ticket), granted)
+
+      broker.cancelWaiter(third.ticket)
+      assert.equal((await poll(third.ticket)).state, 'cancelled')
+      assert.equal((await poll(third.ticket)).state, 'cancelled')
+
+      // A command that ends before it reads the grant knows only its ticket
+      await client.release({ ticket: second.ticket })
+      assert.equal(broker.status().queues.flatMap((q) => q.holders).length, 0)
+    } finally {
+      await broker.stop()
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+
+  it('takes over a slot that the old broker grants while the new one waits for the port', async () => {
+    const tmp = mkdtempSync(join(os.tmpdir(), 'hq-broker-handover-'))
+    const make = (preferredPort: number) =>
+      createQueueBroker({ getConfig: () => normalizeConfig({}), stateDir: tmp, token: 'handover-token', preferredPort })
+    const old = make(0)
+    let next = old
+    try {
+      const info = await old.start()
+      const client = createBrokerClient(info)
+      next = make(Number(new URL(info.url).port))
+      const started = next.start()
+      const res = await client.enqueue({ queue: 'tests', priority: 'normal', cwd: '/a', command: 'a', pid: 1, machine: healthyMachine })
+      assert.ok(res.ok && res.data.ok && res.data.state === 'granted')
+      await old.stop()
+      await started
+      assert.deepEqual(next.status().queues.flatMap((q) => q.holders.map((h) => h.command)), ['a'])
+    } finally {
+      await old.stop()
+      await next.stop()
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+
+  it('follows broker.json only to the same broker, not to another one that reuses the token', () => {
+    const tmp = mkdtempSync(join(os.tmpdir(), 'hq-moved-'))
+    const file = join(tmp, 'broker.json')
+    const info = { url: 'http://127.0.0.1:1', token: 't', hostId: 'ssh:box', hostName: 'box', updatedAt: 1 }
+    const read = (change: object) => {
+      writeFileSync(file, JSON.stringify({ ...info, url: 'http://127.0.0.1:2/', ...change }))
+      return movedBroker(info, file)?.url ?? null
+    }
+    try {
+      assert.equal(movedBroker(info, file), null)
+      assert.equal(read({}), 'http://127.0.0.1:2')
+      assert.equal(read({ url: info.url }), null)
+      assert.equal(read({ token: 'other' }), null)
+      assert.equal(read({ hostId: 'local' }), null)
+    } finally {
       rmSync(tmp, { recursive: true, force: true })
     }
   })

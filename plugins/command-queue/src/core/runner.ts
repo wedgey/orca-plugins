@@ -10,7 +10,7 @@ import { type ChildProcess, spawn } from 'node:child_process'
 import { rmSync } from 'node:fs'
 import os from 'node:os'
 import { join } from 'node:path'
-import { createBrokerClient, resolveBrokerInfo } from './broker-client.ts'
+import { createBrokerClient, movedBroker, resolveBrokerInfo } from './broker-client.ts'
 import { readConfig, readJsonSafe, resolveMinFreeMb, resolveSlots } from './config.ts'
 import {
   claimableSlots,
@@ -164,12 +164,23 @@ async function runTrackedChild(opts: {
   })
 }
 
+const BROKER_RESTART_MS = 20_000
+
 async function runViaBroker(opts: RunOptions, config: QueueConfig, cwd: string, env: NodeJS.ProcessEnv, log: (m: string) => void): Promise<number | null> {
   const paths = resolvePaths(env)
   const info = resolveBrokerInfo(paths.broker, env)
   if (!info) return null
-  const client = createBrokerClient(info)
-  const health = await client.health(500)
+  let client = createBrokerClient(info)
+  const follow = (): boolean => {
+    // Back to the first address when the file has no other: one slow answer looks the same as a dead address.
+    const next = movedBroker(client.info, paths.broker) ?? info
+    if (next.url === client.info.url) return false
+    client = createBrokerClient(next)
+    return true
+  }
+  // A busy host is slow to answer, and the fallback queue is one that the panel cannot show.
+  let health = await client.health(3000)
+  if (!health.ok && follow()) health = await client.health(3000)
   if (!health.ok) return null
 
   const commandStr = opts.command.join(' ')
@@ -214,6 +225,7 @@ async function runViaBroker(opts: RunOptions, config: QueueConfig, cwd: string, 
     process.on('SIGINT', onStop)
     process.on('SIGTERM', onStop)
     try {
+      let lostAt: number | null = null
       for (let attempt = 0; !ac.signal.aborted; attempt += 1) {
         const waitedMs = Date.now() - startedAt
         if (waitedMs >= opts.timeoutMs) {
@@ -226,9 +238,18 @@ async function runViaBroker(opts: RunOptions, config: QueueConfig, cwd: string, 
 
         const polled = await client.poll(ticket, readMachineMetrics(env))
         if (!polled.ok) {
-          if (polled.status === 0) return null // broker vanished mid-wait; caller falls back to local
+          // A plugin update restarts the broker, so give it time before the caller falls back to the local queue.
+          if (polled.status === 0 || polled.status >= 500) {
+            follow()
+            lostAt ??= Date.now()
+            if (Date.now() - lostAt < BROKER_RESTART_MS) continue
+            return null
+          }
+          // The broker no longer knows this ticket: join the line again.
+          if (polled.status === 404) return runViaBroker({ ...opts, timeoutMs: opts.timeoutMs - (Date.now() - startedAt) }, config, cwd, env, log)
           return 1
         }
+        lostAt = null
         if (polled.data.state === 'cancelled') {
           log(`[command-queue] waiting ticket ${ticket} was cancelled.\n`)
           return 130
@@ -280,6 +301,7 @@ async function runViaBroker(opts: RunOptions, config: QueueConfig, cwd: string, 
           output,
           machine: readMachineMetrics(env),
         })
+        if (!hb.ok && hb.status === 0) follow()
         return { cancel: hb.ok && hb.data.cancelRequested }
       },
     })
