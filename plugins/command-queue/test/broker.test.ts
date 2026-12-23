@@ -143,13 +143,14 @@ describe('multi-host HTTP coordinator broker', () => {
       assert.ok(wB.ok && wB.data.ok && wB.data.state === 'waiting')
       assert.ok(wG.ok && wG.data.ok && wG.data.state === 'waiting')
 
-      // Move wB to top of normal tier (still behind gate wG)
+      // A gate run joins ahead of normal runs, and a move can pass any of them
+      assert.deepEqual(broker.status().queues[0]!.waiters.map((w) => w.command), ['wG', 'wA', 'wB'])
       const mv = await c1.move(wB.data.ticket, 'top')
       assert.equal(mv.ok && mv.data.ok, true)
       const status = broker.status()
       assert.deepEqual(
         status.queues[0]!.waiters.map((w) => w.command),
-        ['wG', 'wB', 'wA'],
+        ['wB', 'wG', 'wA'],
       )
 
       // Remote stop sets cancelRequested on holder heartbeat

@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { DEFAULT_CONFIG } from '../src/core/config.ts'
 import {
+  cancelLocalTicket,
   findLocalDuplicate,
   listLocalHolders,
   listLocalTickets,
@@ -109,6 +111,25 @@ describe('local file-backed queue', () => {
       releaseLocalSlot(dir, 0, process.pid)
       assert.equal(listLocalHolders(dir).length, 0)
     } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+
+  it('ends a waiting run when its ticket is cancelled', async () => {
+    const tmp = mkdtempSync(join(os.tmpdir(), 'hq-local-cancel-'))
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
+    const exited = new Promise((resolve) => child.once('exit', resolve))
+    try {
+      const dir = queueDir(join(tmp, 'state'), 'tests')
+      const ticket = `normal-1000-${child.pid}`
+      writeLocalTicket(dir, join(dir, 'tickets', `${ticket}.json`), {
+        pid: child.pid!, startTime: null, cwd: '/a', command: 'run-a', priority: 'normal', slots: 1, createdAt: 1000,
+      })
+      assert.match(cancelLocalTicket(join(tmp, 'state'), 'normal-1-1').reason ?? '', /no longer waits/)
+      assert.equal(cancelLocalTicket(join(tmp, 'state'), ticket).ok, true)
+      await exited
+    } finally {
+      child.kill('SIGKILL')
       rmSync(tmp, { recursive: true, force: true })
     }
   })

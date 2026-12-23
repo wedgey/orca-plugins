@@ -12,6 +12,9 @@ import {
   IconButton,
   Input,
   KeyValue,
+  List,
+  ListItem,
+  type OrcaNode,
   type PanelContext,
   plugin,
   Progress,
@@ -28,10 +31,12 @@ import {
   Tab,
   Tabs,
   Text,
+  type Tone,
   Toolbar,
   update,
 } from 'orca'
 import type {
+  HostCapacity,
   HostGroupConfig,
   HostScope,
   MoveDirection,
@@ -44,7 +49,7 @@ import type {
 import type { PanelStatePayload } from '../protocol.ts'
 
 // Persisted state survives panel remounts without flashing "Connecting..."
-const panelState = atom<PanelStatePayload | null>('panelState', null, { persist: 'plugin', version: 1 })
+const panelState = atom<PanelStatePayload | null>('panelState', null, { persist: 'plugin', version: 2 })
 const dismissedHostNudge = atom<boolean>('dismissedHostNudge', false, { persist: 'plugin' })
 const activeTab = atom<string>('queue', 'queue', { persist: 'plugin' })
 
@@ -54,15 +59,18 @@ const errorBanner = atom<string | null>(null)
 const dismissedNote = atom<string | null>(null)
 const dismissedHostAlertKey = atom<string | null>(null)
 const expandedRows = atom<string[]>([])
+const allHostsOpen = atom<boolean>(false)
+const workspaceSearch = atom<string>('')
 
 // Unified two-step inline confirmation keys
 const confirmStopKey = atom<string | null>(null)
+const confirmRemoveTicket = atom<string | null>(null)
 const confirmDeleteLane = atom<string | null>(null)
 const confirmHostAction = atom<{ hostId: string; kind: 'uninstall' | 'remove' } | null>(null)
 const confirmDeleteGroup = atom<string | null>(null)
 const confirmUninstall = atom<boolean>(false)
 
-// Lanes tab form state
+// Lanes form state (Settings tab)
 const openPrefixInputLane = atom<string | null>(null)
 const laneCmdDrafts = atom<Record<string, string>>({})
 const newLaneId = atom<string>('')
@@ -117,10 +125,14 @@ function clearHostDraft(hostId: string): void {
   })
 }
 
-function formatMemoryKb(kb: number | null): string | null {
-  if (kb === null) return null
-  return kb < 1024 * 1024 ? `${Math.round(kb / 1024)} MB` : `${(kb / 1024 / 1024).toFixed(1)} GB`
+/** One decimal below 10, whole numbers above; never a trailing `.0`. */
+function short(n: number): string {
+  return String(n < 10 ? Math.round(n * 10) / 10 : Math.round(n))
 }
+
+const toGb = (kb: number) => short(kb / 1024 / 1024)
+const toCores = (n: number) => String(Math.round(n * 10) / 10)
+const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`
 
 function shortHostName(name: string): string {
   return name.replace(/\.local$/i, '')
@@ -221,7 +233,8 @@ function isValidPanelState(value: unknown): value is PanelStatePayload {
   if (!value || typeof value !== 'object') return false
   const v = value as Record<string, unknown>
   return Boolean(
-    v.status && typeof v.status === 'object' && v.config && typeof v.config === 'object' && v.install && typeof v.install === 'object',
+    v.status && typeof v.status === 'object' && v.config && typeof v.config === 'object' && v.install && typeof v.install === 'object' &&
+      v.capacity && typeof v.capacity === 'object' && Array.isArray(v.workspaces),
   )
 }
 
@@ -367,15 +380,37 @@ function ConfirmStrip({
   )
 }
 
-function HolderRow({ holder, group }: { holder: QueueHolder; group: QueueGroupSnapshot }) {
+/** The pressable part of a task row. Orca allows no controls inside a pressable `ListItem`, so stop, arrows and × sit beside it. */
+function TaskTitle({ title, rowKey, children }: { title: string; rowKey: string; children: OrcaNode }) {
+  return (
+    <Box grow minWidth={0}>
+      <List label="Task">
+        <ListItem title={title} current={read(expandedRows).includes(rowKey)} onPress={() => toggleExpanded(rowKey)}>
+          {children}
+        </ListItem>
+      </List>
+    </Box>
+  )
+}
+
+function TaskDetails({ items }: { items: { label: string; value: string | null | undefined; code?: boolean }[] }) {
+  return (
+    <Box background="muted" radius="sm" padding="sm">
+      <KeyValue items={items.flatMap((i) => (i.value ? [{ ...i, value: i.value }] : []))} />
+    </Box>
+  )
+}
+
+function HolderRow({ holder, group, data }: { holder: QueueHolder; group: QueueGroupSnapshot; data: PanelStatePayload }) {
   const rowKey = `holder:${holder.id}`
-  const isOpen = read(expandedRows).includes(rowKey)
   const isConfirming = read(confirmStopKey) === rowKey
   const busy = read(busyAction) !== null
-  const mem = formatMemoryKb(holder.memKb)
   const { summary: cleanCmd, cdDir } = formatCommandSummary(holder.command)
-  const titleCmd = holder.matchedCommand?.trim() || cleanCmd
-  const workspaceLabel = deriveWorkspaceLabel(holder.workspaceName, holder.cwd, cdDir)
+  const title = deriveWorkspaceLabel(holder.workspaceName, holder.cwd, cdDir)
+  const out = holder.output
+  const pct = out?.pct ?? null
+  const failed = out?.failed ?? 0
+  const quietMin = Math.floor((data.status.updatedAt - (out?.ts || holder.acquiredAt || data.status.updatedAt)) / 60_000)
 
   const confirmStop = () => {
     set(confirmStopKey, null)
@@ -391,153 +426,57 @@ function HolderRow({ holder, group }: { holder: QueueHolder; group: QueueGroupSn
     )
   }
 
-  const metricParts: string[] = []
-  if (holder.cpuPct !== null) metricParts.push(`${holder.cpuPct}% CPU`)
-  if (mem) metricParts.push(mem)
-  const passed = holder.output?.passed ?? null
-  const failed = holder.output?.failed ?? 0
-  const showPassFail = passed !== null || failed > 0
+  const host = data.capacity.hosts.find((h) => h.hostId === holder.hostId)
+  const uses = [
+    holder.cpuPct !== null ? `${toCores(holder.cpuPct / 100)}${host ? ` of ${host.cores}` : ''} cores` : null,
+    holder.memKb !== null ? `${toGb(holder.memKb)}${host?.memTotalKb ? ` of ${toGb(host.memTotalKb)}` : ''} GB` : null,
+  ].filter(Boolean)
 
-  const content = (
+  return (
     <Stack gap="xs">
-      {/* Row 1: Clean command + Gate priority + elapsed + details/stop */}
       <Row justify="between" align="center" gap="xs">
-        <Box grow minWidth={0}>
-          <Row gap="xs" align="center">
-            <Box grow minWidth={0}>
-              <Text size="sm" weight="semibold" truncate>
-                {titleCmd}
+        <TaskTitle title={title} rowKey={rowKey}>
+          {holder.state === 'orphan' ? (
+            <Text size="xs" tone="danger">
+              Orphan process
+            </Text>
+          ) : holder.stalled ? (
+            <Text size="xs" tone="warning">
+              {`No output for ${quietMin}m`}
+            </Text>
+          ) : (
+            <Row gap="sm" align="center">
+              <Text size="xs" muted truncate>
+                {`${holder.matchedCommand?.trim() || cleanCmd}${pct !== null ? ` · ${pct}%` : ''}`}
               </Text>
-            </Box>
-            {holder.priority === 'gate' ? <Badge tone="accent">Gate</Badge> : null}
-          </Row>
-        </Box>
+              {failed > 0 ? (
+                <Text size="xs" tone="danger">
+                  {failed} failed
+                </Text>
+              ) : null}
+            </Row>
+          )}
+        </TaskTitle>
         <Box shrink={false}>
           <Row gap="xs" align="center">
             {holder.acquiredAt ? <RelativeTime at={holder.acquiredAt} format="duration" muted /> : null}
             <IconButton
               size="xs"
-              variant={isOpen ? 'outline' : 'ghost'}
-              icon={isOpen ? 'collapse' : 'expand'}
-              label={isOpen ? 'Hide details' : 'Show details'}
-              onPress={() => toggleExpanded(rowKey)}
+              variant="ghost"
+              icon="stop"
+              label={`Stop ${title}`}
+              disabled={busy}
+              onPress={() => set(confirmStopKey, isConfirming ? null : rowKey)}
             />
-            {!holder.stalled ? (
-              <IconButton
-                size="xs"
-                variant="ghost"
-                tone="neutral"
-                icon="stop"
-                label="Stop command"
-                disabled={busy}
-                onPress={() => set(confirmStopKey, isConfirming ? null : rowKey)}
-              />
-            ) : null}
           </Row>
         </Box>
       </Row>
 
-      {/* Row 2: Calm workspace · branch · host identity (no loud pill clutter) */}
-      <Row gap="xs" align="center" wrap>
-        <Text size="xs" weight="medium">
-          {workspaceLabel}
-        </Text>
-        {holder.branch ? (
-          <Text size="xs" muted>
-            {holder.branch}
-          </Text>
-        ) : null}
-        <Text size="xs" muted>
-          · {shortHostName(holder.hostName)}
-        </Text>
-      </Row>
+      {pct !== null && !holder.stalled ? <Progress value={pct} label={`${title} progress`} labelHidden /> : null}
 
-      {/* Row 3: Live diagnostic lastLine inline */}
-      {holder.output?.lastLine ? (
-        <Box
-          background={holder.stalled ? 'card' : 'muted'}
-          border={holder.stalled ? 'warning' : true}
-          radius="sm"
-          paddingX="sm"
-          paddingY="xs"
-        >
-          <Text size="xs" tone={holder.stalled ? 'warning' : 'neutral'} truncate>
-            {holder.output.lastLine}
-          </Text>
-        </Box>
-      ) : null}
-
-      {/* Row 4: Stalled recovery bar OR slim progress bar */}
-      {holder.stalled || holder.state === 'orphan' ? (
-        <Row justify="between" align="center" gap="xs" wrap>
-          <Row gap="xs" align="center">
-            {holder.state === 'orphan' ? (
-              <Badge tone="danger">Orphan process</Badge>
-            ) : (
-              <Badge tone="warning">Stalled · no output</Badge>
-            )}
-          </Row>
-          <Button
-            size="xs"
-            variant="outline"
-            tone="danger"
-            icon="stop"
-            disabled={busy}
-            onPress={() => set(confirmStopKey, isConfirming ? null : rowKey)}
-          >
-            Stop run
-          </Button>
-        </Row>
-      ) : holder.output?.pct !== null && holder.output?.pct !== undefined ? (
-        <Progress
-          value={holder.output.pct}
-          label={
-            holder.output.total
-              ? `${holder.output.done ?? 0}/${holder.output.total} (${holder.output.pct}%)`
-              : `${holder.output.pct}%`
-          }
-          labelHidden
-        />
-      ) : null}
-
-      {/* Row 5: Compact telemetry footer without dangling middots */}
-      {metricParts.length > 0 || showPassFail || holder.output?.pct != null ? (
-        <Row justify="between" align="center" gap="xs" wrap>
-          <Row gap="sm" align="center" wrap>
-            {metricParts.length > 0 ? (
-              <Text size="xs" muted>
-                {metricParts.join(' · ')}
-              </Text>
-            ) : null}
-            {showPassFail ? (
-              <Row gap="xs" align="center">
-                {passed !== null ? (
-                  <Text size="xs" muted>
-                    {passed} pass
-                  </Text>
-                ) : null}
-                {failed > 0 ? (
-                  <Text size="xs" tone="danger" weight="semibold">
-                    {failed} fail
-                  </Text>
-                ) : null}
-              </Row>
-            ) : null}
-          </Row>
-          {holder.output?.pct !== null && holder.output?.pct !== undefined ? (
-            <Text size="xs" muted>
-              {holder.output.total
-                ? `${holder.output.done ?? 0}/${holder.output.total} (${holder.output.pct}%)`
-                : `${holder.output.pct}%`}
-            </Text>
-          ) : null}
-        </Row>
-      ) : null}
-
-      {/* Zero-teleport inline confirmation strip at the bottom of the row */}
       {isConfirming ? (
         <ConfirmStrip
-          prompt="Stop running command?"
+          prompt="Stop this task?"
           confirmLabel="Stop"
           busy={busy}
           onCancel={() => set(confirmStopKey, null)}
@@ -545,105 +484,224 @@ function HolderRow({ holder, group }: { holder: QueueHolder; group: QueueGroupSn
         />
       ) : null}
 
-      {/* Expanded Details Drawer */}
-      {isOpen ? (
-        <Box background="muted" radius="sm" padding="sm">
-          <KeyValue
-            items={[
-              { label: 'Full cmd', value: holder.command ?? '-', code: true },
-              { label: 'Directory', value: cdDir ?? holder.cwd ?? '-', code: true },
-              { label: 'Host ID', value: holder.hostId, code: true },
-              { label: 'Lane', value: `${group.queue} · slot ${holder.slot + 1}` },
-              {
-                label: 'PID · Lines',
-                value: `${holder.pid ?? '-'} · ${holder.output ? holder.output.lines : 0} lines`,
-              },
-            ]}
-          />
-        </Box>
+      {read(expandedRows).includes(rowKey) ? (
+        <TaskDetails
+          items={[
+            { label: 'Progress', value: out?.total ? `${out.done ?? 0} of ${out.total}${failed > 0 ? `, ${failed} failed` : ''}` : null },
+            { label: 'Host', value: shortHostName(holder.hostName) },
+            { label: 'Uses', value: uses.join(', ') },
+            { label: 'Command', value: holder.command, code: true },
+            { label: 'Folder', value: cdDir ?? holder.cwd, code: true },
+            { label: 'Branch', value: holder.branch, code: true },
+            { label: 'Last line', value: out?.lastLine, code: true },
+            { label: 'Lane', value: `${group.queue}, slot ${holder.slot + 1} of ${group.slots}${holder.priority === 'gate' ? ', gate run' : ''}` },
+            { label: 'Process', value: holder.pid === null ? null : String(holder.pid) },
+          ]}
+        />
       ) : null}
     </Stack>
   )
-
-  if (holder.stalled) {
-    return (
-      <Box key={rowKey} background="warning" border="warning" radius="sm" padding="sm">
-        {content}
-      </Box>
-    )
-  }
-
-  return <Box key={rowKey}>{content}</Box>
 }
 
-function WaiterRow({ waiter, totalWaiters }: { waiter: QueueWaiter; totalWaiters: number }) {
+/** A host's own file queue keeps gate runs apart from normal runs, and it cannot reorder the broker's runs. */
+const canPass = (waiter: QueueWaiter, other: QueueWaiter | undefined): boolean =>
+  other !== undefined && other.source === waiter.source && (waiter.source === 'broker' || other.priority === waiter.priority)
+
+function WaiterRow({ waiter, line }: { waiter: QueueWaiter; line: QueueWaiter[] }) {
+  const at = line.indexOf(waiter)
+  const rowKey = `waiter:${waiter.ticket}`
   const busy = read(busyAction) !== null
+  const isConfirming = read(confirmRemoveTicket) === waiter.ticket
   const { summary: cleanCmd, cdDir } = formatCommandSummary(waiter.command)
-  const titleCmd = waiter.matchedCommand?.trim() || cleanCmd
-  const workspaceLabel = deriveWorkspaceLabel(waiter.workspaceName, waiter.cwd, cdDir)
+  const title = deriveWorkspaceLabel(waiter.workspaceName, waiter.cwd, cdDir)
   const move = (where: MoveDirection) => () =>
     void runAction(`move:${waiter.ticket}:${where}`, () =>
       plugin.request('queue.move', { ticket: waiter.ticket, where, source: waiter.source }),
     )
-
-  const meta = [workspaceLabel, waiter.branch, shortHostName(waiter.hostName)].filter(Boolean).join(' · ')
+  // An arrow with nothing to pass leaves its space, so the other controls stay in line.
+  const arrow = (where: 'up' | 'down', possible: boolean) =>
+    possible ? (
+      <Button size="xs" variant="ghost" tooltip={`Move ${where}`} disabled={busy} onPress={move(where)}>
+        {where === 'up' ? '↑' : '↓'}
+      </Button>
+    ) : (
+      <Box width={24} />
+    )
 
   return (
-    <Stack key={`waiter:${waiter.ticket}`} gap="none">
+    <Stack gap="xs">
       <Row justify="between" align="center" gap="xs">
-        <Box grow minWidth={0}>
-          <Row gap="xs" align="center">
-            <Text size="xs" muted>
-              #{waiter.rank + 1}
-            </Text>
-            <Box grow minWidth={0}>
-              <Text size="xs" weight="semibold" truncate>
-                {titleCmd}
-              </Text>
-            </Box>
-            {waiter.priority === 'gate' ? <Badge tone="accent">Gate</Badge> : null}
-          </Row>
+        <Box width={12} shrink={false}>
+          <Text size="xs" muted>
+            {waiter.rank + 1}
+          </Text>
         </Box>
-        <Box shrink={false}>
+        <TaskTitle title={title} rowKey={rowKey}>
           <Row gap="xs" align="center">
-            <RelativeTime at={waiter.enqueuedAt} format="duration" muted />
-            {totalWaiters > 1 ? (
-              <Toolbar label="Reorder queued command" gap="none">
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  tooltip="Move to front"
-                  disabled={busy || waiter.rank === 0}
-                  onPress={move('top')}
-                >
-                  Top
-                </Button>
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  tooltip="Move up"
-                  disabled={busy || waiter.rank === 0}
-                  onPress={move('up')}
-                >
-                  ↑
-                </Button>
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  tooltip="Move down"
-                  disabled={busy || waiter.rank >= totalWaiters - 1}
-                  onPress={move('down')}
-                >
-                  ↓
-                </Button>
+            {waiter.prioritized ? (
+              <Text size="xs" weight="medium">
+                Priority
+              </Text>
+            ) : null}
+            <Text size="xs" muted truncate>
+              {waiter.matchedCommand?.trim() || cleanCmd}
+            </Text>
+          </Row>
+        </TaskTitle>
+        <Box shrink={false}>
+          <Row gap="none" align="center">
+            {line.length > 1 ? (
+              <Toolbar label={`Reorder ${title}`} gap="none">
+                {arrow('up', canPass(waiter, line[at - 1]))}
+                {arrow('down', canPass(waiter, line[at + 1]))}
               </Toolbar>
             ) : null}
+            <IconButton
+              size="xs"
+              variant="ghost"
+              icon="close"
+              label={`Remove ${title} from the queue`}
+              disabled={busy}
+              onPress={() => set(confirmRemoveTicket, isConfirming ? null : waiter.ticket)}
+            />
           </Row>
         </Box>
       </Row>
-      <Text size="xs" muted truncate>
-        {meta}
-      </Text>
+
+      {isConfirming ? (
+        <ConfirmStrip
+          prompt="Remove from the queue?"
+          confirmLabel="Remove"
+          busy={busy}
+          onCancel={() => set(confirmRemoveTicket, null)}
+          onConfirm={() => {
+            set(confirmRemoveTicket, null)
+            void runAction(`cancel:${waiter.ticket}`, () =>
+              plugin.request('queue.cancel', { ticket: waiter.ticket, source: waiter.source }),
+            )
+          }}
+        />
+      ) : null}
+
+      {read(expandedRows).includes(rowKey) ? (
+        <TaskDetails
+          items={[
+            { label: 'Waits for', value: plural(Math.floor(waiter.waitedMs / 60_000), 'minute') },
+            { label: 'Host', value: shortHostName(waiter.hostName) },
+            { label: 'Command', value: waiter.command, code: true },
+            { label: 'Folder', value: cdDir ?? waiter.cwd, code: true },
+            { label: 'Branch', value: waiter.branch, code: true },
+            { label: 'Lane', value: `${waiter.queue}${waiter.priority === 'gate' ? ', gate run' : ''}` },
+          ]}
+        />
+      ) : null}
+    </Stack>
+  )
+}
+
+function Stat({ label, value, note, pct, tone }: { label: string; value: string; note: string; pct: number; tone?: Tone }) {
+  return (
+    <Box grow minWidth={66} gap="xs">
+      <Stack gap="none">
+        <Text size="xs" muted weight="medium">
+          {label}
+        </Text>
+        <Text size="sm" weight="semibold" tone={tone ?? 'neutral'}>
+          {value}
+        </Text>
+        <Text size="xs" muted truncate>
+          {note}
+        </Text>
+      </Stack>
+      <Progress value={pct} label={`${label} in use`} labelHidden />
+    </Box>
+  )
+}
+
+function HostStats({ host }: { host: HostCapacity }) {
+  return (
+    <>
+      <Stat label="CPU" value={`${toCores(host.coresUsed)} of ${host.cores}`} note="cores" pct={host.cpuPct} />
+      {host.memUsedKb !== null && host.memTotalKb !== null ? (
+        <Stat
+          label="Memory"
+          value={`${toGb(host.memUsedKb)} of ${toGb(host.memTotalKb)}`}
+          note="GB"
+          pct={host.memPct ?? 0}
+          tone={host.lowMemory ? 'warning' : 'neutral'}
+        />
+      ) : null}
+      {host.swapUsedKb !== null && host.swapTotalKb !== null ? (
+        <Stat label="Swap" value={`${toGb(host.swapUsedKb)} of ${toGb(host.swapTotalKb)}`} note="GB" pct={host.swapPct ?? 0} />
+      ) : null}
+    </>
+  )
+}
+
+/** Slots, then the fullest host's CPU, memory and swap, each as used of total. */
+function CapacityStrip({ data }: { data: PanelStatePayload }) {
+  const { slotsBusy, slotsTotal, waiting, minFreeMb, hosts } = data.capacity
+  const [top, ...others] = hosts
+  const compared = hosts.filter((h) => h.staleSince === null).length
+  const open = read(allHostsOpen)
+
+  return (
+    <Stack gap="sm">
+      <Box border radius="md" background="card" padding="sm" gap="xs">
+        <Box direction="row" wrap gap="sm">
+          <Stat
+            label="Slots"
+            value={`${slotsBusy} of ${slotsTotal}`}
+            note={waiting > 0 ? `${waiting} waiting` : 'none waiting'}
+            pct={slotsTotal > 0 ? Math.round((slotsBusy / slotsTotal) * 100) : 0}
+            tone={slotsBusy > 0 && slotsBusy >= slotsTotal ? 'accent' : 'neutral'}
+          />
+          {top ? <HostStats host={top} /> : null}
+        </Box>
+        {top ? (
+          <Row justify="between" align="center" gap="xs">
+            <Box grow minWidth={0}>
+              {top.lowMemory ? (
+                <Text size="xs" tone="warning" truncate>
+                  {shortHostName(top.hostName)} needs {toGb(minFreeMb * 1024)} GB free
+                </Text>
+              ) : (
+                <Text size="xs" muted truncate>
+                  {`${shortHostName(top.hostName)}${compared > 1 ? `, fullest of ${compared}` : ''}`}
+                </Text>
+              )}
+            </Box>
+            {others.length > 0 ? (
+              <Button size="xs" variant="ghost" onPress={() => set(allHostsOpen, !open)}>
+                {open ? 'Hide' : 'All hosts'}
+              </Button>
+            ) : null}
+          </Row>
+        ) : null}
+      </Box>
+
+      {open && others.length > 0 ? (
+        <Box border radius="md" background="card" padding="sm" gap="sm">
+          {others.map((h, idx) => (
+            <Stack key={h.hostId} gap="xs">
+              {idx > 0 ? <Separator /> : null}
+              <Row justify="between" align="center" gap="xs">
+                <Text size="xs" weight="medium" truncate>
+                  {shortHostName(h.hostName)}
+                </Text>
+                {h.staleSince !== null ? (
+                  <Text size="xs" muted>
+                    Read <RelativeTime at={h.staleSince} format="short" muted />
+                  </Text>
+                ) : null}
+              </Row>
+              <Box direction="row" wrap gap="sm">
+                <HostStats host={h} />
+              </Box>
+            </Stack>
+          ))}
+        </Box>
+      ) : null}
     </Stack>
   )
 }
@@ -651,20 +709,9 @@ function WaiterRow({ waiter, totalWaiters }: { waiter: QueueWaiter; totalWaiters
 function QueueTab({ data }: { data: PanelStatePayload }) {
   const { status, config } = data
   const busy = read(busyAction) !== null
-  const freeRam = formatMemoryKb(status.machine.memAvailKb)
-  const hostCpuPct = status.machine.cpuPct ?? null
-  const highCpu = hostCpuPct !== null ? hostCpuPct >= 85 : status.machine.load1 > status.machine.cores * 1.5
-  const lowRam =
-    status.machine.memAvailKb !== null &&
-    config.minFreeMb > 0 &&
-    status.machine.memAvailKb < config.minFreeMb * 1024
-
   const activeGroups = status.queues.filter((q) => q.holders.length + q.waiters.length > 0)
-  const totalBusy = status.queues.reduce((sum, q) => sum + q.holders.length, 0)
-  const totalWaiting = status.queues.reduce((sum, q) => sum + q.waiters.length, 0)
-  const totalConfiguredSlots = config.lanes.reduce((sum, l) => sum + l.slots, 0)
 
-  const { configuredSsh, availableSsh, erroredHosts, fleetOnline, fleetTotal } = computeFleetSummary(data)
+  const { configuredSsh, availableSsh, erroredHosts } = computeFleetSummary(data)
   const hasAnyHook = hasAnyInstalledHook(data)
   const showSshStep = configuredSsh.length === 0 && availableSsh.length > 0 && !read(dismissedHostNudge)
 
@@ -682,16 +729,16 @@ function QueueTab({ data }: { data: PanelStatePayload }) {
     <Stack gap="sm">
       <SharedNotice data={data} />
 
-      {/* Actionable host degradation callout with direct recovery CTA */}
       {showHostAlert && firstHostError ? (
-        <Callout tone="danger" title="Host connection degraded" icon="error">
+        <Callout tone="danger" title={`${firstHostError.host.name} is offline`} icon="error">
           <Stack gap="xs">
-            <Text size="xs">
-              {firstHostError.host.name}: {firstHostError.error}
+            <Text size="xs">Its runs do not join this queue until it reconnects.</Text>
+            <Text size="xs" muted>
+              {firstHostError.error}
             </Text>
             <Row gap="xs" align="center">
               <Button size="xs" variant="outline" onPress={() => set(activeTab, 'hosts')}>
-                View host →
+                View host
               </Button>
               <Button size="xs" variant="ghost" onPress={() => set(dismissedHostAlertKey, hostAlertKey)}>
                 Dismiss
@@ -701,108 +748,35 @@ function QueueTab({ data }: { data: PanelStatePayload }) {
         </Callout>
       ) : null}
 
-      {/* Unified single-row calm telemetry strip (monochrome when healthy) */}
-      <Box border radius="md" background="card" padding="sm">
-        <Grid columns={3} gap="xs">
-          <Stack gap="none">
-            <Text size="xs" muted weight="medium">
-              SLOTS
-            </Text>
-            <Text size="md" weight="semibold" tone={totalBusy > 0 ? 'accent' : 'neutral'}>
-              {totalBusy} / {totalConfiguredSlots}
-            </Text>
-            <Text size="xs" muted truncate>
-              {totalWaiting > 0 ? `${totalWaiting} waiting` : totalBusy > 0 ? 'Active' : 'All clear'}
-            </Text>
-          </Stack>
+      <CapacityStrip data={data} />
 
-          <Box
-            background={highCpu || lowRam ? 'warning' : 'none'}
-            radius="sm"
-            paddingX={highCpu || lowRam ? 'xs' : 'none'}
-            gap="none"
-          >
-            <Text size="xs" muted weight="medium">
-              CPU
-            </Text>
-            <Text size="md" weight="semibold" tone={highCpu ? 'warning' : 'neutral'}>
-              {hostCpuPct !== null ? `${hostCpuPct}%` : `${status.machine.load1.toFixed(1)} load`}
-            </Text>
-            <Text size="xs" muted={!lowRam} tone={lowRam ? 'warning' : 'neutral'} truncate>
-              {freeRam ? `${freeRam} free` : `${status.machine.cores} cores`}
-            </Text>
-          </Box>
-
-          <Stack gap="none">
-            <Text size="xs" muted weight="medium">
-              HOSTS
-            </Text>
-            <Text size="md" weight="semibold" tone={fleetOnline < fleetTotal ? 'danger' : 'neutral'}>
-              {fleetOnline} / {fleetTotal}
-            </Text>
-            <Text size="xs" muted={fleetOnline >= fleetTotal} tone={fleetOnline < fleetTotal ? 'danger' : 'neutral'} truncate>
-              {fleetOnline < fleetTotal
-                ? `${fleetTotal - fleetOnline} offline`
-                : configuredSsh.length > 0
-                  ? `${configuredSsh.length} SSH ready`
-                  : 'Local only'}
-            </Text>
-          </Stack>
-        </Grid>
-      </Box>
-
-      {/* Primary Hero: Active lanes OR Honest onboarding + Lanes ready */}
       {activeGroups.length > 0 ? (
         <Stack gap="sm">
-          {activeGroups.map((group) => {
+          {activeGroups.map((group, laneIdx) => {
             const sub = bucketSubtitle(group)
             return (
-              <Box key={group.bucket} border radius="md" padding="sm" background="card" gap="sm">
+              <Stack key={group.bucket} gap="sm">
+                {laneIdx > 0 ? <Separator /> : null}
                 <Row justify="between" align="center" gap="xs">
-                  <Row gap="xs" align="center">
-                    <Text size="sm" weight="semibold">
-                      {group.queue}
-                    </Text>
-                    {sub ? (
-                      <Text size="xs" muted>
-                        · {sub}
-                      </Text>
-                    ) : null}
-                  </Row>
-                  <Row gap="xs" align="center">
-                    <Text size="xs" muted>
-                      {group.holders.length} / {group.slots} active
-                    </Text>
-                    {group.waiters.length > 0 ? <Badge tone="neutral">+{group.waiters.length}</Badge> : null}
-                  </Row>
+                  <Text size="xs" muted weight="medium">
+                    {`${group.queue}${sub ? ` · ${sub}` : ''}`}
+                  </Text>
+                  <Text size="xs" muted>
+                    {group.holders.length} of {group.slots} busy
+                  </Text>
                 </Row>
-
-                <Stack gap="sm">
-                  {group.holders.map((h, idx) => (
-                    <Stack key={h.id} gap="sm">
-                      {idx > 0 ? <Separator /> : null}
-                      <HolderRow holder={h} group={group} />
-                    </Stack>
-                  ))}
-                </Stack>
-
+                {group.holders.map((h) => (
+                  <HolderRow key={h.id} holder={h} group={group} data={data} />
+                ))}
                 {group.waiters.length > 0 ? (
-                  <Stack gap="xs">
-                    <Separator />
-                    <Text size="xs" muted weight="medium">
-                      Up next ({group.waiters.length})
-                    </Text>
-                    <Stack gap="xs">
-                      {group.waiters.map((w, idx) => (
-                        <Stack key={w.ticket} gap="xs">
-                          {idx > 0 ? <Separator /> : null}
-                          <WaiterRow waiter={w} totalWaiters={group.waiters.length} />
-                        </Stack>
-                      ))}
-                    </Stack>
-                  </Stack>
+                  <Text size="xs" muted>
+                    Up next
+                  </Text>
                 ) : null}
-              </Box>
+                {group.waiters.map((w) => (
+                  <WaiterRow key={w.ticket} waiter={w} line={group.waiters} />
+                ))}
+              </Stack>
             )
           })}
         </Stack>
@@ -903,63 +877,111 @@ function QueueTab({ data }: { data: PanelStatePayload }) {
             </Box>
           ) : null}
 
-          {/* Lanes ready overview */}
-          <Box border radius="md" padding="sm" background="card" gap="sm">
-            <Row justify="between" align="center" gap="xs">
-              <Text size="sm" weight="semibold">
-                Lanes ready
-              </Text>
-              <Button size="xs" variant="ghost" onPress={() => set(activeTab, 'lanes')}>
-                Configure →
-              </Button>
-            </Row>
-
-            <Stack gap="xs">
-              {config.lanes.map((lane, idx) => {
-                const ruleHint = lane.builtin
-                  ? lane.commands.length > 0
-                    ? `built-in + ${lane.commands.length} custom`
-                    : 'built-in'
-                  : lane.commands.length > 0
-                    ? lane.commands.slice(0, 2).join(', ')
-                    : 'no commands mapped'
-                return (
-                  <Stack key={lane.id} gap="xs">
-                    {idx > 0 ? <Separator /> : null}
-                    <Row justify="between" align="center" gap="xs">
-                      <Box grow minWidth={0}>
-                        <Row gap="xs" align="center">
-                          <Text size="xs" weight="semibold">
-                            {lane.id}
-                          </Text>
-                          <Text size="xs" muted truncate>
-                            {ruleHint}
-                          </Text>
-                        </Row>
-                      </Box>
-                      <Box shrink={false}>
-                        <Text size="xs" muted>
-                          0 / {lane.slots} {lane.slots === 1 ? 'slot' : 'slots'}
-                        </Text>
-                      </Box>
-                    </Row>
-                  </Stack>
-                )
-              })}
-            </Stack>
-
-            {hasAnyHook ? (
-              <Stack gap="xs">
-                <Separator />
-                <Text size="xs" muted>
-                  Heavy commands queue automatically across{' '}
-                  {fleetOnline === 1 ? 'this machine' : `${fleetOnline} connected hosts`}.
-                </Text>
-              </Stack>
-            ) : null}
+          <Box border radius="md" padding="sm" background="card" gap="none">
+            <Text size="sm" weight="semibold">
+              Nothing is running
+            </Text>
+            <Text size="xs" muted>
+              {`${config.lanes.map((l, i) => `${l.id} has ${i === 0 ? plural(l.slots, 'slot') : l.slots}`).join(', ')}.`}
+            </Text>
           </Box>
         </Stack>
       )}
+    </Stack>
+  )
+}
+
+function PriorityTab({ data }: { data: PanelStatePayload }) {
+  const busy = read(busyAction) !== null
+  const search = read(workspaceSearch)
+  const holders = data.status.queues.flatMap((q) => q.holders)
+  const waiters = data.status.queues.flatMap((q) => q.waiters)
+  const prioritized = data.config.priorityWorkspaces
+  const known = new Map(data.workspaces.map((w) => [w.id, w]))
+
+  const rows = [
+    ...prioritized.map((p) => ({ id: p.id, name: known.get(p.id)?.name ?? p.name, on: true })),
+    ...data.workspaces.filter((w) => !prioritized.some((p) => p.id === w.id)).map((w) => ({ id: w.id, name: w.name, on: false })),
+  ].map((row) => {
+    const active = holders.filter((h) => h.workspaceId === row.id).length
+    const waiting = waiters.filter((w) => w.workspaceId === row.id).length
+    const runs = [active > 0 ? `${plural(active, 'run')} active` : null, waiting > 0 ? `${plural(waiting, 'run')} waiting` : null]
+    return {
+      ...row,
+      load: active + waiting,
+      note: known.has(row.id)
+        ? [known.get(row.id)?.project, runs.filter(Boolean).join(', ') || 'no runs'].filter(Boolean).join(' · ')
+        : 'Not in Orca now',
+    }
+  })
+  const needle = search.trim().toLowerCase()
+  const shown = rows
+    .filter((row) => `${row.name} ${row.note}`.toLowerCase().includes(needle))
+    // Prioritized rows keep the order in which they were added, so a row does not jump while its runs change.
+    .sort((a, b) => Number(b.on) - Number(a.on) || (a.on ? 0 : b.load - a.load || a.name.localeCompare(b.name)))
+
+  const setPriority = (workspaceId: string, on: boolean) => () =>
+    void runAction(`priority:${workspaceId}`, () => plugin.request('priority.set', { workspaceId, prioritized: on }))
+
+  return (
+    <Stack gap="sm">
+      <SharedNotice data={data} />
+      <Box border radius="md" padding="sm" background="card" gap="sm">
+        <Stack gap="none">
+          <Text size="sm" weight="semibold">
+            Workspaces
+          </Text>
+          <Text size="xs" muted>
+            A new task from a prioritized workspace joins above the other tasks, and below prioritized tasks that already wait.
+          </Text>
+        </Stack>
+        <Input
+          label="Find a workspace"
+          labelHidden
+          placeholder="Find a workspace"
+          value={search}
+          onChange={(v) => set(workspaceSearch, v)}
+        />
+        {shown.length === 0 ? (
+          <Text size="xs" muted>
+            {rows.length === 0 ? 'Orca lists no workspaces.' : 'No workspace matches.'}
+          </Text>
+        ) : null}
+        {shown.map((row, idx) => (
+          <Stack key={row.id} gap="sm">
+            {idx > 0 ? <Separator /> : null}
+            <Row justify="between" align="center" gap="sm">
+              <Box grow minWidth={0}>
+                <Text size="sm" weight="medium" truncate>
+                  {row.name}
+                </Text>
+                <Text size="xs" muted truncate>
+                  {row.note}
+                </Text>
+              </Box>
+              <Box shrink={false}>
+                {row.on ? (
+                  <Row gap="xs" align="center">
+                    <Badge tone="neutral">Priority</Badge>
+                    <IconButton
+                      size="xs"
+                      variant="ghost"
+                      icon="close"
+                      label={`Remove priority from ${row.name}`}
+                      disabled={busy}
+                      onPress={setPriority(row.id, false)}
+                    />
+                  </Row>
+                ) : (
+                  <Button size="xs" variant="outline" icon="add" disabled={busy} onPress={setPriority(row.id, true)}>
+                    Prioritize
+                  </Button>
+                )}
+              </Box>
+            </Row>
+          </Stack>
+        ))}
+      </Box>
     </Stack>
   )
 }
@@ -993,7 +1015,7 @@ const BUILTIN_LANE_PREFIXES: Record<'tests' | 'e2e', { prefixes: readonly string
   },
 }
 
-function LanesTab({ data }: { data: PanelStatePayload }) {
+function LanesSection({ data }: { data: PanelStatePayload }) {
   const busy = read(busyAction) !== null
   const cmdDrafts = read(laneCmdDrafts)
   const openAddLane = read(openPrefixInputLane)
@@ -1064,8 +1086,6 @@ function LanesTab({ data }: { data: PanelStatePayload }) {
 
   return (
     <Stack gap="sm">
-      <SharedNotice data={data} />
-
       {/* Single unified Queue lanes card with hairline-divided rows */}
       <Box border radius="md" padding="sm" background="card" gap="sm">
         <Row justify="between" align="center" gap="xs">
@@ -2196,6 +2216,13 @@ function SettingsTab({ data }: { data: PanelStatePayload }) {
         </Stack>
       </Box>
 
+      <Collapsible
+        title="Lanes"
+        description={config.lanes.map((l, i) => `${l.id} ${i === 0 ? plural(l.slots, 'slot') : l.slots}`).join(', ')}
+      >
+        <LanesSection data={data} />
+      </Collapsible>
+
       {/* Queue scope card (moved from Queue tab since it changes infrequently) */}
       <Box border radius="md" paddingX="sm" paddingY="md" background="card" gap="sm">
         <Stack gap="none">
@@ -2442,10 +2469,12 @@ export default function Panel() {
 
   const totalBusy = data.status.queues.reduce((sum, q) => sum + q.holders.length, 0)
   const totalWaiting = data.status.queues.reduce((sum, q) => sum + q.waiters.length, 0)
-  const stalled = data.status.queues.some((q) => q.holders.some((h) => h.stalled))
+  const stalled = data.status.queues.reduce((sum, q) => sum + q.holders.filter((h) => h.stalled).length, 0)
   const hasAnyHook = hasAnyInstalledHook(data)
   const { fleetOnline, fleetTotal } = computeFleetSummary(data)
 
+  // Panels saved by 0.2 and older can still hold the Lanes tab, which is now in Settings.
+  const tab = read(activeTab) === 'lanes' ? 'settings' : read(activeTab)
   const hostsTabLabel = fleetOnline < fleetTotal ? `Hosts (${fleetOnline}/${fleetTotal})` : 'Hosts'
 
   return (
@@ -2454,8 +2483,8 @@ export default function Panel() {
       <Row justify="between" align="center" gap="xs">
         <Row gap="xs" align="center">
           <Heading level={2}>Command Queue</Heading>
-          {stalled ? (
-            <Badge tone="warning">Stalled</Badge>
+          {stalled > 0 ? (
+            <Badge tone="warning">{stalled} stalled</Badge>
           ) : totalBusy > 0 ? (
             <Badge tone="accent">
               {totalBusy} active{totalWaiting > 0 ? ` · ${totalWaiting} queued` : ''}
@@ -2477,12 +2506,12 @@ export default function Panel() {
       </Row>
 
       {/* Compact text-only tabs so all 4 fit cleanly at narrow (~320px) sidebar widths */}
-      <Tabs label="Command Queue sections" value={read(activeTab)} onChange={(v) => set(activeTab, v)}>
+      <Tabs label="Command Queue sections" value={tab} onChange={(v) => set(activeTab, v)}>
         <Tab value="queue" label={totalBusy + totalWaiting > 0 ? `Queue (${totalBusy + totalWaiting})` : 'Queue'}>
           <QueueTab data={data} />
         </Tab>
-        <Tab value="lanes" label="Lanes">
-          <LanesTab data={data} />
+        <Tab value="priority" label="Priority">
+          <PriorityTab data={data} />
         </Tab>
         <Tab value="hosts" label={hostsTabLabel}>
           <HostsTab data={data} />

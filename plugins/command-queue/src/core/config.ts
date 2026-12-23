@@ -48,6 +48,7 @@ export const DEFAULT_CONFIG: QueueConfig = {
   brokerBind: '127.0.0.1',
   brokerPort: 0,
   sshHosts: [],
+  priorityWorkspaces: [],
 }
 
 export function writeJsonAtomic(file: string, value: unknown, mode?: number): boolean {
@@ -196,6 +197,16 @@ function normalizeSshHost(raw: unknown): SshHostConfig | null {
   }
 }
 
+function normalizePriorityWorkspaces(raw: unknown): QueueConfig['priorityWorkspaces'] {
+  const byId = new Map<string, { id: string; name: string }>()
+  for (const item of Array.isArray(raw) ? raw : []) {
+    const id = typeof item?.id === 'string' ? item.id.trim() : ''
+    if (!id || byId.has(id)) continue
+    byId.set(id, { id, name: (typeof item.name === 'string' && item.name.trim()) || id })
+  }
+  return [...byId.values()]
+}
+
 export function normalizeConfig(raw: unknown): QueueConfig {
   const obj = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {}
   const hostScope: HostScope =
@@ -265,6 +276,7 @@ export function normalizeConfig(raw: unknown): QueueConfig {
     brokerBind,
     brokerPort: nonNegativeInt(obj.brokerPort, DEFAULT_CONFIG.brokerPort, 65535),
     sshHosts,
+    priorityWorkspaces: normalizePriorityWorkspaces(obj.priorityWorkspaces),
     ...(ignoredSshHostIds.length > 0 ? { ignoredSshHostIds } : {}),
   }
 }

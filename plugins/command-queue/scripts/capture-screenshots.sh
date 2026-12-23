@@ -27,7 +27,7 @@ shoot() {
 
 shoot queue dark 1E1E22
 shoot queue-light light F4F4F5
-shoot lanes dark 1E1E22
+shoot priority dark 1E1E22
 shoot hosts dark 1E1E22
 shoot settings dark 1E1E22
 

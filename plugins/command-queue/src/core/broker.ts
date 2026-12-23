@@ -24,7 +24,7 @@ import {
   resolveSlots,
   writeJsonAtomic,
 } from './config.ts'
-import { orderTickets, sameCommand, snapshotLocalQueues } from './local-queue.ts'
+import { sameCommand, snapshotLocalQueues } from './local-queue.ts'
 import { isStalled } from './output.ts'
 import { validQueueName } from './paths.ts'
 import { memoryAdmits, readMachineMetrics } from './system.ts'
@@ -53,7 +53,7 @@ export type BrokerOptions = {
     hostId: string,
     cwd: string | null,
     opts?: { workspaceId?: string | null; command?: string | null },
-  ) => { workspaceName: string | null; branch: string | null }
+  ) => { workspaceId?: string | null; workspaceName: string | null; branch: string | null }
   getExternalHosts?: () => HostSnapshot[]
   onChange?: () => void
   /** Lease TTL for holders without a heartbeat (default 15_000 ms). */
@@ -73,7 +73,8 @@ type BrokerWaiter = {
   platform: string
   queue: string
   priority: Priority
-  createdAt: number
+  /** Set once, when the task joins, so a later change of priority moves nothing. */
+  prioritized: boolean
   enqueuedAt: number
   pid: number | null
   cwd: string
@@ -131,6 +132,7 @@ export type QueueBroker = {
     expectedCommand?: string | null
   }): { ok: boolean; reason?: string; note?: string }
   moveWaiter(ticket: string, where: MoveDirection): { ok: boolean; reason?: string; note?: string }
+  cancelWaiter(ticket: string): { ok: boolean; reason?: string }
   decide(input: {
     command: string
     background?: boolean
@@ -187,6 +189,9 @@ function tokenMatches(actual: string, expected: string): boolean {
   return a.length === b.length && timingSafeEqual(a, b)
 }
 
+/** Join order: prioritized workspaces first, and gate runs first inside each of the two groups. */
+const joinTier = (w: BrokerWaiter) => (w.prioritized ? 0 : 2) + (w.priority === 'gate' ? 0 : 1)
+
 const DEFAULT_BROKER_PORT = 47830
 
 function resolvePersistedToken(brokerFile?: string): string | null {
@@ -203,7 +208,8 @@ export function createQueueBroker(options: BrokerOptions): QueueBroker {
   const holderTtlMs = options.holderTtlMs ?? 15_000
   const waiterTtlMs = options.waiterTtlMs ?? 10_000
 
-  const waiters = new Map<string, BrokerWaiter>()
+  /** The array order is the line: a task gets its place when it joins, and then only a move changes it. */
+  let waiters: BrokerWaiter[] = []
   const holders = new Map<string, BrokerHolder>()
   const hosts = new Map<string, HostRecord>()
 
@@ -233,11 +239,6 @@ export function createQueueBroker(options: BrokerOptions): QueueBroker {
     return resolveHostPool(cfg, hostId, knownName)
   }
 
-  const bucketKey = (hostId: string, queue: string, hostName?: string) => {
-    const pool = poolFor(hostId, hostName)
-    return `${pool.poolId}:${queue}`
-  }
-
   const reapExpired = (now = Date.now()): boolean => {
     let changed = false
     for (const [id, h] of holders) {
@@ -246,12 +247,9 @@ export function createQueueBroker(options: BrokerOptions): QueueBroker {
         changed = true
       }
     }
-    for (const [id, w] of waiters) {
-      if (now - w.lastSeenAt > waiterTtlMs) {
-        waiters.delete(id)
-        changed = true
-      }
-    }
+    const live = waiters.filter((w) => now - w.lastSeenAt <= waiterTtlMs)
+    if (live.length !== waiters.length) changed = true
+    waiters = live
     return changed
   }
 
@@ -276,16 +274,27 @@ export function createQueueBroker(options: BrokerOptions): QueueBroker {
     return list
   }
 
-  /** Waiters currently lined up for `queue` within the same pool as `hostId`, ordered by priority + createdAt + pid. */
+  const findWaiter = (ticket: string) => waiters.find((w) => w.ticket === ticket)
+  const dropWaiter = (ticket: string): boolean => {
+    const before = waiters.length
+    waiters = waiters.filter((w) => w.ticket !== ticket)
+    return waiters.length < before
+  }
+
+  /** Waiters currently lined up for `queue` within the same pool as `hostId`, in line order. */
   const orderedWaitersFor = (queue: string, hostId: string): BrokerWaiter[] => {
     const targetPool = poolFor(hostId).poolId
-    const list: BrokerWaiter[] = []
-    for (const w of waiters.values()) {
-      if (w.queue !== queue) continue
-      if (poolFor(w.hostId, w.hostName).poolId !== targetPool) continue
-      list.push(w)
-    }
-    return orderTickets(list.map((w) => ({ ...w, pid: w.pid ?? 0 }))).map((x) => waiters.get(x.ticket)!)
+    return waiters.filter(
+      (w) => w.queue === queue && !w.cancelled && poolFor(w.hostId, w.hostName).poolId === targetPool,
+    )
+  }
+
+  /** Puts a new waiter behind the last one of its own tier or a better one, and ahead of the rest of its line. */
+  const joinLine = (w: BrokerWaiter) => {
+    const line = orderedWaitersFor(w.queue, w.hostId)
+    const last = line.filter((other) => joinTier(other) <= joinTier(w)).at(-1)
+    const at = last ? waiters.indexOf(last) + 1 : line[0] ? waiters.indexOf(line[0]) : waiters.length
+    waiters.splice(at, 0, w)
   }
 
   const findDuplicate = (
@@ -339,7 +348,7 @@ export function createQueueBroker(options: BrokerOptions): QueueBroker {
     const chosen = myUsable.find((s) => remaining.includes(s))
     if (chosen === undefined) return null
 
-    waiters.delete(w.ticket)
+    dropWaiter(w.ticket)
     const holder: BrokerHolder = {
       id: `lease-${now}-${++seq}`,
       hostId: w.hostId,
@@ -423,6 +432,7 @@ export function createQueueBroker(options: BrokerOptions): QueueBroker {
         slot: h.slot,
         pid: h.pid,
         cwd: h.cwd,
+        workspaceId: ws.workspaceId ?? null,
         workspaceName: ws.workspaceName,
         branch: ws.branch,
         command: h.command,
@@ -439,39 +449,31 @@ export function createQueueBroker(options: BrokerOptions): QueueBroker {
       })
     }
 
-    // Add ordered waiters per bucket
-    const waiterBuckets = new Map<string, BrokerWaiter[]>()
-    for (const w of waiters.values()) {
-      const key = bucketKey(w.hostId, w.queue, w.hostName)
-      const list = waiterBuckets.get(key) ?? []
-      list.push(w)
-      waiterBuckets.set(key, list)
-    }
-    for (const list of waiterBuckets.values()) {
-      const sorted = orderTickets(list.map((w) => ({ ...w, pid: w.pid ?? 0 }))).map((x) => waiters.get(x.ticket)!)
-      sorted.forEach((w, rank) => {
-        const g = ensureGroup(w.queue, w.hostId, w.hostName)
-        const ws = options.resolveWorkspace?.(w.hostId, w.cwd, { workspaceId: w.workspaceId, command: w.command }) ?? {
-          workspaceName: null,
-          branch: null,
-        }
-        g.waiters.push({
-          ticket: w.ticket,
-          hostId: w.hostId,
-          hostName: w.hostName,
-          queue: w.queue,
-          pid: w.pid,
-          cwd: w.cwd,
-          workspaceName: ws.workspaceName,
-          branch: ws.branch,
-          command: w.command,
-          matchedCommand: extractMatchingCommand(w.command, configRules, w.queue),
-          priority: w.priority,
-          rank,
-          enqueuedAt: w.enqueuedAt,
-          waitedMs: Math.max(0, now - w.enqueuedAt),
-          source: 'broker',
-        })
+    for (const w of waiters) {
+      if (w.cancelled) continue
+      const g = ensureGroup(w.queue, w.hostId, w.hostName)
+      const ws = options.resolveWorkspace?.(w.hostId, w.cwd, { workspaceId: w.workspaceId, command: w.command }) ?? {
+        workspaceName: null,
+        branch: null,
+      }
+      g.waiters.push({
+        ticket: w.ticket,
+        hostId: w.hostId,
+        hostName: w.hostName,
+        queue: w.queue,
+        pid: w.pid,
+        cwd: w.cwd,
+        workspaceId: ws.workspaceId ?? null,
+        workspaceName: ws.workspaceName,
+        branch: ws.branch,
+        command: w.command,
+        matchedCommand: extractMatchingCommand(w.command, configRules, w.queue),
+        priority: w.priority,
+        prioritized: w.prioritized,
+        rank: g.waiters.length,
+        enqueuedAt: w.enqueuedAt,
+        waitedMs: Math.max(0, now - w.enqueuedAt),
+        source: 'broker',
       })
     }
 
@@ -485,6 +487,7 @@ export function createQueueBroker(options: BrokerOptions): QueueBroker {
           const ws = options.resolveWorkspace?.('local', h.cwd) ?? { workspaceName: null, branch: null }
           g.holders.push({
             ...h,
+            workspaceId: ws.workspaceId ?? null,
             workspaceName: ws.workspaceName,
             branch: ws.branch,
             matchedCommand: extractMatchingCommand(h.command, configRules, lg.queue),
@@ -497,6 +500,7 @@ export function createQueueBroker(options: BrokerOptions): QueueBroker {
           const ws = options.resolveWorkspace?.('local', w.cwd) ?? { workspaceName: null, branch: null }
           g.waiters.push({
             ...w,
+            workspaceId: ws.workspaceId ?? null,
             workspaceName: ws.workspaceName,
             branch: ws.branch,
             matchedCommand: extractMatchingCommand(w.command, configRules, lg.queue),
@@ -603,27 +607,26 @@ export function createQueueBroker(options: BrokerOptions): QueueBroker {
     if (where !== 'top' && where !== 'up' && where !== 'down') {
       return { ok: false, reason: 'where must be top, up, or down' }
     }
-    const mine = waiters.get(ticket)
-    if (!mine) return { ok: false, reason: `no waiting ticket ${ticket}` }
-    const all = orderedWaitersFor(mine.queue, mine.hostId)
-    const line = all.filter((w) => w.priority === mine.priority)
+    const mine = findWaiter(ticket)
+    if (!mine || mine.cancelled) return { ok: false, reason: `no waiting ticket ${ticket}` }
+    const line = orderedWaitersFor(mine.queue, mine.hostId)
     const at = line.indexOf(mine)
-    const toward = where === 'down' ? 1 : -1
-    if (at === (toward < 0 ? 0 : line.length - 1)) {
-      const other = all[all.indexOf(mine) + toward]
-      if (other && toward < 0) return { ok: false, reason: `a ${mine.priority} run cannot pass a ${other.priority} run` }
-      if (other) return { ok: false, reason: `a ${mine.priority} run cannot drop behind a ${other.priority} run` }
-      return { ok: true, note: toward < 0 ? 'already at the top' : 'already at the bottom' }
+    const target = line[where === 'top' ? 0 : where === 'up' ? at - 1 : at + 1]
+    if (!target || target === mine) {
+      return { ok: true, note: where === 'down' ? 'already at the bottom' : 'already at the top' }
     }
-    const keys = line.map((w) => w.createdAt)
-    const order = line.filter((w) => w !== mine)
-    order.splice(where === 'top' ? 0 : where === 'up' ? at - 1 : at + 1, 0, mine)
-    let last = -Infinity
-    order.forEach((w, i) => {
-      const key = (keys[i] ?? 0) > last ? keys[i]! : last + 0.001
-      last = key
-      w.createdAt = key
-    })
+    waiters.splice(waiters.indexOf(mine), 1)
+    waiters.splice(waiters.indexOf(target) + (where === 'down' ? 1 : 0), 0, mine)
+    notify()
+    return { ok: true }
+  }
+
+  const cancelWaiter = (ticket: string): { ok: boolean; reason?: string } => {
+    reapExpired()
+    const mine = findWaiter(ticket)
+    if (!mine || mine.cancelled) return { ok: false, reason: 'this task no longer waits' }
+    // Its next poll reads this and ends the command, so the entry stays until then.
+    mine.cancelled = true
     notify()
     return { ok: true }
   }
@@ -741,6 +744,7 @@ export function createQueueBroker(options: BrokerOptions): QueueBroker {
       }
 
       const ticket = `${priority}-${now}-${pid ?? 0}-${++seq}`
+      const joiningId = options.resolveWorkspace?.(hostId, cwd, { workspaceId, command }).workspaceId ?? workspaceId
       const waiter: BrokerWaiter = {
         ticket,
         hostId,
@@ -748,7 +752,7 @@ export function createQueueBroker(options: BrokerOptions): QueueBroker {
         platform,
         queue,
         priority,
-        createdAt: now,
+        prioritized: options.getConfig().priorityWorkspaces.some((p) => p.id === joiningId),
         enqueuedAt: now,
         pid,
         cwd,
@@ -759,7 +763,7 @@ export function createQueueBroker(options: BrokerOptions): QueueBroker {
         memAvailKb: machine?.memAvailKb ?? null,
         cancelled: false,
       }
-      waiters.set(ticket, waiter)
+      joinLine(waiter)
       const granted = tryPromoteWaiter(waiter, now)
       if (granted) {
         sendJson(res, 200, { ok: true, state: 'granted', leaseId: granted.id, slot: granted.slot, hostScope: options.getConfig().hostScope })
@@ -788,7 +792,7 @@ export function createQueueBroker(options: BrokerOptions): QueueBroker {
 
     if (url.pathname === '/v1/poll') {
       const ticket = typeof body.ticket === 'string' ? body.ticket : ''
-      const w = waiters.get(ticket)
+      const w = findWaiter(ticket)
       if (!w) {
         sendJson(res, 404, { ok: false, error: 'unknown ticket' })
         return
@@ -800,7 +804,7 @@ export function createQueueBroker(options: BrokerOptions): QueueBroker {
         recordHost(w.hostId, w.hostName, w.platform, machine)
       }
       if (w.cancelled) {
-        waiters.delete(ticket)
+        dropWaiter(ticket)
         notify()
         sendJson(res, 200, { ok: true, state: 'cancelled' })
         return
@@ -856,7 +860,7 @@ export function createQueueBroker(options: BrokerOptions): QueueBroker {
       const ticket = typeof body.ticket === 'string' ? body.ticket : ''
       let removed = false
       if (leaseId && holders.delete(leaseId)) removed = true
-      if (ticket && waiters.delete(ticket)) removed = true
+      if (ticket && dropWaiter(ticket)) removed = true
       if (removed) notify()
       sendJson(res, 200, { ok: true, removed })
       return
@@ -1008,6 +1012,7 @@ export function createQueueBroker(options: BrokerOptions): QueueBroker {
     status: buildStatus,
     stopHolder,
     moveWaiter,
+    cancelWaiter,
     decide,
     setHostScope(scope: HostScope) {
       const current = options.getConfig()

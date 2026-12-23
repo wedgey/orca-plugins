@@ -41,5 +41,5 @@ Orca plugins in an npm-workspaces monorepo. Plugins:
 ### Rules
 
 1. Tests first, in `test/**/*.test.ts`, run by `node --test`.
-2. `npm run check` in the plugin is clean. It runs typecheck, the plugin typecheck (`tsconfig.plugin.json`), the CLI build and tests. It does not run `orca plugin check`: run that too.
+2. `npm run check` in the plugin is clean. It runs typecheck, the plugin typecheck (`tsconfig.plugin.json`), the CLI build and tests. It does not run `orca plugin check` or the panel's press tests (`npm run test:panel`, `src/panel/*.test.tsx`): run those too.
 3. `dist/cli.mjs` is committed and rebuilt (`npm run build:cli`) in the same commit as the `src/` change.

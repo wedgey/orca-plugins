@@ -22,7 +22,14 @@ number of heavy runs start at once. The other runs wait and start when a slot is
 - **Live progress.** Progress bars and pass/fail counts for Playwright, Vitest, Jest, pytest, Go,
   Cargo, PHPUnit/Pest and `node --test`, with CPU and memory use for each run.
 - **Stall warnings.** The panel warns you when a run prints no output for a set time.
-- **Controls.** Stop a run (after a confirmation), or move a waiting run to the top, up or down.
+- **Prioritized workspaces.** Give a workspace priority in the **Priority** tab. Its new runs then join
+  above the runs of other workspaces, and below prioritized runs that already wait. A running command
+  never stops for them. This needs Orca: a CLI that uses its own file queue has no workspace priority.
+- **Controls.** Stop a run or remove a waiting one (both after a confirmation), and move a waiting run
+  up or down past any other run in its lane. In a host's own file queue, a normal run cannot pass a gate
+  run. If the broker stops in the second after you remove a run, the run can still start.
+- **Use against capacity.** Slots, CPU, memory and swap in use, each as a part of its total, for the
+  fullest host or for all hosts. Windows hosts do not report swap.
 - **Status bar.** Shows `queue <busy>/<slots> +<waiting>`. It changes to a warning tone when the
   load is high or a run stalls.
 - **Agent hooks.** Optional hooks for Claude Code, Codex and Antigravity send heavy commands into
@@ -62,7 +69,8 @@ account's access. Read this list before you install it:
 - Remote setup writes `~/.agents/bin/command-queue`, `~/.agents/command-queue/cli.mjs` and
   `~/.agents/command-queue/broker.json` on each SSH host. If you turn on the agent hooks, it also
   edits the hook settings of Claude Code, Codex or Antigravity on that host.
-- It reads Orca workspace and agent status to label runs.
+- It reads Orca workspace and agent status to label runs. It saves the ids and names of the workspaces
+  that you give priority in its own config file.
 - It collects no analytics and sends no data to any outside service.
 
 ## Install

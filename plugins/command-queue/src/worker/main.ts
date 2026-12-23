@@ -6,11 +6,12 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { createQueueBroker, type QueueBroker } from '../core/broker.ts'
+import { summarizeCapacity } from '../core/capacity.ts'
 import { typedQueued } from '../core/classify.ts'
 import { normalizeConfig, readConfig, writeConfig } from '../core/config.ts'
 import { ALL_HOOK_AGENTS, type HookAgent, inspectHook, installHook, removeHook } from '../core/hooks.ts'
 import { checkLauncher, installLauncher, launcherPath, removeLauncher } from '../core/launcher.ts'
-import { moveLocalTicket, stopLocalSlot } from '../core/local-queue.ts'
+import { cancelLocalTicket, moveLocalTicket, stopLocalSlot } from '../core/local-queue.ts'
 import { resolvePaths, validQueueName } from '../core/paths.ts'
 import { checkSkill, installSkill, removeSkill } from '../core/skill.ts'
 import {
@@ -40,6 +41,7 @@ const SKILL_SOURCE = join(PLUGIN_ROOT, 'skill', 'command-queue', 'SKILL.md')
 type WorkspaceInfo = {
   id: string
   name: string
+  project: string | null
   path: string
   branch: string | null
   hostId: string
@@ -275,9 +277,12 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       workspacesById.clear()
       workspaceList = res.workspaces.map((w) => {
         const rawHost = w.hostId?.trim() || 'local'
+        // Orca 1.4.317 sends `project`; the bundled typings are older.
+        const project = (w as { project?: string | null }).project?.trim() || null
         const info: WorkspaceInfo = {
           id: w.id,
-          name: w.name,
+          name: project && (w.name === 'main' || w.name === 'master') ? `${project} ${w.name}` : w.name,
+          project,
           path: w.path,
           branch: w.branch,
           hostId: rawHost === 'local' ? 'local' : normalizeSshHostId(rawHost),
@@ -302,7 +307,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   ) => {
     if (opts?.workspaceId) {
       const exact = workspacesById.get(opts.workspaceId)
-      if (exact) return { workspaceName: exact.name, branch: exact.branch }
+      if (exact) return { workspaceId: exact.id, workspaceName: exact.name, branch: exact.branch }
     }
     const normHost = hostId === 'local' ? 'local' : normalizeSshHostId(hostId)
     const matchPath = (candidatePath: string | null | undefined): WorkspaceInfo | null => {
@@ -319,15 +324,15 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       return best
     }
     const byCwd = matchPath(cwd)
-    if (byCwd) return { workspaceName: byCwd.name, branch: byCwd.branch }
+    if (byCwd) return { workspaceId: byCwd.id, workspaceName: byCwd.name, branch: byCwd.branch }
     // Also check leading `cd <dir>` inside wrapped commands (e.g. `bash -c 'cd /workspace/... && npm run check'`)
     if (opts?.command) {
       const cdMatch = /(?:^|['"\s])cd\s+(?:'([^']+)'|"([^"]+)"|([^\s&;|'"]+))/.exec(opts.command)
       const cdDir = cdMatch?.[1] ?? cdMatch?.[2] ?? cdMatch?.[3]
       const byCd = matchPath(cdDir)
-      if (byCd) return { workspaceName: byCd.name, branch: byCd.branch }
+      if (byCd) return { workspaceId: byCd.id, workspaceName: byCd.name, branch: byCd.branch }
     }
-    return { workspaceName: null, branch: null }
+    return { workspaceId: null, workspaceName: null, branch: null }
   }
 
   const buildInstallState = (): InstallState => {
@@ -350,6 +355,8 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     return toJsonSafe({
       status,
       config,
+      capacity: summarizeCapacity(status, config),
+      workspaces: workspaceList.map(({ id, name, project }) => ({ id, name, project })),
       install: buildInstallState(),
       note: lastNote,
     })
@@ -430,7 +437,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   }
 
   let cachedPluginKey: string | null = null
-  let pendingFocusTab: 'queue' | 'lanes' | 'hosts' | 'settings' | null = null
+  let pendingFocusTab: 'queue' | 'priority' | 'hosts' | 'settings' | null = null
 
   const openQueuePanel = async (): Promise<void> => {
     // If the Orca CLI is installed, `orca plugin open` switches directly to the Command Queue panel
@@ -843,15 +850,29 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     }),
   )
 
+  const setPriority = (workspaceId: string, prioritized: boolean) => {
+    const others = config.priorityWorkspaces.filter((p) => p.id !== workspaceId)
+    if (!prioritized && others.length === config.priorityWorkspaces.length) return
+    const name = workspacesById.get(workspaceId)?.name ?? workspaceId
+    config = writeConfig(paths.config, {
+      ...config,
+      priorityWorkspaces: prioritized ? [...others, { id: workspaceId, name }] : others,
+    })
+  }
+
   // Watch workspace events so worktree/branch labels and newly connected SSH hosts stay current
   for (const evt of ['workspace.created', 'workspace.removed', 'workspace.changed'] as const) {
     disposables.push(
-      orca.events.on(evt, () => {
+      orca.events.on(evt, (payload) => {
+        if (evt === 'workspace.removed') {
+          // Only a removal takes priority away: a workspace also leaves the list when its host disconnects.
+          const { workspaceId, workspaceListId } = payload as { workspaceId: string; workspaceListId?: string }
+          setPriority(workspaceListId ?? workspaceId, false)
+        }
         if (evt === 'workspace.created') {
           void discoverAndMergeSshHosts().then((res) => {
             if (res.added > 0 || res.updated > 0) broadcast(false)
           })
-          return
         }
         void refreshWorkspaces().then((changed) => {
           if (changed) broadcast(false)
@@ -1014,10 +1035,25 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     }),
     orca.panels.handle('queue.move', ({ ticket, where, source }): ActionResult => {
       const res = source === 'broker' ? broker!.moveWaiter(ticket, where) : moveLocalTicket(paths.stateDir, ticket, where)
-      lastNote = res.ok ? (res.note ?? `Moved ${ticket} ${where}`) : `Move refused: ${res.reason ?? 'unknown error'}`
+      lastNote = null
       const state = buildPanelState(false)
       updateStatusBar(state)
-      return { ok: res.ok, message: lastNote, state }
+      return { ok: res.ok, message: res.ok ? undefined : `Move refused: ${res.reason ?? 'unknown error'}`, state }
+    }),
+    orca.panels.handle('queue.cancel', ({ ticket, source }): ActionResult => {
+      const res = source === 'broker' ? broker!.cancelWaiter(ticket) : cancelLocalTicket(paths.stateDir, ticket)
+      lastNote = null
+      const state = buildPanelState(false)
+      updateStatusBar(state)
+      return { ok: res.ok, message: res.ok ? undefined : `Not removed: ${res.reason ?? 'the command did not stop'}.`, state }
+    }),
+    orca.panels.handle('priority.set', ({ workspaceId, prioritized }): ActionResult => {
+      if (prioritized && !workspacesById.has(workspaceId)) {
+        return { ok: false, message: 'Orca does not list this workspace now.', state: buildPanelState(false) }
+      }
+      setPriority(workspaceId, prioritized)
+      lastNote = null
+      return { ok: true, state: buildPanelState(false) }
     }),
     orca.panels.handle('config.save', async (input): Promise<ActionResult> => {
       const prevBind = config.brokerBind
