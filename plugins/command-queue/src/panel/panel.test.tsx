@@ -123,3 +123,13 @@ test('opens Settings for a saved Lanes tab, with the lanes closed inside it', as
   assert.equal(view.find({ type: 'Tabs' })!.props.value, 'settings')
   assert.equal(view.find({ type: 'Collapsible', label: 'Lanes' })!.props.description, 'tests 3 slots, e2e 1, docker-build 1')
 })
+
+test('the Priority tab says why a list is not complete', async () => {
+  const { view } = await boot('priority', undefined, (s) => {
+    s.workspaces = []
+    s.config.priorityWorkspaces = []
+    s.workspaceErrors = ['shop-web.devpod: no answer in 15 s']
+  })
+  assert.ok(view.find({ type: 'Text', text: 'Orca lists no workspaces.' }))
+  assert.ok(view.find({ type: 'Text', text: 'shop-web.devpod: no answer in 15 s' }))
+})

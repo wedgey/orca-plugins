@@ -24,6 +24,8 @@ export type PanelStatePayload = {
   config: QueueConfig
   capacity: CapacitySummary
   workspaces: { id: string; name: string; project: string | null }[]
+  /** Why `workspaces` is not complete, one line for each list that Orca did not give. */
+  workspaceErrors: string[]
   install: InstallState
   note: string | null
   focusTab?: 'queue' | 'priority' | 'hosts' | 'settings' | null

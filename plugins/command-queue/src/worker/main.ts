@@ -32,7 +32,7 @@ import {
   writeRemoteBrokerFile,
 } from '../core/ssh.ts'
 import type { HostScope, QueueConfig, SshHostConfig } from '../core/types.ts'
-import { findWorkspace, type WorkspaceInfo, workspaceHostId } from '../core/workspaces.ts'
+import { findWorkspace, readPairedWorkspaces, type WorkspaceInfo, workspaceHostId, workspaceLabel } from '../core/workspaces.ts'
 import type { ActionResult, InstallState, PanelStatePayload } from '../protocol.ts'
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
@@ -40,6 +40,7 @@ const CLI_BUNDLE = join(PLUGIN_ROOT, 'dist', 'cli.mjs')
 const CLI_TS_FALLBACK = join(PLUGIN_ROOT, 'src', 'cli', 'main.ts')
 const SKILL_SOURCE = join(PLUGIN_ROOT, 'skill', 'command-queue', 'SKILL.md')
 const ASK_ORCA_MS = 60_000
+const PAIRED_EVERY_MS = 300_000
 
 let broker: QueueBroker | null = null
 let tunnels: SshTunnelManager | null = null
@@ -265,33 +266,71 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     }
   }
 
+  let ownRows: WorkspaceInfo[] = []
+  const pairedRows = new Map<string, WorkspaceInfo[]>()
+  /** Why a list is not complete: `` for Orca's own list, else by server id. */
+  const listErrors = new Map<string, string>()
+
+  /** Returns whether the list changed. */
+  const mergeWorkspaces = (): boolean => {
+    workspacesById.clear()
+    for (const w of [...ownRows, ...[...pairedRows.values()].flat()]) if (!workspacesById.has(w.id)) workspacesById.set(w.id, w)
+    workspaceList = [...workspacesById.values()]
+    const nextSig = JSON.stringify([workspaceList, [...listErrors]])
+    const changed = nextSig !== workspaceSig
+    workspaceSig = nextSig
+    return changed
+  }
+
   const refreshWorkspaces = async (): Promise<boolean> => {
     try {
       if (!orca.host.has('workspace.list')) return false
       const res = await orca.host.call('workspace.list')
-      workspacesById.clear()
-      workspaceList = res.workspaces.map((w) => {
+      ownRows = res.workspaces.map((w) => {
         // Orca 1.4.317 sends `project`; the bundled typings are older.
         const project = (w as { project?: string | null }).project?.trim() || null
-        const info: WorkspaceInfo = {
+        return {
           id: w.id,
-          name: project && (w.name === 'main' || w.name === 'master') ? `${project} ${w.name}` : w.name,
+          name: workspaceLabel(w.name, project),
           project,
           path: w.path,
           branch: w.branch,
           hostId: workspaceHostId(w.hostId, w.path),
         }
-        workspacesById.set(w.id, info)
-        return info
       })
-      const nextSig = JSON.stringify(workspaceList)
-      const changed = nextSig !== workspaceSig
-      workspaceSig = nextSig
-      return changed
-    } catch {
-      /* workspace:read may not be granted yet */
-      return false
+      listErrors.delete('')
+    } catch (err) {
+      listErrors.set('', `Orca gave no list: ${err instanceof Error ? err.message : String(err)}`)
     }
+    return mergeWorkspaces()
+  }
+
+  let pairedAt = 0
+  let pairedInFlight: Promise<void> | null = null
+  /** A server that does not answer keeps its last rows. */
+  const refreshPaired = (): Promise<void> => {
+    pairedAt = Date.now()
+    return (pairedInFlight ??= (async () => {
+      const publish = () => {
+        if (mergeWorkspaces()) broadcast(false)
+      }
+      try {
+        const servers = await readPairedWorkspaces(paths.home, (server, rows, error) => {
+          if (rows) pairedRows.set(server.id, rows)
+          if (error) listErrors.set(server.id, `${server.name}: ${error}`)
+          else listErrors.delete(server.id)
+          publish()
+        })
+        const ids = new Set(servers.map((s) => s.id))
+        for (const id of pairedRows.keys()) if (!ids.has(id)) pairedRows.delete(id)
+        for (const id of listErrors.keys()) if (id && !ids.has(id)) listErrors.delete(id)
+      } catch (err) {
+        listErrors.set('servers', `Orca servers: ${err instanceof Error ? err.message : String(err)}`)
+      }
+      publish()
+    })().finally(() => {
+      pairedInFlight = null
+    }))
   }
 
   const resolveWorkspace = (
@@ -325,6 +364,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       config,
       capacity: summarizeCapacity(status, config),
       workspaces: workspaceList.map(({ id, name, project }) => ({ id, name, project })),
+      workspaceErrors: [...listErrors.values()],
       install: buildInstallState(),
       note: lastNote,
     })
@@ -906,9 +946,10 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
         url = broker?.url
       }
       if (!broker) return next(event)
-      // Only the host's own broker.json knows the way from a paired server to this computer.
-      if (hostId.startsWith('runtime:')) {
-        return next({ ...event, env: { ...event.env, COMMAND_QUEUE_WORKSPACE_ID: event.workspaceId! } })
+      // Only the host's own broker.json knows the way from a paired server to this computer. A workspace that is in no
+      // list can be on such a server, and this computer has its own broker.json too.
+      if (event.workspaceId && (!ws || hostId.startsWith('runtime:'))) {
+        return next({ ...event, env: { ...event.env, COMMAND_QUEUE_WORKSPACE_ID: event.workspaceId } })
       }
       return next({
         ...event,
@@ -942,6 +983,8 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       }
 
       const ws = event.workspaceId ? workspacesById.get(event.workspaceId) : undefined
+      // The server's own hook decides, because only that knows its host id and launcher.
+      if (ws?.hostId.startsWith('runtime:')) return next(event)
       const decision = broker.decide({
         command,
         background: inputObj?.run_in_background === true,
@@ -1009,6 +1052,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   // Panel RPC handlers
   disposables.push(
     orca.panels.handle('state.get', () => {
+      if (Date.now() - pairedAt > ASK_ORCA_MS) void refreshPaired()
       const state = buildPanelState(false)
       if (pendingFocusTab) {
         state.focusTab = pendingFocusTab
@@ -1017,6 +1061,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       return state
     }),
     orca.panels.handle('state.refresh', async () => {
+      void refreshPaired()
       await refreshWorkspaces()
       void reconcileDirectSshHosts()
       const payload = buildPanelState(true)
@@ -1488,8 +1533,10 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   // Periodic refresh: 3s while anything runs or waits, 15s when idle
   let lastPollAt = 0
   let lastIpSig = [...localIpv4Addresses()].sort().join(',')
+  void refreshPaired()
   pollTimer = setInterval(() => {
     void syncHostMetrics()
+    if (Date.now() - pairedAt > PAIRED_EVERY_MS) void refreshPaired()
     const snap = broker?.status({ sampleLocalCpu: false })
     const isBusy = snap?.queues.some((q) => q.holders.length + q.waiters.length > 0) ?? false
     const now = Date.now()
