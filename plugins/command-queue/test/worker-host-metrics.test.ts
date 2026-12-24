@@ -20,7 +20,17 @@ describe('SSH host readings in the worker', () => {
 
   const orcaSays = (connected: boolean) => {
     const file = join(tmp, 'bin', 'orca')
-    writeFileSync(file, `#!/bin/sh\necho '${JSON.stringify({ result: { hosts: [{ kind: 'ssh', id: 'pod', name: 'pod', connected }] } })}'\n`)
+    const say = (result: object) => `echo '${JSON.stringify({ ok: true, result })}'`
+    writeFileSync(
+      file,
+      `#!/bin/sh
+case "$*" in
+*environment*list*) ${say({ environments: [{ id: 'far', name: 'pod' }] })};;
+*worktree*ps*) ${say({ worktrees: [{ worktreeId: 'repo::/srv/api', repo: 'shop', path: '/srv/api', displayName: 'api' }] })};;
+*) ${say({ hosts: [{ kind: 'ssh', id: 'pod', name: 'pod', connected }] })};;
+esac
+`,
+    )
     chmodSync(file, 0o755)
   }
   const pod = async () =>
@@ -36,10 +46,10 @@ describe('SSH host readings in the worker', () => {
       hooks: on,
       host: {
         has: (method: string) => method === 'workspace.list',
-        // Orca names a paired server, not our SSH host.
+        // The same workspace as the paired server gives, under another id and under the same one.
         call: async (method: string) =>
           method === 'workspace.list'
-            ? { workspaces: [{ id: 'far::/srv/api', name: 'api', path: '/srv/api', branch: 'main', hostId: 'runtime:far' }] }
+            ? { workspaces: ['far-api', 'repo::/srv/api'].map((id) => ({ id, name: 'api', path: '/srv/api', branch: 'main', hostId: 'runtime:far' })) }
             : {},
       },
       panels: { handle: (name: string, fn: (input: unknown, ctx: unknown) => unknown) => (rpc.set(name, fn), disposable), post() {} },
@@ -110,5 +120,22 @@ describe('SSH host readings in the worker', () => {
     assert.equal(status.queues.find((q) => q.queue === 'tests')?.holders[0]?.workspaceName, 'api')
     for (let i = 0; i < 80 && (await pod())?.swapTotalKb !== 30; i++) await sleep(100)
     assert.equal((await pod())?.swapTotalKb, 30)
+  })
+
+  it('gives priority to a workspace of a paired server', async () => {
+    await start()
+    const state = async () => (await rpc.get('state.get')!(undefined, {})) as PanelStatePayload
+    for (let i = 0; i < 80 && (await state()).workspaces[0]?.id !== 'repo::/srv/api'; i++) await sleep(50)
+    assert.deepEqual((await state()).workspaces, [{ id: 'repo::/srv/api', name: 'api', project: 'shop' }])
+    const set = (await rpc.get('priority.set')!({ workspaceId: 'repo::/srv/api', prioritized: true }, {})) as { ok: boolean }
+    assert.equal(set.ok, true)
+    const info = JSON.parse(readFileSync(join(tmp, 'cq', 'broker.json'), 'utf8'))
+    const client = createBrokerClient({ ...info, hostId: 'ssh:pod', hostName: 'pod' })
+    const enqueue = (command: string, workspaceId?: string) =>
+      client.enqueue({ queue: 'e2e', priority: 'normal', cwd: '/tmp', command, pid: 1, workspaceId, machine: readMachineMetrics() })
+    for (const name of ['running', 'other']) await enqueue(name)
+    await enqueue('mine', 'repo::/srv/api')
+    const lane = (await state()).status.queues.find((q) => q.queue === 'e2e')!
+    assert.deepEqual(lane.waiters.map((w) => [w.command, w.workspaceName]), [['mine', 'api'], ['other', null]])
   })
 })

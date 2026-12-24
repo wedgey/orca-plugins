@@ -130,6 +130,7 @@ const state = (focusTab: Tab, change: { hosts?: HostSnapshot[]; queues?: QueueGr
     config: cfg,
     capacity: summarizeCapacity(status, cfg),
     workspaces: WORKSPACES,
+    workspaceErrors: [],
     install: {
       launcher: { installed: true, outdated: false, path: '~/.agents/bin/command-queue' },
       skill: { installed: true, path: '~/.claude/skills/command-queue' },

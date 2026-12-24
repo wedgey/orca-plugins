@@ -17,10 +17,14 @@ describe('Orca worker lifecycle, hooks, and RPC handlers', () => {
     const prevDir = process.env.COMMAND_QUEUE_DIR
     const prevUserHome = process.env.HOME
     const prevOrcaCli = process.env.ORCA_CLI
+    const prevOrcaCmd = process.env.ORCA_CMD
     process.env.HOME = tmp
     process.env.COMMAND_QUEUE_HOME = join(tmp, 'hq')
     process.env.COMMAND_QUEUE_DIR = join(tmp, 'state')
     process.env.ORCA_CLI = join(tmp, 'missing-orca')
+    // Without this, the worker asks the Orca of the machine that runs the test.
+    process.env.ORCA_CMD = join(tmp, 'orca')
+    writeFileSync(process.env.ORCA_CMD, '#!/bin/sh\nexit 1\n', { mode: 0o755 })
 
     const settingsStore: Record<string, unknown> = { hostScope: 'per-host', autoRewriteClaude: false }
     const hooks = new Map<string, (event: unknown, next: (e?: unknown) => unknown) => unknown>()
@@ -364,6 +368,8 @@ exit 0
       await deactivate()
       if (prevOrcaCli === undefined) delete process.env.ORCA_CLI
       else process.env.ORCA_CLI = prevOrcaCli
+      if (prevOrcaCmd === undefined) delete process.env.ORCA_CMD
+      else process.env.ORCA_CMD = prevOrcaCmd
       if (prevUserHome === undefined) delete process.env.HOME
       else process.env.HOME = prevUserHome
       if (prevHome === undefined) delete process.env.COMMAND_QUEUE_HOME

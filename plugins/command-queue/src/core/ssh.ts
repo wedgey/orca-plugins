@@ -341,6 +341,22 @@ export function discoverOrcaHosts(opts?: {
   })
 }
 
+/**
+ * Calls back when ssh ended and its output is complete: `exit` can come before the last output. A shared connection
+ * that ssh leaves in the background can hold the output open, so the wait has a limit.
+ */
+function onFinished(child: ChildProcess, done: (code: number | null) => void): void {
+  child.once('exit', (code) => {
+    const timer = setTimeout(finish, 1000)
+    child.once('close', finish)
+    function finish() {
+      clearTimeout(timer)
+      child.off('close', finish)
+      done(code)
+    }
+  })
+}
+
 /** ssh can end before it reads the script. Its exit code reports that, and an unhandled error would stop the worker. */
 function sendScript(child: ChildProcess, script: string): void {
   child.stdin?.on('error', () => undefined)
@@ -825,7 +841,7 @@ export function installOnSshHost(opts: {
       stderr += c.toString('utf8')
     })
     child.on('error', (err) => resolve({ ok: false, error: err.message }))
-    child.on('exit', (code) => {
+    onFinished(child, (code) => {
       if (code !== 0) {
         resolve({ ok: false, error: stderr.trim() || `ssh exited with code ${code}` })
         return
@@ -927,7 +943,7 @@ export function probeAndWriteRemoteBroker(opts: {
       stderr += c.toString('utf8')
     })
     child.on('error', (err) => resolve({ ok: false, error: err.message }))
-    child.on('exit', (code) => {
+    onFinished(child, (code) => {
       if (code !== 0) {
         resolve({ ok: false, error: stderr.trim() || `ssh exit ${code}` })
         return
@@ -984,7 +1000,7 @@ export function writeRemoteBrokerFile(opts: {
       stderr += c.toString('utf8')
     })
     child.on('error', (err) => resolve({ ok: false, error: err.message }))
-    child.on('exit', (code) => resolve(code === 0 ? { ok: true } : { ok: false, error: stderr.trim() || `ssh exit ${code}` }))
+    onFinished(child, (code) => resolve(code === 0 ? { ok: true } : { ok: false, error: stderr.trim() || `ssh exit ${code}` }))
     sendScript(child, script)
   })
 }
@@ -1027,7 +1043,7 @@ export function uninstallOnSshHost(sshTarget: string, timeoutMs = 60_000): Promi
       clearTimeout(timer)
       resolve({ ok: false, error: err.message })
     })
-    child.on('exit', (code) => {
+    onFinished(child, (code) => {
       clearTimeout(timer)
       resolve(code === 0 ? { ok: true } : { ok: false, error: stderr.trim() || `ssh exited with code ${code}` })
     })

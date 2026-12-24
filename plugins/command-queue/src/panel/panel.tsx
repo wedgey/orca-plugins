@@ -234,7 +234,7 @@ function isValidPanelState(value: unknown): value is PanelStatePayload {
   const v = value as Record<string, unknown>
   return Boolean(
     v.status && typeof v.status === 'object' && v.config && typeof v.config === 'object' && v.install && typeof v.install === 'object' &&
-      v.capacity && typeof v.capacity === 'object' && Array.isArray(v.workspaces),
+      v.capacity && typeof v.capacity === 'object' && Array.isArray(v.workspaces) && Array.isArray(v.workspaceErrors),
   )
 }
 
@@ -988,6 +988,11 @@ function PriorityTab({ data }: { data: PanelStatePayload }) {
             {rows.length === 0 ? 'Orca lists no workspaces.' : 'No workspace matches.'}
           </Text>
         ) : null}
+        {data.workspaceErrors.map((error) => (
+          <Text key={error} size="xs" tone="warning">
+            {error}
+          </Text>
+        ))}
         {shown.map((row, idx) => (
           <Stack key={row.id} gap="sm">
             {idx > 0 ? <Separator /> : null}

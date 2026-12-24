@@ -4,12 +4,12 @@ import os from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, it } from 'node:test'
 import type { OrcaWorkerApi } from 'orca/worker'
-import { uninstallOnSshHost } from '../src/core/ssh.ts'
+import { probeAndWriteRemoteBroker, uninstallOnSshHost } from '../src/core/ssh.ts'
 import activate, { deactivate } from '../src/worker/main.ts'
 
 type ActionResult = { ok: boolean; message: string }
 
-const ENV_KEYS = ['HOME', 'COMMAND_QUEUE_HOME', 'COMMAND_QUEUE_DIR', 'ORCA_CLI', 'PATH'] as const
+const ENV_KEYS = ['HOME', 'COMMAND_QUEUE_HOME', 'COMMAND_QUEUE_DIR', 'ORCA_CLI', 'ORCA_CMD', 'PATH'] as const
 
 let tmp: string
 let prevEnv: Record<string, string | undefined>
@@ -53,16 +53,18 @@ beforeEach(() => {
   rpc = new Map()
   const bin = join(tmp, 'bin')
   mkdirSync(bin)
-  // Fake ssh: logs its target, swallows the script, and fails for the "offline" target.
+  // Fake ssh: logs its target, swallows the script, and fails for the "offline" target, with the reason after its exit.
   writeFileSync(
     join(bin, 'ssh'),
-    `#!/bin/sh\ncat >/dev/null\nfor a; do [ "$a" = node ] && break; p="$a"; done\necho "$p" >> "${sshLog()}"\n[ "$p" = offline ] && { echo "connect timed out" >&2; exit 255; }\n[ "$p" = hang ] && exec sleep 5\nexit 0\n`,
+    `#!/bin/sh\ncat >/dev/null\nfor a; do [ "$a" = node ] && break; p="$a"; done\necho "$p" >> "${sshLog()}"\n[ "$p" = offline ] && { (sleep 0.2; echo "connect timed out" >&2) & exit 255; }\n[ "$p" = late ] && { (sleep 0.2; echo '{"directUrl":"http://10.0.0.1:4711"}') & exit 0; }\n[ "$p" = shared ] && { sleep 5 & exit 255; }\n[ "$p" = hang ] && exec sleep 5\nexit 0\n`,
   )
   chmodSync(join(bin, 'ssh'), 0o755)
   process.env.HOME = tmp
   process.env.COMMAND_QUEUE_HOME = root()
   process.env.COMMAND_QUEUE_DIR = join(tmp, 'state')
   process.env.ORCA_CLI = join(tmp, 'missing-orca')
+  process.env.ORCA_CMD = join(bin, 'orca')
+  writeFileSync(process.env.ORCA_CMD, '#!/bin/sh\nexit 1\n', { mode: 0o755 })
   process.env.PATH = `${bin}:${process.env.PATH}`
 })
 
@@ -123,5 +125,18 @@ describe('uninstall.all', () => {
     const res = await uninstallOnSshHost('hang', 200)
 
     assert.deepEqual(res, { ok: false, error: 'timed out after 0.2s' })
+  })
+})
+
+describe('the end of an ssh command', () => {
+  it('reads an answer that comes after the exit', async () => {
+    const res = await probeAndWriteRemoteBroker({ sshTarget: 'late', candidateDirectUrls: [], brokerToken: 't', hostId: 'ssh:late', hostName: 'late' })
+    assert.deepEqual(res, { ok: true, directUrl: 'http://10.0.0.1:4711' })
+  })
+
+  it('does not wait for a shared connection that holds the output open', async () => {
+    const t0 = Date.now()
+    assert.deepEqual(await uninstallOnSshHost('shared'), { ok: false, error: 'ssh exited with code 255' })
+    assert.ok(Date.now() - t0 < 4000)
   })
 })
