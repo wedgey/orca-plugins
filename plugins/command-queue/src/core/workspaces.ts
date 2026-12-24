@@ -82,6 +82,17 @@ export async function readPairedWorkspaces(
 }
 
 /**
+ * One list from Orca's own rows and those of the paired servers, each id once. Orca's own list can have a paired
+ * workspace too, also under another id. Tasks carry the server's id, so priority on the other row does nothing.
+ */
+export function mergeWorkspaceRows(own: WorkspaceInfo[], paired: WorkspaceInfo[]): WorkspaceInfo[] {
+  const listed = own.filter((w) => !w.hostId.startsWith('runtime:') || !paired.some((p) => p.id === w.id || (p.hostId === w.hostId && p.path === w.path)))
+  const byId = new Map<string, WorkspaceInfo>()
+  for (const w of [...listed, ...paired]) if (!byId.has(w.id)) byId.set(w.id, w)
+  return [...byId.values()]
+}
+
+/**
  * The workspace that a task belongs to. Orca can list the workspaces of a paired server under `runtime:<id>`, and nothing
  * ties that id to our `ssh:<id>`. For those rows only the folder in the id that Orca gave the task counts, and only
  * when a single row has it: `/workspace` exists on every devcontainer.

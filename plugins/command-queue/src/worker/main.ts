@@ -32,7 +32,7 @@ import {
   writeRemoteBrokerFile,
 } from '../core/ssh.ts'
 import type { HostScope, QueueConfig, SshHostConfig } from '../core/types.ts'
-import { findWorkspace, readPairedWorkspaces, type WorkspaceInfo, workspaceHostId, workspaceLabel } from '../core/workspaces.ts'
+import { findWorkspace, mergeWorkspaceRows, readPairedWorkspaces, type WorkspaceInfo, workspaceHostId, workspaceLabel } from '../core/workspaces.ts'
 import type { ActionResult, InstallState, PanelStatePayload } from '../protocol.ts'
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
@@ -273,13 +273,10 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
 
   /** Returns whether the list changed. */
   const mergeWorkspaces = (): boolean => {
-    const paired = [...pairedRows.values()].flat()
+    workspaceList = mergeWorkspaceRows(ownRows, [...pairedRows.values()].flat())
     workspacesById.clear()
-    for (const w of [...ownRows, ...paired]) workspacesById.set(w.id, w)
-    // Orca's own list can have a paired workspace too, also under another id. Tasks carry the server's id, so priority
-    // on the other row does nothing.
-    const own = ownRows.filter((w) => !paired.some((p) => p.id === w.id || (p.hostId === w.hostId && p.path === w.path)))
-    workspaceList = [...own, ...paired]
+    // Orca's events can name a workspace by an id that the list leaves out.
+    for (const w of [...ownRows, ...workspaceList]) workspacesById.set(w.id, w)
     const nextSig = JSON.stringify([workspaceList, [...listErrors]])
     const changed = nextSig !== workspaceSig
     workspaceSig = nextSig

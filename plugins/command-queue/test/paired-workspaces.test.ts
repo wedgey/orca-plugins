@@ -3,7 +3,7 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, it } from 'node:test'
-import { readPairedWorkspaces, type WorkspaceInfo } from '../src/core/workspaces.ts'
+import { mergeWorkspaceRows, readPairedWorkspaces, type WorkspaceInfo } from '../src/core/workspaces.ts'
 
 describe('workspaces of paired Orca servers', () => {
   let tmp = ''
@@ -55,6 +55,16 @@ describe('workspaces of paired Orca servers', () => {
       ],
       off: [null, 'could not connect'],
     })
+  })
+
+  it('lists a workspace once, whatever lists and servers have it', () => {
+    const row = (id: string, hostId: string, path = '/work'): WorkspaceInfo => ({ id, name: id, project: null, path, branch: null, hostId })
+    const merged = (own: WorkspaceInfo[], paired: WorkspaceInfo[]) => mergeWorkspaceRows(own, paired).map((w) => [w.id, w.hostId])
+    assert.deepEqual(merged([row('other', 'runtime:e1')], [row('a', 'runtime:e1')]), [['a', 'runtime:e1']], 'another id')
+    assert.deepEqual(merged([row('a', 'runtime:')], [row('a', 'runtime:e1')]), [['a', 'runtime:e1']], 'the same id')
+    assert.deepEqual(merged([], [row('a', 'runtime:e1'), row('a', 'runtime:e2')]), [['a', 'runtime:e1']], 'one server saved twice')
+    assert.deepEqual(merged([row('a', 'local')], [row('a', 'runtime:e1')]), [['a', 'local']], 'this computer saved as a server')
+    assert.deepEqual(merged([row('b', 'local')], [row('a', 'runtime:e1')]), [['b', 'local'], ['a', 'runtime:e1']], 'the same folder on two hosts')
   })
 
   it('gives the reason when Orca has no answer at all', async () => {
