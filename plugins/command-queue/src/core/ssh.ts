@@ -943,7 +943,7 @@ export function probeAndWriteRemoteBroker(opts: {
       stderr += c.toString('utf8')
     })
     child.on('error', (err) => resolve({ ok: false, error: err.message }))
-    child.on('exit', (code) => {
+    onFinished(child, (code) => {
       if (code !== 0) {
         resolve({ ok: false, error: stderr.trim() || `ssh exit ${code}` })
         return

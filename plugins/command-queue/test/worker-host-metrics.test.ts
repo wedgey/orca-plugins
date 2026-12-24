@@ -46,8 +46,11 @@ esac
       hooks: on,
       host: {
         has: (method: string) => method === 'workspace.list',
-        // Orca leaves the workspaces of a paired server out.
-        call: async (method: string) => (method === 'workspace.list' ? { workspaces: [] } : {}),
+        // The same workspace as the paired server gives, under another id and under the same one.
+        call: async (method: string) =>
+          method === 'workspace.list'
+            ? { workspaces: ['far-api', 'repo::/srv/api'].map((id) => ({ id, name: 'api', path: '/srv/api', branch: 'main', hostId: 'runtime:far' })) }
+            : {},
       },
       panels: { handle: (name: string, fn: (input: unknown, ctx: unknown) => unknown) => (rpc.set(name, fn), disposable), post() {} },
       storage: { get: async () => null, set: async () => {}, delete: async () => {}, keys: async () => [], onDidChange: () => disposable },
@@ -122,7 +125,7 @@ esac
   it('gives priority to a workspace of a paired server', async () => {
     await start()
     const state = async () => (await rpc.get('state.get')!(undefined, {})) as PanelStatePayload
-    for (let i = 0; i < 80 && (await state()).workspaces.length === 0; i++) await sleep(50)
+    for (let i = 0; i < 80 && (await state()).workspaces[0]?.id !== 'repo::/srv/api'; i++) await sleep(50)
     assert.deepEqual((await state()).workspaces, [{ id: 'repo::/srv/api', name: 'api', project: 'shop' }])
     const set = (await rpc.get('priority.set')!({ workspaceId: 'repo::/srv/api', prioritized: true }, {})) as { ok: boolean }
     assert.equal(set.ok, true)

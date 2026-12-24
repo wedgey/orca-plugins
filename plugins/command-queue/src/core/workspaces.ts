@@ -37,7 +37,11 @@ function askOrca(args: string[], home: string): Promise<any> {
         /* the reason is below */
       }
       if (answer?.result && answer.ok !== false) resolve(answer.result)
-      else reject(new Error(answer?.error?.message ?? (stderr.trim() || (err?.killed ? 'no answer in 15 s' : err?.message) || 'no JSON answer')))
+      else {
+        const reason = answer?.error?.message ?? (stderr.trim() || (err?.killed ? 'no answer in 15 s' : err?.message) || 'no JSON answer')
+        // The panel shows it, and a stack trace would fill the tab.
+        reject(new Error(reason.split('\n')[0]!.slice(0, 200)))
+      }
     })
   })
 }
@@ -45,8 +49,8 @@ function askOrca(args: string[], home: string): Promise<any> {
 export type OrcaServer = { id: string; name: string }
 
 /**
- * Reads the workspaces of each paired Orca server, such as the one in a devcontainer. Orca's `workspace.list` leaves
- * them out. Each server reports by itself, so one that does not answer holds up no other. Returns the servers.
+ * Reads the workspaces of each paired Orca server, such as the one in a devcontainer. Orca's `workspace.list` can
+ * leave them out. Each server reports by itself, so one that does not answer holds up no other. Returns the servers.
  */
 export async function readPairedWorkspaces(
   home: string,
@@ -78,7 +82,7 @@ export async function readPairedWorkspaces(
 }
 
 /**
- * The workspace that a task belongs to. Orca lists the workspaces of a paired server under `runtime:<id>`, and nothing
+ * The workspace that a task belongs to. Orca can list the workspaces of a paired server under `runtime:<id>`, and nothing
  * ties that id to our `ssh:<id>`. For those rows only the folder in the id that Orca gave the task counts, and only
  * when a single row has it: `/workspace` exists on every devcontainer.
  */

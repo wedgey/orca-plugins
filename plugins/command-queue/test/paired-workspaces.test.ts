@@ -58,8 +58,8 @@ describe('workspaces of paired Orca servers', () => {
   })
 
   it('gives the reason when Orca has no answer at all', async () => {
-    writeFileSync(join(tmp, 'orca'), '#!/bin/sh\necho "Orca is not running" >&2\nexit 1\n')
+    writeFileSync(join(tmp, 'orca'), '#!/bin/sh\necho "Orca is not running" >&2\necho "  at main.js:1" >&2\nexit 1\n')
     chmodSync(join(tmp, 'orca'), 0o755)
-    await assert.rejects(readPairedWorkspaces(tmp, () => assert.fail()), /Orca is not running/)
+    await assert.rejects(readPairedWorkspaces(tmp, () => assert.fail()), { message: 'Orca is not running' })
   })
 })

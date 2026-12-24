@@ -273,9 +273,13 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
 
   /** Returns whether the list changed. */
   const mergeWorkspaces = (): boolean => {
+    const paired = [...pairedRows.values()].flat()
     workspacesById.clear()
-    for (const w of [...ownRows, ...[...pairedRows.values()].flat()]) if (!workspacesById.has(w.id)) workspacesById.set(w.id, w)
-    workspaceList = [...workspacesById.values()]
+    for (const w of [...ownRows, ...paired]) workspacesById.set(w.id, w)
+    // Orca's own list can have a paired workspace too, also under another id. Tasks carry the server's id, so priority
+    // on the other row does nothing.
+    const own = ownRows.filter((w) => !paired.some((p) => p.id === w.id || (p.hostId === w.hostId && p.path === w.path)))
+    workspaceList = [...own, ...paired]
     const nextSig = JSON.stringify([workspaceList, [...listErrors]])
     const changed = nextSig !== workspaceSig
     workspaceSig = nextSig

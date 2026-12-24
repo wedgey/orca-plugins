@@ -74,7 +74,8 @@ account's access. Read this list before you install it:
 - Remote setup writes `~/.agents/bin/command-queue`, `~/.agents/command-queue/cli.mjs` and
   `~/.agents/command-queue/broker.json` on each SSH host. If you turn on the agent hooks, it also
   edits the hook settings of Claude Code, Codex or Antigravity on that host.
-- It reads Orca workspace and agent status to label runs. It saves the ids and names of the workspaces
+- It reads Orca workspace and agent status to label runs. It asks each Orca server that you saved in Orca
+  for its workspaces, through the `orca` command. It saves the ids and names of the workspaces
   that you give priority in its own config file.
 - It collects no analytics and sends no data to any outside service.
 
