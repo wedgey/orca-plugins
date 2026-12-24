@@ -53,10 +53,10 @@ beforeEach(() => {
   rpc = new Map()
   const bin = join(tmp, 'bin')
   mkdirSync(bin)
-  // Fake ssh: logs its target, swallows the script, and fails for the "offline" target.
+  // Fake ssh: logs its target, swallows the script, and fails for the "offline" target, with the reason after its exit.
   writeFileSync(
     join(bin, 'ssh'),
-    `#!/bin/sh\ncat >/dev/null\nfor a; do [ "$a" = node ] && break; p="$a"; done\necho "$p" >> "${sshLog()}"\n[ "$p" = offline ] && { echo "connect timed out" >&2; exit 255; }\n[ "$p" = hang ] && exec sleep 5\nexit 0\n`,
+    `#!/bin/sh\ncat >/dev/null\nfor a; do [ "$a" = node ] && break; p="$a"; done\necho "$p" >> "${sshLog()}"\n[ "$p" = offline ] && { (sleep 0.2; echo "connect timed out" >&2) & exit 255; }\n[ "$p" = hang ] && exec sleep 5\nexit 0\n`,
   )
   chmodSync(join(bin, 'ssh'), 0o755)
   process.env.HOME = tmp
